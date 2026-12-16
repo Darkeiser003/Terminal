@@ -55,11 +55,15 @@ const QUEUED_COMMAND_QUIET_MAX: Duration = Duration::from_secs(3);
 /// cerró por la fuerza mientras la sesión arrancaba (`0x80370107`), o que el
 /// servicio de WSL falló sin más detalle («Error catastrófico»,
 /// `Wsl/Service/E_UNEXPECTED`). Las dos salen en la misma carrera: una shell
-/// nueva de la distro mientras se apaga la anterior.
+/// nueva de la distro mientras se apaga la anterior. También el servicio que
+/// no contesta a tiempo (`Wsl/Service/WSAETIMEDOUT`): en la build 96 un REPL de
+/// Ubuntu abierto justo tras cerrar otro salió así con código -1.
 fn is_transient_wsl_exit(code: Option<i32>, startup_output: &str) -> bool {
     let output = startup_output.to_ascii_lowercase();
     code.unwrap_or(-1) != 0
-        && (output.contains("0x80370107") || output.contains("wsl/service/e_unexpected"))
+        && (output.contains("0x80370107")
+            || output.contains("wsl/service/e_unexpected")
+            || output.contains("wsl/service/wsaetimedout"))
 }
 
 /// Un programa que no es una shell (un REPL o una IA de terminal) y que ha
@@ -94,6 +98,9 @@ mod wsl_startup_retry_tests {
         let unexpected = "Error catastrófico \r\nCódigo de error: Wsl/Service/E_UNEXPECTED";
         assert!(super::is_transient_wsl_exit(Some(-1), unexpected));
         assert!(!super::is_transient_wsl_exit(Some(0), unexpected));
+        let timed_out = "Se produjo un error durante el intento de conexión ya que la parte conectada no respondió adecuadamente tras un periodo de tiempo.\r\nCódigo de error: Wsl/Service/WSAETIMEDOUT";
+        assert!(super::is_transient_wsl_exit(Some(-1), timed_out));
+        assert!(!super::is_transient_wsl_exit(Some(0), timed_out));
         assert!(!super::is_transient_wsl_exit(
             Some(1),
             "E_UNEXPECTED en la salida de un programa"
@@ -674,6 +681,9 @@ const MIN_INTERACTIVE_COLS: u16 = 1_024;
 struct Tab {
     id: String,
     label: String,
+    /// El nombre que pidió quien la abrió desde fuera (`wterminal open
+    /// --title`, un traspaso de consola). Manda sobre el del entorno.
+    title: Option<String>,
     env_id: Option<String>,
     /// El entorno con el que corre ahora mismo. Hace falta entero para traducir
     /// las rutas del prompt y para saber a qué distro apunta una sugerencia de
@@ -797,6 +807,7 @@ impl Tab {
         Self {
             id,
             label: env.label.clone(),
+            title: None,
             // La pestaña ya representa el entorno solicitado aunque el hilo
             // PTY todavía no haya terminado. Publicarlo desde el principio
             // mantiene marcada la shell activa en el selector del frontend.
@@ -841,7 +852,7 @@ impl Tab {
     fn summary(&self) -> TabSummary {
         TabSummary {
             id: self.id.clone(),
-            label: self.label.clone(),
+            label: self.title.clone().unwrap_or_else(|| self.label.clone()),
             env_id: self.env_id.clone(),
         }
     }
@@ -1163,6 +1174,94 @@ impl TabManager {
             serde_json::json!({ "tabId": summary.id, "envId": env.id })
         );
         summary
+    }
+
+    /// El nombre pedido desde fuera para una pestaña (`wterminal open
+    /// --title`). Vacío lo quita.
+    pub fn set_title(&self, tab_id: &str, title: Option<&str>) {
+        if let Some(tab) = self.registry.lock().find_mut(tab_id) {
+            tab.title = title
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(str::to_string);
+        }
+    }
+
+    /// Una consola que el sistema le traspasa a WTerminal
+    /// (`terminal/handoff.rs`): una pestaña nueva cuya sesión son las
+    /// tuberías de esa consola, sin shell de WTerminal detrás (ni alias, ni
+    /// banner, ni script de inicio). Usa el ancho exacto, como un programa a
+    /// pantalla completa.
+    pub fn create_adopted_tab(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        console: crate::terminal::handoff::AdoptedConsole,
+        title: &str,
+        cwd: Option<PathBuf>,
+    ) -> anyhow::Result<TabSummary> {
+        let env = crate::terminal::handoff::adopted_environment(title);
+        let viewport = self.viewport();
+        let tab_id = {
+            let mut registry = self.registry.lock();
+            registry.counter += 1;
+            let id = format!("tab-{}", registry.counter);
+            let mut tab = Tab::pending(id.clone(), &env, viewport, 1);
+            tab.generation = 1;
+            tab.exact_width = true;
+            tab.env = Some(env.clone());
+            tab.cwd = cwd;
+            tab.title = Some(title.to_string());
+            registry.tabs.push(tab);
+            registry.active_tab_id = Some(id.clone());
+            id
+        };
+        let manager = Arc::clone(self);
+        let app_for_data = app.clone();
+        let tab_for_data = tab_id.clone();
+        let exit_manager = Arc::clone(self);
+        let app_for_exit = app.clone();
+        let tab_for_exit = tab_id.clone();
+        let started = Instant::now();
+        let session = pty::adopt(
+            console,
+            viewport,
+            move |event| manager.on_pty_event(&app_for_data, &tab_for_data, 1, event),
+            move |code| {
+                exit_manager.on_pty_exit(&app_for_exit, &tab_for_exit, 1, code, started.elapsed())
+            },
+        );
+        let session = match session {
+            Ok(session) => session,
+            Err(error) => {
+                let mut registry = self.registry.lock();
+                registry.tabs.retain(|tab| tab.id != tab_id);
+                if registry.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                    registry.active_tab_id = registry.tabs.first().map(|tab| tab.id.clone());
+                }
+                return Err(error);
+            }
+        };
+        let process_id = session.process_id();
+        let summary = {
+            let mut registry = self.registry.lock();
+            let Some(tab) = registry.find_mut(&tab_id) else {
+                session.kill();
+                anyhow::bail!("la pestaña se cerró mientras se adoptaba la consola");
+            };
+            tab.session = Some(Arc::new(session));
+            tab.summary()
+        };
+        self.respond_startup_cursor_query(&tab_id, 1);
+        // Si es una shell, su paso de arranque pinta el banner de WTerminal
+        // dentro de la consola (`platform/handoff_banner.rs`).
+        if let Some(pid) = process_id {
+            crate::platform::handoff_banner::mark_adopted(pid);
+        }
+        log_info!(
+            "Consola traspasada adoptada en una pestaña",
+            serde_json::json!({ "tabId": tab_id, "title": title, "clientPid": process_id })
+        );
+        Ok(summary)
     }
 
     /// Arranca (o reemplaza) el pty de una pestaña sin bloquear el IPC.
@@ -3367,6 +3466,7 @@ mod tests {
         let manager = TabManager::new(Viewport::default());
         let mut registry = manager.registry.lock();
         registry.tabs.push(Tab {
+            title: None,
             id: "tab-1".into(),
             label: "cmd.exe".into(),
             env_id: Some("cmd".into()),
@@ -3414,6 +3514,7 @@ mod tests {
         let manager = TabManager::new(Viewport::default());
         let mut registry = manager.registry.lock();
         registry.tabs.push(Tab {
+            title: None,
             id: "tab-queue".into(),
             label: "Windows PowerShell".into(),
             env_id: Some("powershell".into()),
@@ -3508,6 +3609,7 @@ mod tests {
     #[test]
     fn el_resumen_solo_expone_lo_que_ve_el_frontend() {
         let tab = Tab {
+            title: None,
             id: "tab-3".into(),
             label: "Windows PowerShell".into(),
             env_id: Some("powershell".into()),

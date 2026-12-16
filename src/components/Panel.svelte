@@ -34,6 +34,9 @@
         children: Snippet;
         /** Fila propia bajo la cabecera (filtros, pestañas de modo). */
         header?: Snippet;
+        /** Fila fija al pie, fuera del scroll (el «Cambios guardados /
+         *  Restablecer» de Ajustes). */
+        footer?: Snippet;
     }
 
     let {
@@ -46,7 +49,8 @@
         width = 410,
         height,
         children,
-        header
+        header,
+        footer
     }: Props = $props();
 
     /** Mínimos por debajo de los cuales el contenido deja de ser legible: los
@@ -330,9 +334,20 @@
             </div>
         {/if}
 
-        <div class="panel-scroll">
+        <div class="panel-scroll" class:with-footer={Boolean(footer)}>
             {@render children()}
         </div>
+
+        {#if footer}
+            <!-- Como la cabecera, fuera del scroller. El pie de Ajustes era
+                 `position: sticky` dentro del scroll y, en un equipo con
+                 gráfica AMD, se quedó pintado a media pantalla encima de las
+                 filas tras abrir desplegables y moverse (07-12): la WebView no
+                 recolocó su capa. Fuera del scroll no hay capa que recolocar. -->
+            <div class="panel-footer" data-testid="panel-footer">
+                {@render footer()}
+            </div>
+        {/if}
     </div>
 {/if}
 
@@ -444,6 +459,29 @@
         background: var(--surface);
         border-bottom: 1px solid var(--border);
         color: var(--text);
+    }
+
+    /* Con pie, el asa inferior queda sobre el pie y no sobre la lista: el
+       hueco del final del scroll sobra. */
+    .panel-scroll.with-footer {
+        --panel-scroll-bottom: var(--space-min, 6px);
+    }
+
+    /* El margen de abajo deja los botones por encima del asa inferior (6 px). */
+    .panel-footer {
+        flex: 0 0 auto;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 8px 10px 10px;
+        background: var(--surface);
+        border-top: 1px solid var(--border);
+        color: var(--text);
+        position: relative;
+        z-index: 2;
     }
 
     .panel-subheader {

@@ -365,6 +365,12 @@
         if (ok) deleteTag = deleteConfirm = '';
     }
 
+    /** `title` de un botón: qué hace y dónde (GitHub o la copia local) y, debajo,
+     *  la orden que lanza, para no tener que adivinar si sube, baja o solo mira. */
+    function hint(text: string, command: string): string {
+        return text ? `${text}\n\n${command}` : command;
+    }
+
     async function gitTerminal(action: GitTerminalAction): Promise<void> {
         if (!app.activeTabId) return;
         const result = await work(() => api.githubGitTerminal(app.activeTabId!, fullName, action));
@@ -566,7 +572,7 @@
                 <div class="row">
                     <input data-testid="gh-code-branch-name" bind:value={newBranchName} placeholder={app.t('ghm.codeNewBranch', 'Nueva rama')} spellcheck="false" />
                     <input data-testid="gh-code-branch-from" bind:value={newBranchFrom} placeholder={`${app.t('ghm.codeFrom', 'Desde')} ${codeRef}`} spellcheck="false" />
-                    <button type="button" class="run" data-testid="gh-code-branch-create" disabled={busy || !newBranchName.trim()} onclick={createBranch}>{app.t('projects.ghCreate', 'Crear')}</button>
+                    <button type="button" class="run" data-testid="gh-code-branch-create" title={hint(app.t('ghm.codeBranchCreateHint', 'En GitHub: crea la rama allí directamente, sin tocar tu copia local.'), `gh api -X POST repos/${fullName}/git/refs`)} disabled={busy || !newBranchName.trim()} onclick={createBranch}>{app.t('projects.ghCreate', 'Crear')}</button>
                 </div>
             </div>
             {#each branchList as branch (branch.name)}
@@ -580,7 +586,7 @@
                 <div class="row">
                     <input data-testid="gh-code-branch-delete-name" bind:value={deleteBranchName} placeholder={app.t('ghm.codeBranch', 'Rama')} spellcheck="false" />
                     <input data-testid="gh-code-branch-delete-confirm" bind:value={deleteBranchConfirm} placeholder={app.t('ghm.codeConfirm', 'Escribe su nombre para confirmar')} spellcheck="false" />
-                    <button type="button" class="danger" data-testid="gh-code-branch-delete" disabled={busy || !deleteBranchName || deleteBranchConfirm !== deleteBranchName} onclick={deleteRemoteBranch}>{app.t('ghm.codeDelete', 'Borrar')}</button>
+                    <button type="button" class="danger" data-testid="gh-code-branch-delete" title={`gh api -X DELETE repos/${fullName}/git/refs/heads/${deleteBranchName || '…'}`} disabled={busy || !deleteBranchName || deleteBranchConfirm !== deleteBranchName} onclick={deleteRemoteBranch}>{app.t('ghm.codeDelete', 'Borrar')}</button>
                 </div>
             </div>
         {:else if codeView === 'tags'}
@@ -623,7 +629,7 @@
                     </div>
                 {/each}
                 <div class="row">
-                    <button type="button" class="run" data-testid="gh-manage-release-create" disabled={busy || !tag.trim()} onclick={createRelease}>{app.t('projects.ghCreate', 'Crear')}</button>
+                    <button type="button" class="run" data-testid="gh-manage-release-create" title={`gh release create ${tag.trim() || '…'}`} disabled={busy || !tag.trim()} onclick={createRelease}>{app.t('projects.ghCreate', 'Crear')}</button>
                 </div>
             </div>
         {/if}
@@ -636,11 +642,11 @@
                 </div>
                 <div class="row">
                     <button type="button" data-testid="gh-manage-release-assets" class:active={assetsOf === release.tag} disabled={busy} onclick={() => showAssets(release)}>{app.t('ghm.files', 'Adjuntos')}</button>
-                    <button type="button" data-testid="gh-manage-release-upload" disabled={busy} onclick={() => uploadTo(release)}>{app.t('ghm.upload', 'Subir adjuntos…')}</button>
+                    <button type="button" data-testid="gh-manage-release-upload" title={`gh release upload ${release.tag} --clobber`} disabled={busy} onclick={() => uploadTo(release)}>{app.t('ghm.upload', 'Subir adjuntos…')}</button>
                     {#if release.draft}
-                        <button type="button" data-testid="gh-manage-release-publish" disabled={busy} onclick={() => change(() => api.githubReleasePublish(fullName, release.tag))}>{app.t('ghm.publish', 'Publicar')}</button>
+                        <button type="button" data-testid="gh-manage-release-publish" title={`gh release edit ${release.tag} --draft=false`} disabled={busy} onclick={() => change(() => api.githubReleasePublish(fullName, release.tag))}>{app.t('ghm.publish', 'Publicar')}</button>
                     {/if}
-                    <button type="button" class="danger" data-testid="gh-manage-release-delete" onclick={() => { deleteTag = release.tag; deleteConfirm = ''; }}>{app.t('projects.ghDelete', 'Borrar…')}</button>
+                    <button type="button" class="danger" data-testid="gh-manage-release-delete" title={`gh release delete ${release.tag}`} onclick={() => { deleteTag = release.tag; deleteConfirm = ''; }}>{app.t('projects.ghDelete', 'Borrar…')}</button>
                 </div>
                 {#if assetsOf === release.tag}
                     {#each assets as asset (asset.name)}
@@ -673,23 +679,40 @@
         {:else if git}
             <div class="row" data-testid="gh-manage-git-branch">
                 <strong>{app.t('ghm.branch', 'Rama')}: {git.branch}</strong>
-                {#if git.upstream}<small>{git.upstream} · ↑{git.ahead} ↓{git.behind}</small>{/if}
+                {#if git.upstream}<small title={app.t('projects.gitStateHint', 'Rama, cambios sin confirmar y commits por delante (↑) o por detrás (↓) según el último fetch. Solo lee: no consulta la red.')}>{git.upstream} · ↑{git.ahead} ↓{git.behind}</small>{/if}
             </div>
             <div class="row">
-                <button type="button" data-testid="gh-manage-git-pull" disabled={busy} onclick={() => gitTerminal('pull')}>{app.t('ghm.pull', 'Traer (pull)')}</button>
-                <button type="button" data-testid="gh-manage-git-push" disabled={busy} onclick={() => gitTerminal('push')}>{app.t('ghm.push', 'Subir (push)')}</button>
+                <button type="button" data-testid="gh-manage-git-pull" title={hint(app.t('projects.pullHint', 'Actualiza tu copia local con lo nuevo de GitHub. Solo descarga: no sube nada ni pisa tus cambios; si las historias se han separado, git se para sin mezclar.'), 'git pull --ff-only')} disabled={busy} onclick={() => gitTerminal('pull')}>{app.t('ghm.pull', 'Descargar (pull)')}</button>
+                <button type="button" data-testid="gh-manage-git-push" title={hint(app.t('ghm.pushHint', 'Sube a GitHub los commits de esta rama que aún no están allí (↑). Lo que no esté en un commit no se sube.'), 'git push')} disabled={busy} onclick={() => gitTerminal('push')}>{app.t('ghm.push', 'Subir (push)')}</button>
                 {#if !git.upstream}
-                    <button type="button" data-testid="gh-manage-git-publish" disabled={busy} onclick={() => gitTerminal('publish')}>{app.t('ghm.publishBranch', 'Publicar rama')}</button>
+                    <button type="button" data-testid="gh-manage-git-publish" title={hint(app.t('ghm.publishBranchHint', 'Esta rama solo existe en tu copia local: la sube a GitHub y la enlaza, para que subir (push) y descargar (pull) funcionen con ella.'), `git push -u origin ${git.branch}`)} disabled={busy} onclick={() => gitTerminal('publish')}>{app.t('ghm.publishBranch', 'Publicar rama')}</button>
                 {/if}
             </div>
-            <small>{git.files.length ? app.t('ghm.changes', '{count} cambios').replace('{count}', String(git.files.length) + (git.truncated ? '+' : '')) : app.t('ghm.noChanges', 'Sin cambios.')}</small>
-            {#each git.files as file (`${file.code}-${file.path}`)}
-                <div class="row small"><code>{file.code}</code><span class="path">{file.path}</span></div>
-            {/each}
+            <!-- El mensaje va antes de la lista (11-12, Romen: «¿es eso donde se
+                 escribe el commit? está muy pequeño»): con 97 cambios quedaba
+                 al final y aplastado. La lista tiene su propio scroll. -->
             {#if git.files.length}
-                <textarea data-testid="gh-manage-commit-message" bind:value={commitMessage} rows="2" placeholder={app.t('ghm.commitMessage', 'Mensaje del commit')}></textarea>
+                <label class="field commit-box">
+                    <strong>{app.t('ghm.commitMessage', 'Mensaje del commit')}</strong>
+                    <textarea data-testid="gh-manage-commit-message" bind:value={commitMessage} rows="4" spellcheck="true"
+                        placeholder={app.t('ghm.commitMessagePlaceholder', 'Qué cambia y por qué. La primera línea es el título. Ctrl+Intro hace el commit.')}
+                        onkeydown={(event) => {
+                            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !busy && commitMessage.trim()) {
+                                event.preventDefault();
+                                void commit();
+                            }
+                        }}></textarea>
+                </label>
                 <div class="row">
-                    <button type="button" class="run" data-testid="gh-manage-commit" disabled={busy || !commitMessage.trim()} onclick={commit}>{app.t('ghm.commit', 'Commit de todo')}</button>
+                    <button type="button" class="run" data-testid="gh-manage-commit" title={hint(app.t('ghm.commitHint', 'Guarda todos los cambios en un commit de tu copia local. No sube nada: para llevarlo a GitHub, después sube (push).'), 'git add --all && git commit -m "…"')} disabled={busy || !commitMessage.trim()} onclick={commit}>{app.t('ghm.commit', 'Commit de todo')}</button>
+                </div>
+            {/if}
+            <small>{git.files.length ? app.t('ghm.changes', '{count} cambios').replace('{count}', String(git.files.length) + (git.truncated ? '+' : '')) : app.t('ghm.noChanges', 'Sin cambios.')}</small>
+            {#if git.files.length}
+                <div class="git-files" data-testid="gh-manage-git-files">
+                    {#each git.files as file (`${file.code}-${file.path}`)}
+                        <div class="row small"><code>{file.code}</code><span class="path">{file.path}</span></div>
+                    {/each}
                 </div>
             {/if}
             <strong>{app.t('ghm.branch', 'Rama')}</strong>
@@ -697,14 +720,14 @@
                 <div class="row small" data-testid="gh-manage-branch" data-branch={branch}>
                     <span class="path">{branch === git.branch ? `● ${branch}` : branch}</span>
                     {#if branch !== git.branch}
-                        <button type="button" data-testid="gh-manage-branch-switch" disabled={busy} onclick={() => change(() => api.gitLocalBranch(fullName, 'switch', branch))}>{app.t('ghm.switch', 'Cambiar')}</button>
-                        <button type="button" class="icon danger" data-testid="gh-manage-branch-delete" title={app.t('projects.ghDelete', 'Borrar…')} disabled={busy} onclick={() => change(() => api.gitLocalBranch(fullName, 'delete', branch))}>✕</button>
+                        <button type="button" data-testid="gh-manage-branch-switch" title={hint(app.t('ghm.switchHint', 'En tu copia local: cambia a esta rama.'), `git switch ${branch}`)} disabled={busy} onclick={() => change(() => api.gitLocalBranch(fullName, 'switch', branch))}>{app.t('ghm.switch', 'Cambiar')}</button>
+                        <button type="button" class="icon danger" data-testid="gh-manage-branch-delete" title={hint(app.t('ghm.branchDeleteHint', 'En tu copia local: borra esta rama si ya está fusionada. La de GitHub no se toca.'), `git branch -d ${branch}`)} disabled={busy} onclick={() => change(() => api.gitLocalBranch(fullName, 'delete', branch))}>✕</button>
                     {/if}
                 </div>
             {/each}
             <div class="row">
                 <input data-testid="gh-manage-branch-name" bind:value={branchName} placeholder={app.t('ghm.newBranch', 'Nueva rama')} spellcheck="false" />
-                <button type="button" data-testid="gh-manage-branch-create" disabled={busy || !branchName.trim()} onclick={async () => { if (await change(() => api.gitLocalBranch(fullName, 'create', branchName))) branchName = ''; }}>{app.t('projects.ghCreate', 'Crear')}</button>
+                <button type="button" data-testid="gh-manage-branch-create" title={hint(app.t('ghm.branchCreateHint', 'En tu copia local: crea la rama y cambia a ella. Para que exista en GitHub, publícala después.'), `git switch -c ${branchName.trim() || '…'}`)} disabled={busy || !branchName.trim()} onclick={async () => { if (await change(() => api.gitLocalBranch(fullName, 'create', branchName))) branchName = ''; }}>{app.t('projects.ghCreate', 'Crear')}</button>
             </div>
         {/if}
     {:else if section === 'pulls'}
@@ -719,7 +742,7 @@
                 <textarea data-testid="gh-manage-pull-body" bind:value={pullBody} rows="3" placeholder={app.t('ghm.description', 'Descripción')}></textarea>
                 <label class="check"><input type="checkbox" bind:checked={pullDraft} /> {app.t('ghm.draft', 'Borrador')}</label>
                 <div class="row">
-                    <button type="button" class="run" data-testid="gh-manage-pull-create" disabled={busy || !head.trim() || !pullTitle.trim()} onclick={createPull}>{app.t('projects.ghCreate', 'Crear')}</button>
+                    <button type="button" class="run" data-testid="gh-manage-pull-create" title={`gh pr create --head ${head.trim() || '…'} --base ${base.trim() || details?.defaultBranch || 'main'}`} disabled={busy || !head.trim() || !pullTitle.trim()} onclick={createPull}>{app.t('projects.ghCreate', 'Crear')}</button>
                 </div>
             </div>
         {/if}
@@ -738,7 +761,7 @@
                     <small>{pull.head} → {pull.base}{pull.draft ? ` · ${app.t('ghm.draft', 'Borrador')}` : ''}</small>
                 </div>
                 <div class="row">
-                    <button type="button" class="run" data-testid="gh-manage-pull-merge" disabled={busy || pull.draft} onclick={() => change(() => api.githubPullMerge(fullName, pull.number, mergeMethod, deleteBranch))}>{app.t('ghm.merge', 'Fusionar')}</button>
+                    <button type="button" class="run" data-testid="gh-manage-pull-merge" title={`gh pr merge ${pull.number} --${mergeMethod}${deleteBranch ? ' --delete-branch' : ''}`} disabled={busy || pull.draft} onclick={() => change(() => api.githubPullMerge(fullName, pull.number, mergeMethod, deleteBranch))}>{app.t('ghm.merge', 'Fusionar')}</button>
                     <button type="button" data-testid="gh-manage-pull-view" class:active={openItem === `pr-${pull.number}`} disabled={busy} onclick={() => toggleItem('pr', pull.number)}>{app.t('ghm.view', 'Ver')}</button>
                 </div>
                 {#if openItem === `pr-${pull.number}` && itemView}
@@ -753,7 +776,7 @@
             <input data-testid="gh-manage-issue-title" bind:value={issueTitle} placeholder={app.t('ghm.title', 'Título')} />
             <textarea data-testid="gh-manage-issue-body" bind:value={issueBody} rows="2" placeholder={app.t('ghm.description', 'Descripción')}></textarea>
             <div class="row">
-                <button type="button" class="run" data-testid="gh-manage-issue-create" disabled={busy || !issueTitle.trim()} onclick={createIssue}>{app.t('ghm.newIssue', 'Nueva issue')}</button>
+                <button type="button" class="run" data-testid="gh-manage-issue-create" title="gh issue create" disabled={busy || !issueTitle.trim()} onclick={createIssue}>{app.t('ghm.newIssue', 'Nueva issue')}</button>
             </div>
         </div>
         <div class="row">
@@ -768,7 +791,7 @@
                 <div class="row">
                     <span class="path">#{issue.number} {issue.title}</span>
                     {#if issueState === 'open'}
-                        <button type="button" data-testid="gh-manage-issue-close" disabled={busy} onclick={() => change(() => api.githubIssueClose(fullName, issue.number))}>{app.t('ghm.closeIssue', 'Cerrar issue')}</button>
+                        <button type="button" data-testid="gh-manage-issue-close" title={`gh issue close ${issue.number}`} disabled={busy} onclick={() => change(() => api.githubIssueClose(fullName, issue.number))}>{app.t('ghm.closeIssue', 'Cerrar issue')}</button>
                     {/if}
                     <button type="button" data-testid="gh-manage-issue-view" class:active={openItem === `issue-${issue.number}`} disabled={busy} onclick={() => toggleItem('issue', issue.number)}>{app.t('ghm.view', 'Ver')}</button>
                 </div>
@@ -784,7 +807,7 @@
             <div class="row item" data-testid="gh-manage-run" data-id={run.id} data-conclusion={run.conclusion}>
                 <span class="path">{run.conclusion === 'success' ? '✔' : run.conclusion === 'failure' ? '✘' : run.status === 'completed' ? '•' : '…'} {run.workflow} · {run.title} · {run.branch}</span>
                 {#if run.conclusion === 'failure' || run.conclusion === 'cancelled'}
-                    <button type="button" data-testid="gh-manage-run-rerun" disabled={busy} onclick={() => change(() => api.githubRunRerun(fullName, run.id))}>{app.t('ghm.rerun', 'Relanzar lo que falló')}</button>
+                    <button type="button" data-testid="gh-manage-run-rerun" title={`gh run rerun ${run.id} --failed`} disabled={busy} onclick={() => change(() => api.githubRunRerun(fullName, run.id))}>{app.t('ghm.rerun', 'Relanzar lo que falló')}</button>
                     <button type="button" data-testid="gh-manage-run-log" class:active={openLog === run.id} disabled={busy} onclick={() => toggleLog(run.id)}>{app.t('ghm.runLog', 'Ver log')}</button>
                 {/if}
                 {#if run.status === 'queued' || run.status === 'in_progress'}
@@ -876,6 +899,30 @@
         border-radius: 5px;
         background: var(--surface-alt);
         font-size: 11px;
+    }
+
+    /* Con altura fija (vista grande), una columna flexible encoge a sus hijos
+       en vez de dejar que la caja haga scroll: el mensaje del commit quedaba
+       de una línea con 97 cambios en la lista (11-12). */
+    .manage > * {
+        flex-shrink: 0;
+    }
+
+    .commit-box textarea {
+        width: 100%;
+        min-height: 5.5em;
+        resize: vertical;
+        font-family: inherit;
+        font-size: 12px;
+        line-height: 1.4;
+    }
+
+    .git-files {
+        max-height: 14em;
+        overflow: auto;
+        padding: 2px 4px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
     }
 
     .manage-head,

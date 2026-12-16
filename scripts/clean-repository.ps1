@@ -184,6 +184,9 @@ foreach ($directory in $directoryTargets) {
 foreach ($releaseRoot in $ReleaseRoots) {
     [void]$skippedDirectories.Add($releaseRoot)
 }
+# documentacion/ es documentación mantenida entera: su referencia generada
+# tiene páginas como build-report.mjs.md que no son informes de salida.
+[void]$skippedDirectories.Add((Join-Path $ProjectRoot 'documentacion'))
 
 # Solo se eliminan informes Markdown con nombres de salida conocidos. La
 # documentación del proyecto puede vivir en cualquier subdirectorio sin que el

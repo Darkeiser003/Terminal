@@ -97,6 +97,8 @@ class AppStore {
     /** Lo que sabemos del sistema tras la detección completa. Null hasta que
      *  termina: al arrancar solo se han mirado las shells nativas. */
     inventory = $state<Inventory | null>(null);
+    /** Quien espera a que llegue ese inventario (`whenInventory`). */
+    private inventoryWaiters: Array<() => void> = [];
     /** La última sugerencia de instalación por pestaña, para poder ofrecerla
      *  sin repetirla. */
     suggestions = $state<Record<string, ToolSuggestion>>({});
@@ -257,6 +259,27 @@ class AppStore {
         this.inventory = inventory;
         this.environments = inventory.envs;
         this.environmentsLoaded = true;
+        const waiters = this.inventoryWaiters;
+        this.inventoryWaiters = [];
+        for (const resolve of waiters) resolve();
+    }
+
+    /** Resuelve cuando llega el primer inventario detectado (con las IA y los
+     *  lenguajes), o a los `timeoutMs` si no llega: al arrancar solo se ven
+     *  las shells nativas. Devuelve si ya hay inventario. */
+    whenInventory(timeoutMs: number): Promise<boolean> {
+        if (this.inventory) return Promise.resolve(true);
+        return new Promise((resolve) => {
+            const done = () => {
+                clearTimeout(timer);
+                resolve(this.inventory !== null);
+            };
+            const timer = setTimeout(() => {
+                this.inventoryWaiters = this.inventoryWaiters.filter((waiter) => waiter !== done);
+                resolve(false);
+            }, timeoutMs);
+            this.inventoryWaiters.push(done);
+        });
     }
 
     /** Lo llama el evento `env-changed`: el backend confirma la etiqueta real
@@ -767,6 +790,13 @@ class AppStore {
         }
     }
 
+    /** Los guardados de preferencias encolados hasta ahora (no los que vengan
+     *  después). Para tomar la foto de los ajustes al abrir Ajustes sin que se
+     *  cuele el guardado en vuelo de la sesión anterior. */
+    preferencesQueuedSoFar(): Promise<void> {
+        return this.preferencesSaveQueue;
+    }
+
     /** Espera a que acaben los guardados de preferencias en curso (también
      *  los que se encolen mientras se espera). No lanza si alguno falló. */
     async preferencesSettled(): Promise<void> {
@@ -779,6 +809,10 @@ class AppStore {
 
     async savePreferences(patch: Partial<Preferences>): Promise<void> {
         const operation = this.preferencesSaveQueue.then(async () => {
+            // Solo en E2E: un guardado lento, para que esté en vuelo al cerrar
+            // y volver a abrir Ajustes (build 120).
+            const delay = this.appInfo?.e2eSettingsSaveDelayMs ?? 0;
+            if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
             if (!this.preferences) return;
             const before = this.preferences;
             const payload = await api.savePreferences({ ...this.preferences, ...patch });

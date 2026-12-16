@@ -3,7 +3,8 @@
     Build de WTerminal (Tauri 2 + Rust) para Windows.
 
     Produce por defecto la carpeta desempaquetada con el .exe y un instalador
-    NSIS con WebView2 offline incluido; la descripción mantenida está en README.md.
+    NSIS con WebView2 offline incluido; la descripción mantenida está en
+    documentacion/desarrollo/compilacion-y-distribucion/.
 
     Requisitos: Node.js >= 22.12 y el toolchain de Rust (rustup/cargo). La
     carpeta desempaquetada incluye el bootstrapper si se prepara; el instalador
@@ -249,6 +250,13 @@ if ($runVersionRecoveryTest) {
 
 try {
 $script:BuildStartedAt = [DateTime]::UtcNow
+# WTerminal como terminal predeterminada de Windows (16-12): durante la build
+# cada consola nueva (pruebas, instalador, E2E) acabaría en una pestaña. Se
+# apaga si lo es y se repone al terminar (en el finally); si ya la suspendió
+# quien llama (el orquestador de la VM), no se toca.
+$script:DefaultTerminalSuspended = $false
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'default-terminal-suspend.ps1') -Action Suspend
+if ($LASTEXITCODE -eq 10) { $script:DefaultTerminalSuspended = $true }
 $script:StepStartedAt = $script:BuildStartedAt
 # Las validaciones posteriores (sondas opcionales, E2E y WSL cruzado) no deben
 # impedir que se publique el artefacto que ya compiló correctamente. Se
@@ -1252,6 +1260,9 @@ function Refresh-EnvironmentPath {
         "${env:ProgramFiles}\nodejs",
         "${env:ProgramFiles(x86)}\nodejs",
         "$env:LocalAppData\Programs\node",
+        # CARGO_HOME primero: con la carpeta propia de WTerminal, rustup y
+        # `cargo install` (tauri-driver) viven ahí y no en ~\.cargo.
+        $(if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' }),
         "$env:USERPROFILE\.cargo\bin"
     )
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1601,10 +1612,10 @@ if (-not (Test-WindowsLinker)) {
             Write-Warn 'Visual Studio no quedó disponible; se mantiene el enlazador Rust LLD'
             Write-Ok 'Rust LLD disponible: se puede compilar la aplicación sin Visual Studio Build Tools'
         } else {
-            throw 'Faltan las Visual Studio C++ Build Tools (link.exe). Se intento la instalacion con winget pero no concluyo. Instalalas manualmente desde https://visualstudio.microsoft.com/visual-cpp-build-tools/'
+            throw 'Faltan las Visual Studio C++ Build Tools (link.exe). Se intento la instalacion con winget pero no concluyo. Instalalas manualmente desde https://visualstudio.microsoft.com/downloads/ (Herramientas para Visual Studio > Build Tools) o con: winget install Microsoft.VisualStudio.2022.BuildTools'
         }
     } else {
-        throw 'Faltan las Visual Studio C++ Build Tools (link.exe) para compilar en Windows. Instalalas desde https://visualstudio.microsoft.com/visual-cpp-build-tools/'
+        throw 'Faltan las Visual Studio C++ Build Tools (link.exe) para compilar en Windows. Instalalas desde https://visualstudio.microsoft.com/downloads/ (Herramientas para Visual Studio > Build Tools) o con: winget install Microsoft.VisualStudio.2022.BuildTools'
     }
 } elseif ((Test-MSVCLinker)) {
     Write-Ok 'Visual Studio C++ Build Tools (cl.exe + link.exe + Windows SDK)'
@@ -1726,7 +1737,7 @@ Write-Ok "Version a compilar: $version"
 # minutos y luego fallan con STATUS_DLL_INIT_FAILED. build.rs la copia junto al
 # binario en cada compilacion, pero si no esta en vendor/ no hay nada que copiar
 # y el fallo no se ve hasta ejecutar la app. La explicación se mantiene en la
-# sección «conpty.dll» del README raíz para no duplicar documentación.
+# documentacion/uso/instalacion/conpty-dll.md para no duplicar documentación.
 Write-Step 'Comprobando conpty.dll'
 $conptyFiles = @('conpty.dll', 'OpenConsole.exe')
 $prepareConptyCode = Invoke-Native 'node' @('scripts/prepare-conpty.mjs') -CaptureOutput
@@ -1738,6 +1749,19 @@ if ($missing) {
     throw "Faltan en src-tauri\vendor\conpty: $($missing -join ', '). Sin ellos la app no abre ni una pestana."
 }
 Write-Ok 'conpty.dll y OpenConsole.exe presentes'
+
+# El proxy COM del traspaso de consolas (WTerminal como terminal predeterminada
+# de Windows): MIDL + MSVC desde src-tauri\handoff. build.rs lo copia junto al
+# ejecutable; el instalador (hooks.nsh), la carpeta y el portable lo llevan.
+Write-Step 'Compilando el proxy del traspaso de consolas'
+$handoffProxyCode = Invoke-Native 'node' @('scripts/build-handoff-proxy.mjs') -CaptureOutput
+if ($handoffProxyCode -ne 0) {
+    throw "No se pudo compilar WTerminalHandoffProxy.dll. $script:LastNativeOutput"
+}
+if (-not (Test-Path (Join-Path $TauriDir 'vendor\handoff\WTerminalHandoffProxy.dll'))) {
+    throw 'Falta src-tauri\vendor\handoff\WTerminalHandoffProxy.dll tras compilarlo.'
+}
+Write-Ok 'WTerminalHandoffProxy.dll presente'
 
 # ---------------------------------------------------------------------------
 # 3. Nada en marcha que bloquee los archivos
@@ -1968,7 +1992,9 @@ function Find-WebView2Loader {
     if (Test-Path $target -PathType Leaf) { return $target }
     $buildDir = Join-Path $ReleaseDir 'build'
     $candidate = Get-ChildItem -Path $buildDir -Filter 'WebView2Loader.dll' -File -Recurse -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match '\\webview2-com-sys-[^\\]+\\out\\x64\\WebView2Loader\.dll$' } |
+        # build\webview2-com-sys-<hash>\out (Cargo de siempre) o
+        # build\webview2-com-sys\<hash>\out (formato nuevo, Cargo 1.100).
+        Where-Object { $_.FullName -match '\\webview2-com-sys(-[^\\]+|\\[^\\]+)\\out\\x64\\WebView2Loader\.dll$' } |
         Select-Object -First 1
     if ($null -ne $candidate) { return $candidate.FullName }
     return $null
@@ -2046,7 +2072,8 @@ function Extract-OfflineWebView2Installer {
 $buildStartedUtc = (Get-Date).ToUniversalTime()
 if ($Installer) {
     # Tauri/tauri-build solo copia automáticamente WebView2Loader para GNU; en
-    # MSVC queda dentro de build\\webview2-com-sys-*\\out\\x64. Primero se hace
+    # MSVC queda dentro de build\\webview2-com-sys-*\\out\\x64 (o de
+    # build\\webview2-com-sys\\*\\out\\x64 con Cargo 1.100). Primero se hace
     # una pasada sin bundler, se copia el DLL al nivel de target\\release y solo
     # entonces se genera NSIS. Sin esta fase el instalador podía compilar bien y
     # entregar una aplicación sin su loader nativo.
@@ -2170,6 +2197,9 @@ New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 Ensure-WebView2Loader | Out-Null
 
 $payload = @('wterminal.exe') + $conptyFiles + @('WebView2Loader.dll')
+# El proxy COM de la terminal predeterminada (paso 2): build.rs lo deja junto
+# al ejecutable.
+$payload += 'WTerminalHandoffProxy.dll'
 $portableWebView2Bootstrapper = if ($WebView2 -eq 'Download') {
     # De serie no se mete ningún instalador de WebView2: si falta, el
     # preflight de Rust usa uno puesto junto al .exe o lo descarga de Microsoft.
@@ -2584,7 +2614,7 @@ if ($runExtendedTests) {
         if ($driverCode -ne 0) { throw "No se pudo instalar tauri-driver (código $driverCode)." }
         Refresh-EnvironmentPath
         if (-not (Test-Command 'tauri-driver')) {
-            throw 'cargo terminó sin error, pero tauri-driver no apareció en PATH. Comprueba %USERPROFILE%\.cargo\bin.'
+            throw 'cargo terminó sin error, pero tauri-driver no apareció en PATH. Comprueba %CARGO_HOME%\bin o %USERPROFILE%\.cargo\bin.'
         }
         Write-Ok 'tauri-driver instalado y disponible para la batería E2E'
     }
@@ -3153,6 +3183,9 @@ if ($Latest -and -not $Fast) {
     }
 }
 } finally {
+    if ($script:DefaultTerminalSuspended) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'default-terminal-suspend.ps1') -Action Resume
+    }
     try {
         Restore-VersionManifests
     } finally {

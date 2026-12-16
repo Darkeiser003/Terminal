@@ -1404,7 +1404,7 @@ pub fn github_git_terminal(
     let t = translator();
     let verb = match label {
         "push" => t.t("verb.gitPush", "Subir cambios"),
-        "pull" => t.t("verb.gitPull", "Traer cambios"),
+        "pull" => t.t("verb.gitPull", "Descargar cambios"),
         _ => t.t("verb.gitPublish", "Publicar rama"),
     };
     let notice = crate::console_ui::Notice::new(verb, &own.repository.full_name, &command);

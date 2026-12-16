@@ -885,13 +885,13 @@ npm run build
 # directamente evita que `tauri build --no-bundle` deje su proceso abierto
 # después de que el ejecutable ya esté terminado.
 cargo build --manifest-path "$TAURI_DIR/Cargo.toml" \
-    --release --target "$TARGET" --bin winslim-terminal \
+    --release --target "$TARGET" --bin wterminal \
     --features tauri/custom-protocol
 
-# Cargo conserva el nombre interno del crate por compatibilidad con el target
-# compartido, pero el artefacto Windows publicado pertenece a WTerminal.
-# Renombrarlo aquí evita que la build cruzada deje un `winslim-terminal.exe`
-# que luego el empaquetador no puede encontrar.
+# El binario se llama `wterminal` (`[[bin]]` de Cargo.toml); el crate conserva
+# su nombre interno. 13-12: aquí aún se pedía `--bin winslim-terminal`, que ya
+# no existe. Si un target viejo trae un `winslim-terminal.exe` de antes, se
+# renombra para que el empaquetador no recoja un ejecutable antiguo.
 CARGO_EXE="$RELEASE_DIR/winslim-terminal.exe"
 if [ -f "$CARGO_EXE" ] && [ "$CARGO_EXE" != "$EXE" ]; then
     mv -f -- "$CARGO_EXE" "$EXE"

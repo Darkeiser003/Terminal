@@ -187,8 +187,11 @@ fn run(gh: &str, args: &[&str]) -> Result<String, String> {
 }
 
 fn run_for(gh: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let output = crate::process::run_with_timeout_capture(gh, args, timeout, &GH_ENVIRONMENT)
-        .ok_or_else(|| "GitHub CLI no respondió a tiempo.".to_string())?;
+    // Lo pide el usuario desde «Mi GitHub»: sin esperar turno de las sondas.
+    let output = crate::process::interactive(|| {
+        crate::process::run_with_timeout_capture(gh, args, timeout, &GH_ENVIRONMENT)
+    })
+    .ok_or_else(|| "GitHub CLI no respondió a tiempo.".to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {
         return Ok(stdout);
@@ -352,13 +355,15 @@ pub fn run_args_with_input(
 ) -> Result<String, String> {
     let gh = gh_path().ok_or_else(|| "GitHub CLI no está instalado.".to_string())?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = crate::process::run_with_timeout_capture_stdin(
-        &gh,
-        &args,
-        timeout,
-        &GH_ENVIRONMENT,
-        input.as_bytes(),
-    )
+    let output = crate::process::interactive(|| {
+        crate::process::run_with_timeout_capture_stdin(
+            &gh,
+            &args,
+            timeout,
+            &GH_ENVIRONMENT,
+            input.as_bytes(),
+        )
+    })
     .ok_or_else(|| "GitHub CLI no respondió a tiempo.".to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {

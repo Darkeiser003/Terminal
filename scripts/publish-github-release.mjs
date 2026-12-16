@@ -15,6 +15,7 @@
 //   node scripts/publish-github-release.mjs --dir CARPETA --tag v1.0.0
 //        [--repo propietario/repo] [--platforms windows,linux] [--notes ARCHIVO]
 //        [--keys-dir CARPETA] [--publish] [--dry-run] [--no-verify-signatures]
+//        [--no-report]
 // `--dry-run` hace todas las comprobaciones locales y enseña las órdenes de
 // `gh` sin ejecutarlas. `--no-verify-signatures` es solo para las pruebas.
 
@@ -27,6 +28,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { findSigningKeys, trustEnv } from './dev-test.mjs';
+import { isManifestComment, REPORT_ZIP, REPORT_ZIP_FOLDER, REPORT_ZIP_PAGE, reportPending } from './lib/release-coverage.mjs';
 
 const projectRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const args = process.argv.slice(2);
@@ -41,6 +43,7 @@ const notesFile = value('--notes') ? resolve(value('--notes')) : null;
 const publish = args.includes('--publish');
 const dryRun = args.includes('--dry-run');
 const verifySignatures = !args.includes('--no-verify-signatures');
+const withReport = !args.includes('--no-report');
 
 function fail(message) {
     console.error(`No se publicó la release: ${message}`);
@@ -99,7 +102,7 @@ for (const name of ['SHA256SUMS.txt', ...signatures]) {
 }
 const listed = new Map();
 const hashes = new Map();
-for (const line of (await readFile(manifestPath, 'utf8')).split(/\r?\n/u).filter(Boolean)) {
+for (const line of (await readFile(manifestPath, 'utf8')).split(/\r?\n/u).filter((row) => row && !isManifestComment(row))) {
     const match = /^([a-f0-9]{64}) {2}([^/\\]+)$/u.exec(line);
     if (!match) fail(`línea no válida en SHA256SUMS.txt: ${JSON.stringify(line)}`);
     const [, hash, name] = match;
@@ -119,9 +122,16 @@ const required = [
         `WTerminal-Unpacked-${version}.zip`,
     ] : []),
     ...(platforms.includes('linux') ? [`LTerminal-${version}-x86_64.AppImage`] : []),
+    // El informe de cada sistema: un zip con la página y sus adjuntos.
+    ...(withReport && platforms.includes('windows') ? [`WTerminal-${version}-informe-windows-x64.zip`] : []),
+    ...(withReport && platforms.includes('linux') ? [`LTerminal-${version}-informe-linux-x86_64.zip`] : []),
 ];
 const missing = required.filter((name) => !listed.has(name));
 if (missing.length) fail(`faltan los adjuntos obligatorios de ${tag}: ${missing.join(', ')} (¿la etiqueta es de otra versión?)`);
+for (const name of [...listed.keys()].filter((asset) => REPORT_ZIP.test(asset))) {
+    const left = reportPending(join(dir, name));
+    if (left === null || left > 0) fail(`${name} tiene ${left ?? 'un número desconocido de'} campos por rellenar en su ${REPORT_ZIP_PAGE}: no se publica una plantilla`);
+}
 
 // 2: las dos firmas, solo con las claves públicas.
 if (verifySignatures) {
@@ -149,13 +159,15 @@ const title = `WTerminal / LTerminal ${version}`;
 const notes = notesFile ? await readFile(notesFile, 'utf8') : [
     `${title}.`,
     '',
-    'Cada adjunto está en `SHA256SUMS.txt`, firmado con Ed25519 (`SHA256SUMS.txt.sig`) y con SSH (`SHA256SUMS.txt.sshsig`, espacio de nombres `lterminal-release`). La aplicación instalada solo se actualiza si las dos firmas son válidas.',
+    'Cada adjunto está en `SHA256SUMS.txt`, firmado con Ed25519 (`SHA256SUMS.txt.sig`) y con SSH (`SHA256SUMS.txt.sshsig`, espacio de nombres `lterminal-release`). La aplicación instalada solo se actualiza si las dos firmas son válidas. Su cabecera `#` dice qué sistemas cubre.',
+    '',
+    ...[...listed.keys()].filter((name) => REPORT_ZIP.test(name)).sort().map((name) => `Informe de la versión (${REPORT_ZIP.exec(name)[1] === 'windows' ? 'Windows' : 'Linux'}): \`${name}\`. Extráelo y abre \`${REPORT_ZIP_PAGE}\`; sus vídeos y capturas van al lado, en \`${REPORT_ZIP_FOLDER}/\`.`),
     '',
     '| Archivo | Tamaño | SHA-256 |',
     '|---|---|---|',
     ...[...listed.keys()].sort().map((name) => `| \`${name}\` | ${(listed.get(name) / 1024 / 1024).toFixed(1)} MB | \`${hashes.get(name)}\` |`),
     '',
-    'Licencia: AGPL-3.0-only, con licencia comercial aparte (ver el README).',
+    'Licencia: AGPL-3.0-only, con licencia comercial aparte (ver documentacion/licencia.md).',
     '',
 ].join('\n');
 

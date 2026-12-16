@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { storedZip } from './lib/zip-entry.mjs';
 
 const helper = resolve('scripts/assemble-release.mjs');
 const root = await mkdtemp(join(tmpdir(), 'wterminal-assemble-'));
@@ -27,8 +28,15 @@ async function release(dir, files) {
         await writeFile(join(dir, name), contents);
         lines.push(`${createHash('sha256').update(contents).digest('hex')}  ${name}`);
     }
-    await writeFile(join(dir, 'SHA256SUMS.txt'), `${lines.join('\n')}\n`);
+    // Como el de sign-build: con su cabecera `#` de cobertura delante.
+    await writeFile(join(dir, 'SHA256SUMS.txt'), `# Cubre: prueba\n${lines.join('\n')}\n`);
 }
+
+// Un informe rellenado y uno que aún es plantilla: el zip que escribe
+// build-report, con `Informe.html` y `Adjuntos/` dentro.
+const report = (pending) => storedZip({ 'Informe.html': `<meta name="wterminal-report-pending" content="${pending}">`, 'Adjuntos/video.webm': 'v' });
+const FILLED = report(0);
+const TEMPLATE = report(78);
 
 try {
     const windows = join(root, 'windows');
@@ -37,9 +45,13 @@ try {
         'WTerminal-1.0.0-x64-setup.exe': 'instalador',
         'WTerminal-1.0.0-Portable.exe': 'portable',
         'WTerminal-Unpacked-1.0.0.zip': 'zip',
+        'WTerminal-1.0.0-informe-windows-x64.zip': FILLED,
     });
     await writeFile(join(windows, 'NOTAS.txt'), 'no se publica');
-    await release(linux, { 'LTerminal-1.0.0-x86_64.AppImage': 'appimage' });
+    await release(linux, {
+        'LTerminal-1.0.0-x86_64.AppImage': 'appimage',
+        'LTerminal-1.0.0-informe-linux-x86_64.zip': FILLED,
+    });
 
     // Lo validado de los dos sistemas, en una carpeta limpia con un manifiesto común.
     const out = join(root, 'publicar', 'v1.0.0');
@@ -47,13 +59,17 @@ try {
     assert.equal(ok.code, 0, ok.output);
     const published = (await readdir(out)).sort();
     assert.deepEqual(published, [
+        'LTerminal-1.0.0-informe-linux-x86_64.zip',
         'LTerminal-1.0.0-x86_64.AppImage',
         'SHA256SUMS.txt',
         'WTerminal-1.0.0-Portable.exe',
+        'WTerminal-1.0.0-informe-windows-x64.zip',
         'WTerminal-1.0.0-x64-setup.exe',
         'WTerminal-Unpacked-1.0.0.zip',
-    ], 'solo lo publicable, sin notas ni restos');
-    assert.equal((await readFile(join(out, 'SHA256SUMS.txt'), 'utf8')).trim().split('\n').length, 4);
+    ], 'solo lo publicable, con el informe de cada sistema, sin notas ni restos');
+    const common = await readFile(join(out, 'SHA256SUMS.txt'), 'utf8');
+    assert.equal(common.trim().split('\n').filter((line) => !line.startsWith('#')).length, 6);
+    assert.match(common, /# Cubre: Windows x64 \(3 paquetes e informe\) y Linux x86_64 \(1 paquete e informe\); release completa/u);
     assert(existsSync(join(root, 'publicar', 'v1.0.0.informe.txt')), 'el informe va al lado, no dentro');
 
     // Una carpeta de salida con algo dentro no se toca.
@@ -75,12 +91,44 @@ try {
     assert.match(blocked.output, /no publicable/u);
     await rm(join(windows, 'NO-PUBLICAR.txt'));
 
+    // Un informe que aún es plantilla no se publica; sin informe, solo con --no-report.
+    await release(windows, {
+        'WTerminal-1.0.0-x64-setup.exe': 'instalador',
+        'WTerminal-1.0.0-Portable.exe': 'portable',
+        'WTerminal-Unpacked-1.0.0.zip': 'zip',
+        'WTerminal-1.0.0-informe-windows-x64.zip': TEMPLATE,
+    });
+    const template = await run('--from', windows, '--out', join(root, 't'), '--platforms', 'windows');
+    assert.notEqual(template.code, 0);
+    assert.match(template.output, /78 campos por rellenar/u);
+    // Un zip de informe sin Informe.html tampoco se da por rellenado.
+    await release(windows, {
+        'WTerminal-1.0.0-x64-setup.exe': 'instalador',
+        'WTerminal-1.0.0-Portable.exe': 'portable',
+        'WTerminal-Unpacked-1.0.0.zip': 'zip',
+        'WTerminal-1.0.0-informe-windows-x64.zip': storedZip({ 'Adjuntos/video.webm': 'v' }),
+    });
+    assert.match((await run('--from', windows, '--out', join(root, 't2'), '--platforms', 'windows')).output, /número desconocido de campos por rellenar/u);
+    const bare = join(root, 'sin-informe');
+    await release(bare, { 'WTerminal-1.0.0-x64-setup.exe': 'i', 'WTerminal-1.0.0-Portable.exe': 'p', 'WTerminal-Unpacked-1.0.0.zip': 'z' });
+    const noReport = await run('--from', bare, '--out', join(root, 'u'), '--platforms', 'windows');
+    assert.notEqual(noReport.code, 0);
+    assert.match(noReport.output, /el informe de Windows/u);
+    assert.equal((await run('--from', bare, '--out', join(root, 'v'), '--platforms', 'windows', '--no-report')).code, 0);
+    await release(windows, {
+        'WTerminal-1.0.0-x64-setup.exe': 'instalador',
+        'WTerminal-1.0.0-Portable.exe': 'portable',
+        'WTerminal-Unpacked-1.0.0.zip': 'zip',
+        'WTerminal-1.0.0-informe-windows-x64.zip': FILLED,
+    });
+
     // Sin Linux, la release conjunta no sale; solo Windows, sí.
     const windowsOnly = await run('--from', windows, '--out', join(root, 'd'));
     assert.notEqual(windowsOnly.code, 0, 'de serie salen los dos sistemas juntos');
     assert.equal((await run('--from', windows, '--out', join(root, 'e'), '--platforms', 'windows')).code, 0);
+    assert.match(await readFile(join(root, 'e', 'SHA256SUMS.txt'), 'utf8'), /solo Windows x64/u);
 
-    console.log('Ensamblado de release verificado: carpeta limpia, hashes de origen, salida no vacía, NO-PUBLICAR y sistemas obligatorios.');
+    console.log('Ensamblado de release verificado: carpeta limpia, hashes de origen, informes por sistema rellenados, cabecera de cobertura, salida no vacía, NO-PUBLICAR y sistemas obligatorios.');
 } finally {
     await rm(root, { recursive: true, force: true });
 }

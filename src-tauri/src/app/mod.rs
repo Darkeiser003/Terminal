@@ -2,5 +2,7 @@
 
 pub mod agent_control;
 pub mod commands;
+pub mod external_open;
+pub mod open_contract;
 pub mod panel_commands;
 pub mod state;

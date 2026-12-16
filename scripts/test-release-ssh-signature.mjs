@@ -3,7 +3,18 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { resolveSshKeygen, signSshManifest, verifySshManifest } from './lib/ssh-signing.mjs';
+import { gitSshKeygenCandidates, resolveSshKeygen, signSshManifest, verifySshManifest } from './lib/ssh-signing.mjs';
+
+// El Git del PATH, viva donde viva (28-11: en la carpeta propia de WTerminal),
+// aporta su ssh-keygen: `cmd`, `bin` y `mingw64\bin` llevan a `<git>\usr\bin`.
+{
+    const found = gitSshKeygenCandidates('D:\\entornos\\Git.Git\\cmd;"C:\\Otro Git\\bin\\";C:\\G\\mingw64\\bin;C:\\G\\usr\\bin;;C:\\nodejs');
+    assert.deepEqual(found.map((item) => item.keygen.replaceAll('/', '\\')), [
+        'D:\\entornos\\Git.Git\\usr\\bin\\ssh-keygen.exe',
+        'C:\\Otro Git\\usr\\bin\\ssh-keygen.exe',
+        'C:\\G\\usr\\bin\\ssh-keygen.exe',
+    ]);
+}
 
 const keygen = await resolveSshKeygen();
 const root = await mkdtemp(join(tmpdir(), 'lterminal-release-ssh-test-'));

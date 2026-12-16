@@ -12,6 +12,9 @@ autoOpenFirstGroup = false
 showSystemBanner = true
 # `clear`/`cls` vuelve a mostrar el mismo fastfetch tras limpiar la pantalla.
 clearReprintBanner = true
+# El banner también en las consolas que Windows traspasa a WTerminal (cuando es
+# la terminal predeterminada): lo imprime la shell al arrancar.
+handoffBanner = true
 # Elementos ocultos del banner, separados por comas. Vacío = información completa.
 bannerHiddenItems = "host,kernel,environment,motherboard,gpu,storage,datetime"
 # Imagen a la izquierda del banner: el logo de la app o una propia (ruta
@@ -119,6 +122,16 @@ fastfetchColor = "#b8bec6"
 terminalCursorColor = "#b8bec6"
 terminalBackground = "#0d0d0d"
 terminalForeground = "#d4d4d4"
+# Fondo de lo activo (pestaña, botón o tema elegidos): el acento suave del
+# tema, editable como los demás colores.
+accentSoftColor = "#34383d"
+# Colores de estado de toda la interfaz: error, aviso, correcto, favoritos y
+# «disponible». Iguales en todos los temas; se cambian en Apariencia.
+uiDangerColor = "#e06c75"
+uiWarningColor = "#e5c07b"
+uiSuccessColor = "#4ec9b0"
+uiFavoriteColor = "#f2c94c"
+uiOnlineColor = "#54d6b0"
 # Temas guardados por el usuario («Guardar como tema» en Ajustes).
 customThemes = []
 # 16 colores ANSI de la terminal; vacío = la paleta de xterm.
@@ -251,6 +264,11 @@ agentChatGuide = true
 # instrucciones de arranque (no salen en la conversación); Gemini y Qwen como
 # primer mensaje.
 agentTabGuide = true
+# En qué idioma va la guía de WTerminal para las IA (no su respuesta: la
+# respuesta va siempre en el idioma del usuario, que la guía le dice). "en"
+# (de fábrica: el más estándar para los modelos y el que menos gasta), "es" o
+# "auto" (español si la interfaz está en español; si no, inglés). 13-12.
+agentGuideLanguage = "en"
 # Las IA que lanza WTerminal (sus pestañas y el chat) pueden manejarlo con
 # `wterminal --ctl <orden>`: órdenes internas y acciones de Entorno y
 # dependencias. Lo que cambie el equipo o los ajustes pide permiso en un aviso;
@@ -263,6 +281,19 @@ copyOnSelect = true
 uiDensity = "comfortable"
 uiScale = 100
 suggestRepositoryImport = true
+# Integración con Windows (11-12): otros programas, el Explorador y el sistema
+# piden pestañas con `wterminal open|run|edit` por la tubería de control de la
+# ventana abierta. Apagado, cada petición abre su propia ventana.
+externalControl = true
+# Dónde cae lo que se abre desde fuera sin decir ventana: "tab" (pestaña nueva
+# en la ventana abierta) o "window" (ventana nueva).
+externalOpenTarget = "tab"
+# La orden de «Abrir con WTerminal» de los scripts; {file} es la ruta. Vacía:
+# solo se abre una pestaña en su carpeta.
+associationEditor = ""
+# Cómo ejecuta «Ejecutar en WTerminal» las extensiones que WTerminal no conoce
+# o que se quieren de otra forma: una línea por extensión, ext=orden {file}.
+scriptRunCommands = "mysh=mysh {file}"
 lowPowerMode = false
 # Sondas de detección (26-11): con prioridad baja, para que Windows atienda
 # antes a las pestañas, y como mucho `probeMaxParallel` a la vez (0:
@@ -279,6 +310,10 @@ offerPortableProfile = true
 # Si cambias ajustes y ya tienes un perfil portable, un aviso ofrece guardarlos
 # en el perfil actual o en uno nuevo.
 offerProfileUpdate = true
+# Cada vez que cambian los ajustes, WTerminal los guarda solo en un perfil fijo
+# (<app>-Perfil-automatico.ps1/.sh) de la carpeta de los perfiles: siempre hay
+# una copia de la configuración más reciente. Los perfiles propios van aparte.
+profileAutoSave = true
 githubSessionMode = "onExhausted"
 # Privacidad y red: lo que WTerminal hace por su cuenta al arrancar.
 checkUpdatesOnStartup = true

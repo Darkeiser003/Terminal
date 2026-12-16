@@ -314,8 +314,16 @@ pub fn detect_wsl_language_environments(distro: &str, installed: &[String]) -> V
     let is_installed = |exe: &str| installed.iter().any(|candidate| candidate == exe);
     let mut detected = Vec::new();
 
+    // Varios REPL (clisp, ecl, gst, gs, utop…) están en los dos catálogos. En
+    // Linux nativo el segundo se salta por `language`; aquí también, porque un
+    // id repetido rompía el `{#each}` con clave del selector y lo dejaba vacío
+    // (build 95, 03-12, tras instalar todo el catálogo en Ubuntu).
     let mut push = |id: &str, label: &str, exe: &str, args: &[String], note: Option<&str>| {
-        if !is_installed(exe) {
+        if !is_installed(exe)
+            || detected
+                .iter()
+                .any(|env: &Environment| env.language.as_deref() == Some(id))
+        {
             return;
         }
         let command_args = crate::wsl_env::repl_launch_args(distro, exe, args);
@@ -598,6 +606,28 @@ mod tests {
         );
         assert_eq!(python.args[6], "python3");
         assert_eq!(python.id, "wsl:Ubuntu:lang:python");
+    }
+
+    #[test]
+    fn wsl_no_repite_un_repl_que_esta_en_los_dos_catalogos() {
+        // Con todo el catálogo instalado en Ubuntu, clisp, gst o gs salían dos
+        // veces con el mismo id y el selector se quedaba vacío (build 95).
+        let installed: Vec<String> = LANGUAGE_DEFS
+            .iter()
+            .map(|definition| definition.unix_exe.to_string())
+            .chain(
+                CATALOG_DEFS
+                    .iter()
+                    .map(|definition| definition.unix_exe.clone()),
+            )
+            .collect();
+        let envs = detect_wsl_language_environments("Ubuntu", &installed);
+        let mut ids: Vec<&str> = envs.iter().map(|env| env.id.as_str()).collect();
+        assert!(ids.contains(&"wsl:Ubuntu:lang:clisp"));
+        let total = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total, "ningún id de REPL en WSL puede repetirse");
     }
 
     #[test]

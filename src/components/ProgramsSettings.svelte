@@ -112,7 +112,7 @@
         />
         <span>
             <strong>{app.t("settings.applyProgramDefaults", "Aplicar los valores recomendados de WTerminal a los programas")}</strong>
-            <small>{app.t("settings.applyProgramDefaultsHint", "A cada programa instalado, también si se instala después, una sola vez y sin cambiar lo que ya tuvieras: Git Bash completa sin distinguir mayúsculas, npm sin mensajes de financiación y WinGet sin telemetría.")}</small>
+            <small>{app.t("settings.applyProgramDefaultsHint", "A cada programa instalado, también si se instala después, una sola vez y sin cambiar lo que ya tuvieras: Git Bash completa sin distinguir mayúsculas, npm sin mensajes de financiación, WinGet sin telemetría, PowerShell y Python en UTF-8 y Git con rutas largas. También el perfil .ps1 de WTerminal (Open-WTerminal) en PowerShell.")}</small>
         </span>
     </label>
     {#if refreshing && !loading}

@@ -170,8 +170,8 @@ build_menu() {
                 printf '\n  1. Revisar el backend sin generar ejecutable\n  2. Compilar ejecutable de desarrollo\n  0. Volver\n'
                 read -r -p 'Elige una opción: ' backend_choice || return
                 case "$backend_choice" in
-                    1) run_action 'Revisando el backend Rust' cargo check --manifest-path src-tauri/Cargo.toml --bin winslim-terminal ;;
-                    2) run_action 'Compilando el backend Rust en modo desarrollo' cargo build --manifest-path src-tauri/Cargo.toml --bin winslim-terminal ;;
+                    1) run_action 'Revisando el backend Rust' cargo check --manifest-path src-tauri/Cargo.toml --bin wterminal ;;
+                    2) run_action 'Compilando el backend Rust en modo desarrollo' cargo build --manifest-path src-tauri/Cargo.toml --bin wterminal ;;
                     0) ;;
                     *) printf 'Opción no válida.\n' ;;
                 esac

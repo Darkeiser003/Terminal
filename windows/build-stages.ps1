@@ -16,6 +16,14 @@
     2. una suite cada vez con scripts/run-e2e-suite.mjs sobre lo ya firmado
        (por defecto focused, video, downloads, dependency-audit e installer);
     3. veredicto: si algo falló, release\NO-PUBLICAR.txt.
+    4. informe (sin pedirlo; -NoReport lo salta): scripts/build-report.mjs
+       deja en artifacts\release-report\<etiqueta> el informe de la versión
+       (página y zip), firmado por Darkeiser003 (-ReportCoauthor añade
+       coautores): qué trae respecto a lo publicado en GitHub (funciones,
+       ajustes, pruebas, código, commits y lo que no tiene commit, leído al
+       empezar en artifacts\build-stages\<etiqueta>\cambios.json; -ReportBase
+       fija el commit o la etiqueta con que comparar) y cómo se ha validado.
+       Notas escritas a mano: WTERMINAL_REPORT_NOTES=<archivo.json>.
 
   Con -ResumeAfterReboot deja apuntada la orden en
   artifacts\build-stages\pendiente.txt; windows/build-stages-resume.ps1 (que
@@ -42,7 +50,13 @@ param(
     [switch]$Restart,
     [switch]$ResumeAfterReboot,
     [switch]$InstallResumeAtLogon,
-    [switch]$NoSign
+    [switch]$NoSign,
+    # El orquestador de la VM llama varias veces por build y hace el informe él.
+    [switch]$NoReport,
+    # Coautores del informe (usuarios de GitHub); de serie, solo Darkeiser003.
+    [string[]]$ReportCoauthor = @(),
+    # Con qué comparar en vez de lo publicado en GitHub (commit o etiqueta).
+    [string]$ReportBase = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,7 +88,12 @@ if ($InstallResumeAtLogon) {
     Write-Host 'Acceso de inicio creado: tras un reinicio se reanuda la build pendiente.'
 }
 
-if ($Restart) { Remove-Item -LiteralPath $stateFile -ErrorAction SilentlyContinue }
+$gitSnapshot = Join-Path $stateDir 'cambios.json'
+# Lo mismo para la foto y el informe: coautores y con qué comparar.
+$reportExtra = @()
+foreach ($coauthor in @($ReportCoauthor | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { $reportExtra += @('--coautor', $coauthor) }
+if ($ReportBase) { $reportExtra += @('--base', $ReportBase) }
+if ($Restart) { Remove-Item -LiteralPath $stateFile, $gitSnapshot -ErrorAction SilentlyContinue }
 $done = @{}
 if (Test-Path -LiteralPath $stateFile) {
     foreach ($line in Get-Content -LiteralPath $stateFile) {
@@ -100,6 +119,28 @@ function Write-Stage([string]$stage, [int]$code) {
     Write-Host $line
 }
 
+# Windows PowerShell 5 lee la salida de los programas con la página de códigos
+# de la consola (850), y node, cargo y npm escriben UTF-8: en build.log salía
+# «Versi├│n» en vez de «Versión» (309 líneas por build hasta la 119, 08-12).
+# No se cambia la página de la consola (las suites heredan la consola y llevan
+# más de cien builds validadas así): se repara solo el texto del registro. Una
+# línea que, vuelta a la página de la consola, es UTF-8 válido se leyó mal; un
+# texto bien leído («Versión» en 850 es A2, que no empieza nada en UTF-8) no
+# lo es y se deja como está.
+$script:consoleEncoding = [Console]::OutputEncoding
+$script:strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+function Repair-ConsoleLine([string]$line) {
+    if ($script:consoleEncoding.CodePage -eq 65001 -or $line -notmatch '[^\x00-\x7F]') { return $line }
+    try {
+        $bytes = $script:consoleEncoding.GetBytes($line)
+        # Solo si la línea cabe entera en la página de la consola.
+        if ($script:consoleEncoding.GetString($bytes) -ne $line) { return $line }
+        return $script:strictUtf8.GetString($bytes)
+    } catch {
+        return $line
+    }
+}
+
 function Invoke-Logged([string]$title, [scriptblock]$action) {
     Add-Content -LiteralPath $log -Value "==> $title $(Get-Date -Format s)" -Encoding utf8
     Write-Host "==> $title"
@@ -109,7 +150,7 @@ function Invoke-Logged([string]$title, [scriptblock]$action) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $action *>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Append -Encoding utf8
+        & $action *>&1 | ForEach-Object { Repair-ConsoleLine "$_" } | Out-File -FilePath $log -Append -Encoding utf8
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
@@ -137,11 +178,21 @@ if ($ResumeAfterReboot) {
     $again = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Label', $Label, '-Suites', ($Suites -join ','), '-ResumeAfterReboot')
     if ($SkipWsl) { $again += '-SkipWsl' }
     if ($NoSign) { $again += '-NoSign' }
+    if ($NoReport) { $again += '-NoReport' }
+    if ($ReportCoauthor) { $again += @('-ReportCoauthor', ($ReportCoauthor -join ',')) }
+    if ($ReportBase) { $again += @('-ReportBase', $ReportBase) }
     if ($KeysDir) { $again += @('-KeysDir', "`"$KeysDir`"") }
     Set-Content -LiteralPath $pending -Value ($again -join ' ') -Encoding utf8
 }
 
 $started = Get-Date
+# Qué trae el código que se va a compilar respecto a lo publicado en GitHub,
+# leído al empezar (al reanudar no se vuelve a leer): el informe describe lo
+# compilado aunque el código cambie mientras dura la build. Sin git o sin
+# conexión, el informe lo dice y sale igual.
+if (-not (Test-Path -LiteralPath $gitSnapshot)) {
+    $null = Invoke-Logged 'qué trae esta versión respecto a lo publicado' { node scripts/build-report.mjs --label $Label --git-snapshot @reportExtra }
+}
 Add-Content -LiteralPath $log -Value ("inicio build $Label por etapas ($Description; ya hechas: {0}) {1}" -f (($done.Keys | Sort-Object) -join ', '), $started.ToString('s')) -Encoding utf8
 $exitCode = 0
 try {
@@ -188,6 +239,19 @@ try {
 
     $notice = Join-Path $release 'NO-PUBLICAR.txt'
     $left = @($Suites | Where-Object { -not $done.ContainsKey($_) })
+    # `video` y `dependency-audit` graban vídeo con ffmpeg. La compilación va
+    # sin -VideoTest, así que build.ps1 no lo instalaba y en un Windows limpio
+    # las dos fallaban al final con «spawn ffmpeg ENOENT» (29-11, build 88 en
+    # la VM nueva). Se instala igual que en build.ps1 (Find-Ffmpeg).
+    if (@($left | Where-Object { $_ -in @('video', 'dependency-audit') }).Count -gt 0) {
+        $packages = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages' }
+        $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or
+            ($packages -and (Get-ChildItem -LiteralPath $packages -Filter 'ffmpeg.exe' -Recurse -File -Depth 5 -ErrorAction SilentlyContinue | Select-Object -First 1))
+        if (-not $ffmpeg -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+            $code = Invoke-Logged 'ffmpeg para el vídeo de las suites' { winget install --id Gyan.FFmpeg.Essentials --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity }
+            Add-Content -LiteralPath $log -Value "ffmpeg instalado con código $code $(Get-Date -Format s)" -Encoding utf8
+        }
+    }
     if ($left.Count -gt 0) {
         Set-Content -LiteralPath $notice -Encoding utf8 -Value "WTerminal $version · build $Label · $(Get-Date -Format 'yyyy-MM-dd HH:mm')`r`nFaltan suites por pasar ($($left -join ', ')): no la publiques ni la repartas. Si la build ya no corre, se cortó a mitad."
     }
@@ -221,5 +285,30 @@ try {
 } finally {
     Remove-Item -LiteralPath $pending, (Join-Path $stateRoot 'pendiente-intentos.txt') -ErrorAction SilentlyContinue
     if (Get-Command wsl.exe -ErrorAction SilentlyContinue) { wsl.exe --shutdown 2>$null }
+}
+# El informe sale en cada build, también con fallos (es cuando más hace falta).
+# Que no se pueda hacer no cambia el veredicto de la build.
+if (-not $NoReport) {
+    $reportArgs = @('scripts/build-report.mjs', '--label', $Label) + $reportExtra
+    if ($env:WTERMINAL_REPORT_NOTES -and (Test-Path -LiteralPath $env:WTERMINAL_REPORT_NOTES)) {
+        $reportArgs += @('--notes', $env:WTERMINAL_REPORT_NOTES)
+    }
+    $reportCode = Invoke-Logged 'informe de la versión' { node @reportArgs }
+    if ($reportCode -eq 0) {
+        Write-Host "Informe: $(Join-Path $Root "artifacts\release-report\$Label") (Informe.html y Adjuntos\, y el zip que se publica con los dos dentro)"
+        # El informe es una plantilla hasta que se rellena (14-12): se dice al
+        # final de la build, no solo en su registro, y con qué hacer después.
+        $reportPage = Get-ChildItem -LiteralPath (Join-Path $Root "artifacts\release-report\$Label") -Filter 'Informe.html' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($reportPage) {
+            $pendingMatch = [regex]::Match((Get-Content -LiteralPath $reportPage.FullName -Raw -Encoding utf8), '<meta name="wterminal-report-pending" content="(\d+)">')
+            if ($pendingMatch.Success -and [int]$pendingMatch.Groups[1].Value -gt 0) {
+                $pendingLine = "AVISO: el informe tiene $($pendingMatch.Groups[1].Value) campos por rellenar (documentacion\versiones\<versión>.json). Rellénalos y después: npm run report:build -- --label $Label --solo-pagina, y para la release, --release."
+                Write-Host $pendingLine -ForegroundColor Yellow
+                Add-Content -LiteralPath $log -Value "$pendingLine $(Get-Date -Format s)" -Encoding utf8
+            }
+        }
+    } else {
+        Write-Host "No se pudo hacer el informe (código $reportCode); el detalle está en $log."
+    }
 }
 exit $exitCode

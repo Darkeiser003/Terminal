@@ -179,18 +179,36 @@ export function languageIdForEnvironment(id) {
     return wslLanguage?.[1] ?? null;
 }
 
-export function environmentProbe(option, marker, { allowNsudo = false } = {}) {
+/** 14-12, Romen: «ejecuta el runner elevado, no va a pedir UAC». WTerminal
+ *  se prueba sin elevar y sus shells de administrador (gsudo, y NSudo, que
+ *  pasa por gsudo) se elevan al abrirse. Solo hay ventana de UAC que nadie
+ *  puede aceptar si Windows la enseña: el usuario es administrador y elevar
+ *  pregunta (`ConsentPromptBehaviorAdmin` distinto de 0 con UAC encendido).
+ *  En el equipo de pruebas no pregunta, así que se prueban. */
+export function elevationIsSilent({ isAdminMember = false, enableLua = 1, consentPromptBehaviorAdmin = 5 } = {}) {
+    if (!isAdminMember) return false;
+    return Number(enableLua) === 0 || Number(consentPromptBehaviorAdmin) === 0;
+}
+
+const ELEVATION_PROMPTS = 'pide el permiso de Windows (UAC) en este equipo: solo se prueba donde elevar no pregunta';
+
+export function environmentProbe(option, marker, { allowElevated = false } = {}) {
     const id = String(option?.id ?? '');
     if (!id || !/^[A-Z0-9_]+$/.test(marker)) {
         return { kind: 'skip', reason: 'identificador o marcador inválido' };
     }
-    // Las shells de administrador con gsudo (21-11) piden el UAC al abrirse:
-    // una prueba automática no puede aceptarlo.
+    // Las shells de administrador con gsudo (21-11) piden el UAC al abrirse
+    // donde elevar pregunta: una prueba automática no puede aceptarlo. Donde
+    // no pregunta, se abren y tienen que dar un token de administrador.
     if (id.startsWith('gsudo:')) {
-        return { kind: 'skip', reason: 'pide el permiso de Windows (UAC) al abrirse' };
+        if (!allowElevated) return { kind: 'skip', reason: ELEVATION_PROMPTS };
+        const command = id === 'gsudo:cmd'
+            ? `whoami /groups | find "S-1-16-12288" >nul && echo ${marker}_%COMPUTERNAME:~0,0%ALTO || echo ${marker}_%COMPUTERNAME:~0,0%BAJO`
+            : `if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544)) { '${marker}_' + 'ALTO' } else { '${marker}_' + 'BAJO' }`;
+        return { kind: 'shell', language: null, command, expectedIdentity: `${marker}_ALTO` };
     }
     if (id.startsWith('nsudo:')) {
-        if (!allowNsudo) return { kind: 'skip', reason: 'requiere el runner E2E elevado' };
+        if (!allowElevated) return { kind: 'skip', reason: ELEVATION_PROMPTS };
         const command = id === 'nsudo:cmd'
             ? `whoami /user & echo ${marker}`
             : `whoami /user; echo ${marker}`;
@@ -303,4 +321,71 @@ export function quotePosixShellArgument(value) {
 export function posixPrintfLinesScript(lines) {
     const values = Array.from(lines ?? [], String);
     return `printf '%s\\n' ${values.map(quotePosixShellArgument).join(' ')}\n`;
+}
+
+/** 06-12, Romen: «añade los omitidos, aunque la ganancia sea poca, indica que
+ *  son opcionales, y el coste». Lo que el recorrido completo omite y la suite
+ *  opcional `entornos-opcionales` abre igualmente. Nunca escribe credenciales
+ *  ni contesta a un inicio de sesión: abre el entorno, mira que arranca y lo
+ *  que enseña, y lo cierra. `null`: no es de los omitidos (o no se abre ni
+ *  aquí: un móvil real con ADB).
+ *  - `command` + `expect`: se escribe la orden y su salida (no el eco) tiene
+ *    que casar con `expect`;
+ *  - sin `command`: basta con que enseñe algo (`expect`, si lo hay, o
+ *    cualquier texto) sin colgarse ni cerrarse. */
+export function optionalEnvironmentProbe(id, marker, { docker = false } = {}) {
+    if (!/^[A-Z0-9_]+$/.test(String(marker ?? ''))) return null;
+    if (id === 'gsudo:cmd') {
+        return {
+            kind: 'elevated', cost: '~10 s', why: 'pide el UAC al abrirse: solo donde elevar no pregunta (en el equipo de pruebas no pregunta)',
+            command: `whoami /groups | find "S-1-16-12288" >nul && echo ${marker}_%COMPUTERNAME:~0,0%ALTO || echo ${marker}_%COMPUTERNAME:~0,0%BAJO`,
+            expect: new RegExp(`${marker}_ALTO`),
+        };
+    }
+    if (id === 'gsudo:powershell') {
+        return {
+            kind: 'elevated', cost: '~10 s', why: 'pide el UAC al abrirse: solo donde elevar no pregunta (en el equipo de pruebas no pregunta)',
+            command: `if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544)) { '${marker}_' + 'ALTO' } else { '${marker}_' + 'BAJO' }`,
+            expect: new RegExp(`${marker}_ALTO`),
+        };
+    }
+    if (id.startsWith('nsudo:')) {
+        return {
+            kind: 'trusted', cost: '~10 s', why: 'NSudo eleva a TrustedInstaller: solo donde elevar no pregunta (admin-real ya lo prueba)',
+            command: id === 'nsudo:cmd' ? 'whoami /user' : 'whoami /user | Out-String',
+            expect: /trustedinstaller/i,
+        };
+    }
+    if (id.startsWith('ai:')) {
+        return {
+            kind: 'ai', cost: '~30–90 s cada uno, con red', why: 'asistente de IA: sin sesión iniciada solo se comprueba que arranca y enseña algo (su inicio de sesión o su pantalla); no se escribe nada',
+        };
+    }
+    if (id.startsWith('kubernetes:')) {
+        return {
+            kind: 'tui', cost: '~20 s', why: 'k9s necesita un clúster: sin él tiene que arrancar y decir que no hay contexto, no colgarse',
+            // Su logo, su pantalla o su aviso de que no hay clúster.
+            expect: /k9s|context|cluster|kubeconfig|boom|error|____/i,
+        };
+    }
+    if (id.startsWith('docker:')) {
+        if (!docker) return null;
+        return {
+            kind: 'shell', cost: '~20 s y Docker en marcha', why: 'abre una shell dentro de un contenedor: solo con E2E_OPTIONAL_DOCKER=1',
+            command: `echo ${marker}`, expect: new RegExp(marker),
+        };
+    }
+    const language = languageIdForEnvironment(id);
+    if (language && serviceBackedRepls.has(language)) {
+        return {
+            kind: 'service', cost: '~15–60 s', why: 'cliente de una base de datos: sin servidor o sin credenciales tiene que dar su prompt, pedir la contraseña o decir que no conecta, no colgarse',
+            expect: /could not connect|connection refused|connection string|can'?t connect|econnrefused|no se pudo conectar|access denied|password|contrase|not connected>|mongonetworkerror|server selection|is the server running|\d+\.\d+\.\d+\.\d+:\d+>|^\s*(?:test|admin)>|mariadb \[|mysql>|postgres=#|=>\s*$/im,
+        };
+    }
+    if (language && nonInteractiveLanguageTools.has(language)) {
+        return {
+            kind: 'non-interactive', cost: '~10–60 s', why: 'no tiene un REPL estable: tiene que arrancar, enseñar algo y no colgar la pestaña',
+        };
+    }
+    return null;
 }

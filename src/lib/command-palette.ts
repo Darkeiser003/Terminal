@@ -69,7 +69,8 @@ export type PaletteAppAction =
     | 'terminalFontDown'
     | 'terminalFontReset'
     | 'toggleAgentChat'
-    | 'openFirstSteps';
+    | 'openFirstSteps'
+    | 'openAdvancedGuide';
 
 export type PaletteAction =
     | { kind: 'app'; action: PaletteAppAction }
@@ -164,6 +165,7 @@ export const PALETTE_APP_ACTIONS: ReadonlyArray<AppActionDefinition> = [
     { action: 'uiScaleReset', group: 'panels', labelKey: 'palette.action.uiScaleReset', fallback: 'Tamaño de la interfaz al 100 %', shortcut: 'shortcutUiScaleReset', command: ':ui-scale 100', keywords: ['reset', 'zoom', 'ui'] },
     { action: 'toggleAgentChat', group: 'panels', labelKey: 'palette.action.toggleAgentChat', fallback: 'Mostrar u ocultar el chat de agentes', shortcut: 'shortcutToggleAgentChat', command: ':chat', keywords: ['chat', 'agents', 'ai', 'ia', 'claude', 'gemini', 'codex'] },
     { action: 'openFirstSteps', group: 'panels', labelKey: 'palette.action.openFirstSteps', fallback: 'Ver los primeros pasos', keywords: ['tour', 'tutorial', 'guide', 'help', 'ayuda', 'bienvenida'] },
+    { action: 'openAdvancedGuide', group: 'panels', labelKey: 'palette.action.openAdvancedGuide', fallback: 'Ver la guía avanzada', keywords: ['tour', 'tutorial', 'guide', 'advanced', 'help', 'ayuda', 'avanzada', 'commands', 'órdenes'] },
     { action: 'closePanel', group: 'panels', labelKey: 'palette.action.closePanel', fallback: 'Cerrar los paneles', shortcut: 'shortcutClosePanel', command: ':panel close', keywords: ['close'] },
     { action: 'searchTerminal', group: 'terminal', labelKey: 'palette.action.searchTerminal', fallback: 'Buscar en el historial de la terminal', shortcut: 'shortcutSearchTerminal', keywords: ['search', 'find', 'scrollback'] },
     { action: 'searchHistory', group: 'terminal', labelKey: 'palette.action.searchHistory', fallback: 'Buscar en las órdenes escritas', shortcut: 'shortcutSearchHistory', keywords: ['history', 'ctrl+r', 'reverse', 'search', 'command'] },
@@ -200,6 +202,8 @@ export const PALETTE_INTERNAL_COMMANDS: ReadonlyArray<{ line: string; descriptio
     { line: ':language list', descriptionKey: 'palette.internal.languageList', fallback: 'Lista los idiomas' },
     { line: ':terminal list', descriptionKey: 'palette.internal.terminalList', fallback: 'Parámetros actuales de la terminal' },
     { line: ':set list', descriptionKey: 'palette.internal.setList', fallback: 'Todos los ajustes con su valor (:set <ajuste> <valor> para cambiar uno)' },
+    { line: ':keys', descriptionKey: 'palette.internal.keys', fallback: 'Todos los atajos de teclado con su tecla actual' },
+    { line: ':ui-scale', descriptionKey: 'palette.internal.uiScale', fallback: 'Tamaño actual de la interfaz y cómo cambiarlo' },
     { line: ':banner list', descriptionKey: 'palette.internal.bannerList', fallback: 'Campos visibles del fastfetch' },
     { line: ':banner preset compact', descriptionKey: 'palette.internal.bannerCompact', fallback: 'Fastfetch esencial' },
     { line: ':banner preset full', descriptionKey: 'palette.internal.bannerFull', fallback: 'Fastfetch completo' },
@@ -258,6 +262,37 @@ export function environmentLabel(label: string, t: Translate): string {
     return label
         .replace('(sin comprobar)', t('env.unverified', '(sin comprobar)'))
         .replace('(no instalada)', t('env.notInstalled', '(no instalada)'));
+}
+
+/**
+ * Orden de una lista que ya está a la vista: lo que se pintó (`shown`, sus ids
+ * en ese orden) se queda donde estaba y lo que llegue después va al final, en
+ * el orden de `items`; lo que ya no está, se quita. Sin `shown`, `items` tal
+ * cual. El inventario de entornos llega en tandas (WSL y parte de los REPL
+ * unos segundos después del resto) y cada tanda empujaba hacia abajo lo que el
+ * usuario iba a pulsar: las distros WSL van en «Shells del sistema», encima de
+ * NSudo y gsudo, y en la build 106 un clic en «NSudo · PowerShell» abrió
+ * «WSL: Ubuntu · fish». Lo usan el selector de la barra y la paleta.
+ */
+export function keepShownOrder<T>(
+    items: ReadonlyArray<T>,
+    idOf: (item: T) => string,
+    shown: ReadonlyArray<string> | null | undefined,
+): T[] {
+    if (!shown) return [...items];
+    const position = new Map<string, number>();
+    shown.forEach((id, index) => {
+        if (!position.has(id)) position.set(id, index);
+    });
+    const kept: Array<{ item: T; at: number }> = [];
+    const arrived: T[] = [];
+    for (const item of items) {
+        const at = position.get(idOf(item));
+        if (at === undefined) arrived.push(item);
+        else kept.push({ item, at });
+    }
+    kept.sort((left, right) => left.at - right.at);
+    return [...kept.map(({ item }) => item), ...arrived];
 }
 
 function fill(template: string, values: Record<string, string | number>): string {

@@ -37,6 +37,8 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
 
+use crate::i18n::Translator;
+
 /// Si una carpeta se puede borrar a mano y qué pasa entonces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -428,6 +430,27 @@ const CACHES: &[CacheDef] = &[
     entry(PROJECTS_ENTRY, "Proyectos de GitHub", "WTERMINAL_PROJECTS", "", Category::Projects),
 ];
 
+/// El nombre de una entrada en el idioma de la interfaz: los que son marcas u
+/// órdenes («Yarn», «cargo install») se quedan como están.
+fn cache_name(t: &Translator, cache: &CacheDef) -> String {
+    match cache.id {
+        "pub" => t.t("store.entry.pub", "Dart y Flutter (pub)"),
+        "downloads" => t.t("store.entry.downloads", "Descargas del panel"),
+        OLLAMA_ENTRY => t.t("store.entry.ollama", "Ollama (modelos)"),
+        "npm-global" => t.t("store.entry.npm-global", "npm (paquetes globales)"),
+        "android-user" => t.t("store.entry.android-user", "Android (AVD y ajustes)"),
+        "ipython" => t.t("store.entry.ipython", "IPython (configuración y perfiles)"),
+        "jupyter" => t.t("store.entry.jupyter", "Jupyter (configuración)"),
+        "starship-cache" => t.t("store.entry.starship-cache", "starship (caché)"),
+        "winget-programs" => t.t(
+            "store.entry.winget-programs",
+            "Programas (WinGet y Chocolatey)",
+        ),
+        PROJECTS_ENTRY => t.t("store.entry.projects", "Proyectos de GitHub"),
+        _ => cache.name.to_string(),
+    }
+}
+
 /// Id de la entrada de los proyectos de GitHub: apagarla en la vista de la
 /// carpeta propia devuelve los clones a su sitio de siempre
 /// ([`centralized_projects_dir`]).
@@ -523,7 +546,7 @@ fn display_path(path: &Path) -> String {
 }
 
 /// Las carpetas que usa la propia WTerminal.
-fn app_locations() -> Vec<Location> {
+fn app_locations(t: &Translator) -> Vec<Location> {
     let user_data = crate::paths::user_data_dir();
     let identity = crate::identity::current();
     let local = dirs::data_local_dir()
@@ -544,23 +567,23 @@ fn app_locations() -> Vec<Location> {
                 .collect(),
             ..Location::new(
                 "app-settings",
-                "Ajustes",
+                &t.t("store.loc.app-settings.name", "Ajustes"),
                 user_data.join("settings.json"),
                 info(
                     Safety::Keep,
-                    "Tus preferencias de WTerminal: tema, fuentes, atajos, entornos visibles y todo lo que cambias en Ajustes. Lo crea y actualiza la propia app.",
-                    "No lo borres: WTerminal volvería a la configuración de fábrica. Para llevártela a otro equipo usa «Exportar perfil».",
+                    &t.t("store.loc.app-settings.purpose", "Tus preferencias de WTerminal: tema, fuentes, atajos, entornos visibles y todo lo que cambias en Ajustes. Lo crea y actualiza la propia app."),
+                    &t.t("store.loc.app-settings.deletion", "No lo borres: WTerminal volvería a la configuración de fábrica. Para llevártela a otro equipo usa «Exportar perfil»."),
                 ),
             )
         },
         Location::new(
             "app-scripts",
-            "Biblioteca de scripts",
+            &t.t("store.loc.app-scripts.name", "Biblioteca de scripts"),
             crate::paths::default_scripts_dir(),
             info(
                 Safety::Caution,
-                "Los scripts que guardas en la Biblioteca para lanzarlos desde la app.",
-                "Solo si ya no los quieres: se pierden los scripts guardados. WTerminal no la vacía nunca.",
+                &t.t("store.loc.app-scripts.purpose", "Los scripts que guardas en la Biblioteca para lanzarlos desde la app."),
+                &t.t("store.loc.app-scripts.deletion", "Solo si ya no los quieres: se pierden los scripts guardados. WTerminal no la vacía nunca."),
             ),
         ),
         Location {
@@ -571,19 +594,19 @@ fn app_locations() -> Vec<Location> {
                 user_data.join("plugins"),
                 info(
                     Safety::Caution,
-                    "Plugins instalados y las copias de seguridad que se guardan al actualizarlos.",
-                    "Borrarlo desinstala los plugins. Para quitar uno, hazlo desde Ajustes → Plugins.",
+                    &t.t("store.loc.app-plugins.purpose", "Plugins instalados y las copias de seguridad que se guardan al actualizarlos."),
+                    &t.t("store.loc.app-plugins.deletion", "Borrarlo desinstala los plugins. Para quitar uno, hazlo desde Ajustes → Plugins."),
                 ),
             )
         },
         Location::new(
             "app-logs",
-            "Registros",
+            &t.t("store.loc.app-logs.name", "Registros"),
             crate::logger::log_dir().unwrap_or_else(|| user_data.join("logs")),
             info(
                 Safety::Safe,
-                "Registro de diagnóstico de WTerminal (main.log y su copia rotada): sirve para investigar errores.",
-                "Se puede borrar: se vuelve a crear. Rota solo al pasar de cierto tamaño, así que no crece sin límite.",
+                &t.t("store.loc.app-logs.purpose", "Registro de diagnóstico de WTerminal (main.log y su copia rotada): sirve para investigar errores."),
+                &t.t("store.loc.app-logs.deletion", "Se puede borrar: se vuelve a crear. Rota solo al pasar de cierto tamaño, así que no crece sin límite."),
             ),
         ),
         Location {
@@ -599,57 +622,57 @@ fn app_locations() -> Vec<Location> {
             .collect(),
             ..Location::new(
                 "app-detection-cache",
-                "Caché de detección",
+                &t.t("store.loc.app-detection-cache.name", "Caché de detección"),
                 user_data.clone(),
                 info(
                     Safety::Regenerates,
-                    "Resultados guardados de la detección (Entorno y dependencias, discos y hardware del banner) para que se abran al instante.",
-                    "Se puede borrar: la próxima detección tarda un poco más y lo vuelve a crear.",
+                    &t.t("store.loc.app-detection-cache.purpose", "Resultados guardados de la detección (Entorno y dependencias, discos y hardware del banner) para que se abran al instante."),
+                    &t.t("store.loc.app-detection-cache.deletion", "Se puede borrar: la próxima detección tarda un poco más y lo vuelve a crear."),
                 ),
             )
         },
         Location::new(
             "app-agent-chats",
-            "Chats con IA",
+            &t.t("store.loc.app-agent-chats.name", "Chats con IA"),
             user_data.join("agent-chats"),
             info(
                 Safety::Caution,
-                "Tus conversaciones del chat lateral con los agentes de IA: una por archivo, los chats que estaban abiertos y los fijados.",
-                "Solo si ya no las quieres: se pierden. Mejor bórralas desde el historial del chat, una a una o todas.",
+                &t.t("store.loc.app-agent-chats.purpose", "Tus conversaciones del chat lateral con los agentes de IA: una por archivo, los chats que estaban abiertos y los fijados."),
+                &t.t("store.loc.app-agent-chats.deletion", "Solo si ya no las quieres: se pierden. Mejor bórralas desde el historial del chat, una a una o todas."),
             ),
         ),
         Location::new(
             "app-webview",
-            "Datos de la interfaz",
+            &t.t("store.loc.app-webview.name", "Datos de la interfaz"),
             webview_data_dir(&local),
             info(
                 Safety::Regenerates,
-                if cfg!(windows) {
-                    "Datos de WebView2, el motor que dibuja la interfaz: su caché y su almacenamiento local. Tus ajustes no están aquí."
-                } else {
-                    "Datos de WebKitGTK, el motor que dibuja la interfaz: su caché y su almacenamiento local. Tus ajustes no están aquí."
-                },
-                "Se puede borrar con WTerminal cerrado: se vuelve a crear al abrirla. Con la app abierta está en uso.",
+                &t.tp(
+                    "store.loc.app-webview.purpose",
+                    &[("engine", if cfg!(windows) { "WebView2" } else { "WebKitGTK" }.to_string())],
+                    "Datos de {engine}, el motor que dibuja la interfaz: su caché y su almacenamiento local. Tus ajustes no están aquí.",
+                ),
+                &t.t("store.loc.app-webview.deletion", "Se puede borrar con WTerminal cerrado: se vuelve a crear al abrirla. Con la app abierta está en uso."),
             ),
         ),
         Location::new(
             "app-session",
-            "Temporales de sesión",
+            &t.t("store.loc.app-session.name", "Temporales de sesión"),
             crate::paths::temp_dir().join(identity.slug),
             info(
                 Safety::Safe,
-                "Archivos de usar y tirar de cada ejecución: scripts de inicio y banners de las pestañas, en una carpeta por proceso.",
-                "Se puede borrar. WTerminal borra la suya al cerrarse y, al arrancar, las que dejaron procesos que ya no existen (cierres forzados o apagados).",
+                &t.t("store.loc.app-session.purpose", "Archivos de usar y tirar de cada ejecución: scripts de inicio y banners de las pestañas, en una carpeta por proceso."),
+                &t.t("store.loc.app-session.deletion", "Se puede borrar. WTerminal borra la suya al cerrarse y, al arrancar, las que dejaron procesos que ya no existen (cierres forzados o apagados)."),
             ),
         ),
         Location::new(
             "app-projects",
-            "Proyectos",
+            &t.t("store.loc.app-projects.name", "Proyectos"),
             PathBuf::from(crate::github::projects_folder()),
             info(
                 Safety::Keep,
-                "La carpeta de proyectos: los repositorios que clonas o anclas desde el panel Proyectos.",
-                "No la borres a mano: son tus repositorios y tu trabajo. Para quitar uno, bórralo desde Proyectos.",
+                &t.t("store.loc.app-projects.purpose", "La carpeta de proyectos: los repositorios que clonas o anclas desde el panel Proyectos."),
+                &t.t("store.loc.app-projects.deletion", "No la borres a mano: son tus repositorios y tu trabajo. Para quitar uno, bórralo desde Proyectos."),
             ),
         ),
     ];
@@ -657,22 +680,22 @@ fn app_locations() -> Vec<Location> {
         let own = local.join(identity.name);
         locations.push(Location::new(
             "app-runtime",
-            "Componentes del portable",
+            &t.t("store.loc.app-runtime.name", "Componentes del portable"),
             own.join("runtime"),
             info(
                 Safety::Regenerates,
-                "ConPTY (conpty.dll y OpenConsole.exe) que el portable de un solo archivo saca de su propio .exe para poder abrir terminales. Solo lo usa el portable.",
-                "Se puede borrar con WTerminal cerrado: el portable lo vuelve a extraer al abrirse. Las versiones antiguas se borran solas.",
+                &t.t("store.loc.app-runtime.purpose", "ConPTY (conpty.dll y OpenConsole.exe) que el portable de un solo archivo saca de su propio .exe para poder abrir terminales. Solo lo usa el portable."),
+                &t.t("store.loc.app-runtime.deletion", "Se puede borrar con WTerminal cerrado: el portable lo vuelve a extraer al abrirse. Las versiones antiguas se borran solas."),
             ),
         ));
         locations.push(Location::new(
             "app-clink",
-            "Perfil de Clink",
+            &t.t("store.loc.app-clink.name", "Perfil de Clink"),
             own.join("clink"),
             info(
                 Safety::Regenerates,
-                "Perfil de Clink de las pestañas de cmd: historial de órdenes, los valores de fábrica de las sugerencias y lo que configures con «clink set».",
-                "Se puede borrar: se recrea con los valores de fábrica, pero pierdes el historial de cmd y tus ajustes de Clink.",
+                &t.t("store.loc.app-clink.purpose", "Perfil de Clink de las pestañas de cmd: historial de órdenes, los valores de fábrica de las sugerencias y lo que configures con «clink set»."),
+                &t.t("store.loc.app-clink.deletion", "Se puede borrar: se recrea con los valores de fábrica, pero pierdes el historial de cmd y tus ajustes de Clink."),
             ),
         ));
     }
@@ -693,14 +716,22 @@ fn webview_data_dir(local: &Path) -> PathBuf {
 /// Ubicaciones habituales fuera de la carpeta propia. Solo se muestran (con su
 /// tamaño y su explicación) para saber qué ocupa espacio; WTerminal no las
 /// vacía.
-fn external_locations() -> Vec<Location> {
+fn external_locations(t: &Translator) -> Vec<Location> {
     let home = crate::paths::home_dir();
     let local = dirs::data_local_dir();
     let regenerates = |what: &str, how: &str| {
         info(
             Safety::Regenerates,
-            &format!("Caché de descargas de {what}: lo que baja para no volver a descargarlo."),
-            &format!("Se puede borrar ({how}): se vuelve a descargar cuando haga falta."),
+            &t.tp(
+                "store.ext.regenerates.purpose",
+                &[("what", what.to_string())],
+                "Caché de descargas de {what}: lo que baja para no volver a descargarlo.",
+            ),
+            &t.tp(
+                "store.ext.regenerates.deletion",
+                &[("how", how.to_string())],
+                "Se puede borrar ({how}): se vuelve a descargar cuando haga falta.",
+            ),
         )
     };
     let mut locations = vec![
@@ -710,8 +741,8 @@ fn external_locations() -> Vec<Location> {
             home.join(".cargo"),
             info(
                 Safety::Caution,
-                "Rust: los programas instalados con «cargo install» (bin) y la caché del registro de crates y de las dependencias git.",
-                "Con cuidado: borrarlo quita lo instalado con cargo install (y cargo mismo si vino con rustup). Las subcarpetas registry y git son caché y se vuelven a descargar.",
+                &t.t("store.loc.cargo.purpose", "Rust: los programas instalados con «cargo install» (bin) y la caché del registro de crates y de las dependencias git."),
+                &t.t("store.loc.cargo.deletion", "Con cuidado: borrarlo quita lo instalado con cargo install (y cargo mismo si vino con rustup). Las subcarpetas registry y git son caché y se vuelven a descargar."),
             ),
         ),
         Location::new(
@@ -720,8 +751,8 @@ fn external_locations() -> Vec<Location> {
             home.join(".rustup"),
             info(
                 Safety::Caution,
-                "Los compiladores de Rust (toolchains) y componentes que instala rustup.",
-                "Borrarlo deja Rust sin compilador. Para quitar versiones usa «rustup toolchain uninstall».",
+                &t.t("store.loc.rustup.purpose", "Los compiladores de Rust (toolchains) y componentes que instala rustup."),
+                &t.t("store.loc.rustup.deletion", "Borrarlo deja Rust sin compilador. Para quitar versiones usa «rustup toolchain uninstall»."),
             ),
         ),
         Location::new(
@@ -730,15 +761,15 @@ fn external_locations() -> Vec<Location> {
             home.join("go"),
             info(
                 Safety::Caution,
-                "GOPATH de Go: programas de «go install» (bin) y caché de módulos (pkg/mod).",
-                "pkg/mod es caché («go clean -modcache»); bin contiene programas instalados.",
+                &t.t("store.loc.go.purpose", "GOPATH de Go: programas de «go install» (bin) y caché de módulos (pkg/mod)."),
+                &t.t("store.loc.go.deletion", "pkg/mod es caché («go clean -modcache»); bin contiene programas instalados."),
             ),
         ),
         Location::new(
             "nuget",
             "NuGet",
             home.join(".nuget"),
-            regenerates("paquetes de .NET (NuGet)", "dotnet nuget locals all --clear"),
+            regenerates(&t.t("store.ext.nugetWhat", "paquetes de .NET (NuGet)"), "dotnet nuget locals all --clear"),
         ),
         Location::new(
             "gradle",
@@ -746,8 +777,8 @@ fn external_locations() -> Vec<Location> {
             home.join(".gradle"),
             info(
                 Safety::Caution,
-                "Dependencias y distribuciones descargadas por Gradle; puede tener gradle.properties con credenciales.",
-                "caches y wrapper se vuelven a descargar; conserva gradle.properties.",
+                &t.t("store.loc.gradle.purpose", "Dependencias y distribuciones descargadas por Gradle; puede tener gradle.properties con credenciales."),
+                &t.t("store.loc.gradle.deletion", "caches y wrapper se vuelven a descargar; conserva gradle.properties."),
             ),
         ),
         Location::new(
@@ -756,8 +787,8 @@ fn external_locations() -> Vec<Location> {
             home.join(".m2"),
             info(
                 Safety::Caution,
-                "Repositorio local de Maven (repository) y su configuración (settings.xml).",
-                "repository se vuelve a descargar; settings.xml tiene tu configuración (y credenciales).",
+                &t.t("store.loc.maven.purpose", "Repositorio local de Maven (repository) y su configuración (settings.xml)."),
+                &t.t("store.loc.maven.deletion", "repository se vuelve a descargar; settings.xml tiene tu configuración (y credenciales)."),
             ),
         ),
         Location::new(
@@ -766,18 +797,18 @@ fn external_locations() -> Vec<Location> {
             home.join(".bun"),
             info(
                 Safety::Caution,
-                "Bun: el propio runtime, los paquetes instalados con «bun add -g» y su caché.",
-                "Borrarlo desinstala Bun y sus paquetes globales; install/cache se puede vaciar con «bun pm cache rm».",
+                &t.t("store.loc.bun.purpose", "Bun: el propio runtime, los paquetes instalados con «bun add -g» y su caché."),
+                &t.t("store.loc.bun.deletion", "Borrarlo desinstala Bun y sus paquetes globales; install/cache se puede vaciar con «bun pm cache rm»."),
             ),
         ),
         Location::new(
             "ollama",
-            "Modelos de Ollama",
+            &t.t("store.loc.ollama.name", "Modelos de Ollama"),
             crate::environments::ai::ollama_models_dir(),
             info(
                 Safety::Caution,
-                "Los modelos de IA locales descargados con Ollama (cada uno ocupa de cientos de MB a decenas de GB).",
-                "Quita modelos con «ollama rm <modelo>» o desde Entorno y dependencias; se vuelven a descargar con «ollama pull».",
+                &t.t("store.loc.ollama.purpose", "Los modelos de IA locales descargados con Ollama (cada uno ocupa de cientos de MB a decenas de GB)."),
+                &t.t("store.loc.ollama.deletion", "Quita modelos con «ollama rm <modelo>» o desde Entorno y dependencias; se vuelven a descargar con «ollama pull»."),
             ),
         ),
     ];
@@ -789,8 +820,8 @@ fn external_locations() -> Vec<Location> {
                 roaming.join("npm"),
                 info(
                     Safety::Caution,
-                    "Paquetes globales de npm (npm install -g): CLIs como Claude Code, Gemini CLI o TypeScript.",
-                    "Borrarlo desinstala esos programas; usa «npm uninstall -g <paquete>».",
+                    &t.t("store.loc.npm-global.purpose", "Paquetes globales de npm (npm install -g): CLIs como Claude Code, Gemini CLI o TypeScript."),
+                    &t.t("store.loc.npm-global.deletion", "Borrarlo desinstala esos programas; usa «npm uninstall -g <paquete>»."),
                 ),
             ));
         }
@@ -837,8 +868,8 @@ fn external_locations() -> Vec<Location> {
                 local.join("Microsoft").join("WinGet").join("Packages"),
                 info(
                     Safety::Keep,
-                    "Programas portables que instaló WinGet (no es una caché).",
-                    "No lo borres a mano: desinstala con «winget uninstall» o desde Entorno y dependencias.",
+                    &t.t("store.loc.winget.purpose", "Programas portables que instaló WinGet (no es una caché)."),
+                    &t.t("store.loc.winget.deletion", "No lo borres a mano: desinstala con «winget uninstall» o desde Entorno y dependencias."),
                 ),
             ));
             locations.push(Location::new(
@@ -847,8 +878,8 @@ fn external_locations() -> Vec<Location> {
                 local.join("Docker").join("wsl"),
                 info(
                     Safety::Keep,
-                    "Discos virtuales de Docker Desktop: imágenes, contenedores y volúmenes.",
-                    "No lo borres a mano: perderías todos los contenedores y volúmenes. Libera espacio con «docker system prune».",
+                    &t.t("store.loc.docker.purpose", "Discos virtuales de Docker Desktop: imágenes, contenedores y volúmenes."),
+                    &t.t("store.loc.docker.deletion", "No lo borres a mano: perderías todos los contenedores y volúmenes. Libera espacio con «docker system prune»."),
                 ),
             ));
         }
@@ -858,8 +889,14 @@ fn external_locations() -> Vec<Location> {
             PathBuf::from(r"C:\ProgramData\chocolatey\lib"),
             info(
                 Safety::Keep,
-                "Paquetes instalados con Chocolatey.",
-                "No lo borres a mano: desinstala con «choco uninstall <paquete>».",
+                &t.t(
+                    "store.loc.chocolatey.purpose",
+                    "Paquetes instalados con Chocolatey.",
+                ),
+                &t.t(
+                    "store.loc.chocolatey.deletion",
+                    "No lo borres a mano: desinstala con «choco uninstall <paquete>».",
+                ),
             ),
         ));
         locations.push(Location::new(
@@ -868,11 +905,17 @@ fn external_locations() -> Vec<Location> {
             home.join("scoop"),
             info(
                 Safety::Keep,
-                "Programas instalados con Scoop y su caché de descargas.",
-                "Desinstala con «scoop uninstall»; la caché se vacía con «scoop cache rm *».",
+                &t.t(
+                    "store.loc.scoop.purpose",
+                    "Programas instalados con Scoop y su caché de descargas.",
+                ),
+                &t.t(
+                    "store.loc.scoop.deletion",
+                    "Desinstala con «scoop uninstall»; la caché se vacía con «scoop cache rm *».",
+                ),
             ),
         ));
-        locations.extend(wsl_distro_locations());
+        locations.extend(wsl_distro_locations(t));
     } else {
         let cache = home.join(".cache");
         locations.push(Location::new(
@@ -915,7 +958,10 @@ fn external_locations() -> Vec<Location> {
             "go-build",
             "Go (build)",
             cache.join("go-build"),
-            regenerates("las compilaciones de Go", "go clean -cache"),
+            regenerates(
+                &t.t("store.ext.goBuildWhat", "las compilaciones de Go"),
+                "go clean -cache",
+            ),
         ));
     }
     locations.retain(Location::exists);
@@ -925,7 +971,7 @@ fn external_locations() -> Vec<Location> {
 /// El disco de cada distro WSL (su carpeta `BasePath` del registro): el
 /// `ext4.vhdx` de WSL 2 o la carpeta `rootfs` de WSL 1.
 #[cfg(windows)]
-fn wsl_distro_locations() -> Vec<Location> {
+fn wsl_distro_locations(t: &Translator) -> Vec<Location> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let Ok(lxss) = RegKey::predef(HKEY_CURRENT_USER)
@@ -951,8 +997,15 @@ fn wsl_distro_locations() -> Vec<Location> {
                 base.clone(),
                 info(
                     Safety::Keep,
-                    &format!("Disco de la distribución WSL {name}: todo su sistema de archivos (programas, paquetes y tu carpeta personal de Linux)."),
-                    "No lo borres a mano: elimina la distro con «wsl --unregister <nombre>», que borra todo su contenido. Para reducir espacio, limpia dentro de la distro (por ejemplo, la caché del gestor de paquetes).",
+                    &t.tp(
+                        "store.loc.wsl.purpose",
+                        &[("name", name.clone())],
+                        "Disco de la distribución WSL {name}: todo su sistema de archivos (programas, paquetes y tu carpeta personal de Linux).",
+                    ),
+                    &t.t(
+                        "store.loc.wsl.deletion",
+                        "No lo borres a mano: elimina la distro con «wsl --unregister <nombre>», que borra todo su contenido. Para reducir espacio, limpia dentro de la distro (por ejemplo, la caché del gestor de paquetes).",
+                    ),
                 ),
             );
             location.files = if disk.is_file() {
@@ -966,7 +1019,7 @@ fn wsl_distro_locations() -> Vec<Location> {
 }
 
 #[cfg(not(windows))]
-fn wsl_distro_locations() -> Vec<Location> {
+fn wsl_distro_locations(_t: &Translator) -> Vec<Location> {
     Vec::new()
 }
 
@@ -1511,6 +1564,7 @@ fn adoptable(cache: &CacheDef, windows: bool) -> bool {
 }
 
 pub fn adoptable_entries(root: &Path) -> Vec<AdoptableEntry> {
+    let t = Translator::new(&crate::i18n::active_language());
     let home = crate::paths::home_dir();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
@@ -1529,7 +1583,7 @@ pub fn adoptable_entries(root: &Path) -> Vec<AdoptableEntry> {
             )?;
             Some(AdoptableEntry {
                 id: cache.id.to_string(),
-                label: cache.name.to_string(),
+                label: cache_name(&t, cache),
                 category: cache.category,
                 variable: cache.variable,
                 source,
@@ -1642,6 +1696,9 @@ pub fn refresh_environment() {
             .map(|dir| dir.to_string_lossy().into_owned())
             .collect(),
     );
+    // Con WTERMINAL_PROGRAMS ya al día: los programas que su instalador deja
+    // fuera del PATH, detrás (`packages::program_paths`).
+    crate::packages::program_paths::refresh();
     crate::path_env::clear_which_cache();
 }
 
@@ -1684,15 +1741,20 @@ pub fn directory_size(path: &Path) -> u64 {
             continue;
         };
         for entry in entries.flatten() {
-            let Ok(meta) = entry.path().symlink_metadata() else {
+            // Tipo y tamaño del propio listado: en Windows no abren cada
+            // archivo. Con `symlink_metadata()` por ruta, medir las carpetas
+            // de siempre (`~/.cargo`, `~/.gradle`, la caché de npm…) en la VM
+            // con todo el catálogo tardaba ~3,7 min y la E2E de descargas se
+            // pasó de su plazo (06-12, build 112).
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if meta.file_type().is_symlink() {
+            if kind.is_symlink() {
                 continue;
             }
-            if meta.is_dir() {
+            if kind.is_dir() {
                 pending.push(entry.path());
-            } else {
+            } else if let Ok(meta) = entry.metadata() {
                 total += meta.len();
             }
         }
@@ -1739,98 +1801,72 @@ pub struct ExternalLocation {
     pub info: LocationInfo,
 }
 
-fn cache_info(cache: &CacheDef, user_defined: bool) -> LocationInfo {
+fn cache_info(t: &Translator, cache: &CacheDef, user_defined: bool) -> LocationInfo {
+    let params = [
+        ("name", cache_name(t, cache)),
+        ("variable", cache.variable.to_string()),
+    ];
     match cache.category {
-        Category::Caches => {}
-        Category::Downloads => {
-            return info(
-                Safety::Safe,
-                &format!("Archivos que descargan las acciones del panel antes de instalarlos (variable {}).", cache.variable),
-                "Se puede borrar: son temporales y se vuelven a descargar si hace falta.",
-            )
-        }
-        Category::AiModels if cache.id == OLLAMA_ENTRY => {
-            return info(
-                Safety::Caution,
-                &format!("Modelos de Ollama cuando el servidor se arranca desde una pestaña de WTerminal ({}). Solo se usa si aún no tenías modelos en la carpeta de siempre: los que ya tienes no se mueven.", cache.variable),
-                "Borrarla quita los modelos descargados aquí; se pueden volver a descargar con «ollama pull». Mejor «Borrar» cada modelo desde el panel.",
-            )
-        }
-        Category::AiModels => {
-            return info(
-                Safety::Regenerates,
-                &format!("Modelos y conjuntos de datos que descargan las bibliotecas de Hugging Face ({}).", cache.variable),
-                "Se puede borrar: se vuelven a descargar al usarlos, pero pueden ser muchos gigas.",
-            )
-        }
-        Category::Tools => {
-            return info(
-                Safety::Caution,
-                &format!("Herramientas instaladas desde WTerminal con {} ({}). Su carpeta de programas va delante en el PATH de WTerminal; lo que ya tenías instalado sigue donde estaba.", cache.name, cache.variable),
-                "Borrarla desinstala esas herramientas. Mejor desinstalarlas desde el panel.",
-            )
-        }
-        Category::Toolchains => {
-            return info(
-                Safety::Keep,
-                &format!("{} instalado desde WTerminal ({}). Solo se usa si no lo tenías ya en su carpeta de siempre: lo instalado no se mueve. Fuera de WTerminal esa instalación no se ve salvo que definas la variable en tu usuario.", cache.name, cache.variable),
-                "No la borres a mano: desinstala con su propia herramienta (rustup self uninstall, etc.). Borrarla quita la toolchain completa.",
-            )
-        }
-        Category::Projects => {
-            return info(
-                Safety::Keep,
-                &format!("Proyectos que clonas o creas desde WTerminal ({}): cada uno en <propietario>\\<repositorio>. Solo si no elegiste otra carpeta de Proyectos en Ajustes; los que ya tenías siguen donde estaban.", cache.variable),
-                "No la borres: son tus repositorios, con su código y su historial de Git.",
-            )
-        }
-        Category::Programs => {
-            return info(
-                Safety::Keep,
-                &format!("Programas instalados con WinGet desde las acciones de WTerminal ({}): cada uno en su carpeta con el identificador del paquete. Los que ya tenías siguen donde estaban.", cache.variable),
-                "No la borres a mano: desinstala cada programa desde el panel o con winget uninstall. Borrarla dejaría programas rotos y entradas huérfanas en «Aplicaciones instaladas».",
-            )
-        }
-        Category::ReplHistory => {
-            return info(
-                Safety::Safe,
-                &format!("Historial de órdenes de {} ({}).", cache.name, cache.variable),
-                "Se puede borrar: solo se pierde el historial de ese intérprete.",
-            )
-        }
-        Category::Config => {
-            return info(
-                Safety::Caution,
-                &format!("Configuración y perfiles de {} ({}). Solo se usa si aún no la tenías en su sitio de siempre, o si la trajiste con «Traer lo ya instalado».", cache.name, cache.variable),
-                "Borrarla quita tu configuración de ese intérprete; se vuelve a crear vacía al abrirlo.",
-            )
-        }
-        Category::Plugins => {
-            return info(
-                Safety::Regenerates,
-                &format!("Caché de {} ({}).", cache.name, cache.variable),
-                "Se puede borrar: se vuelve a generar sola.",
-            )
-        }
-    }
-    if user_defined {
-        info(
+        Category::Caches if user_defined => info(
             Safety::Regenerates,
-            &format!(
-                "Caché de descargas de {} en la carpeta que fijaste con {}.",
-                cache.name, cache.variable
-            ),
-            "Es tu carpeta: WTerminal la usa pero no la vacía. Borrarla solo obliga a volver a descargar.",
-        )
-    } else {
-        info(
+            &t.tp("store.category.userCache.purpose", &params, "Caché de descargas de {name} en la carpeta que fijaste con {variable}."),
+            &t.t("store.category.userCache.deletion", "Es tu carpeta: WTerminal la usa pero no la vacía. Borrarla solo obliga a volver a descargar."),
+        ),
+        Category::Caches => info(
             Safety::Regenerates,
-            &format!(
-                "Caché de descargas de {}: WTerminal la guarda aquí (variable {}) para que no se repartan por el sistema.",
-                cache.name, cache.variable
-            ),
-            "Se puede borrar: se vuelve a descargar cuando haga falta. «Vaciar cachés» lo hace por ti.",
-        )
+            &t.tp("store.category.ownCache.purpose", &params, "Caché de descargas de {name}: WTerminal la guarda aquí (variable {variable}) para que no se repartan por el sistema."),
+            &t.t("store.category.ownCache.deletion", "Se puede borrar: se vuelve a descargar cuando haga falta. «Vaciar cachés» lo hace por ti."),
+        ),
+        Category::Downloads => info(
+            Safety::Safe,
+            &t.tp("store.category.downloads.purpose", &params, "Archivos que descargan las acciones del panel antes de instalarlos (variable {variable})."),
+            &t.t("store.category.downloads.deletion", "Se puede borrar: son temporales y se vuelven a descargar si hace falta."),
+        ),
+        Category::AiModels if cache.id == OLLAMA_ENTRY => info(
+            Safety::Caution,
+            &t.tp("store.category.ollama.purpose", &params, "Modelos de Ollama cuando el servidor se arranca desde una pestaña de WTerminal ({variable}). Solo se usa si aún no tenías modelos en la carpeta de siempre: los que ya tienes no se mueven."),
+            &t.t("store.category.ollama.deletion", "Borrarla quita los modelos descargados aquí; se pueden volver a descargar con «ollama pull». Mejor «Borrar» cada modelo desde el panel."),
+        ),
+        Category::AiModels => info(
+            Safety::Regenerates,
+            &t.tp("store.category.aiModels.purpose", &params, "Modelos y conjuntos de datos que descargan las bibliotecas de Hugging Face ({variable})."),
+            &t.t("store.category.aiModels.deletion", "Se puede borrar: se vuelven a descargar al usarlos, pero pueden ser muchos gigas."),
+        ),
+        Category::Tools => info(
+            Safety::Caution,
+            &t.tp("store.category.tools.purpose", &params, "Herramientas instaladas desde WTerminal con {name} ({variable}). Su carpeta de programas va delante en el PATH de WTerminal; lo que ya tenías instalado sigue donde estaba."),
+            &t.t("store.category.tools.deletion", "Borrarla desinstala esas herramientas. Mejor desinstalarlas desde el panel."),
+        ),
+        Category::Toolchains => info(
+            Safety::Keep,
+            &t.tp("store.category.toolchains.purpose", &params, "{name} instalado desde WTerminal ({variable}). Solo se usa si no lo tenías ya en su carpeta de siempre: lo instalado no se mueve. Fuera de WTerminal esa instalación no se ve salvo que definas la variable en tu usuario."),
+            &t.t("store.category.toolchains.deletion", "No la borres a mano: desinstala con su propia herramienta (rustup self uninstall, etc.). Borrarla quita la toolchain completa."),
+        ),
+        Category::Projects => info(
+            Safety::Keep,
+            &t.tp("store.category.projects.purpose", &params, "Proyectos que clonas o creas desde WTerminal ({variable}): cada uno en <propietario>\\<repositorio>. Solo si no elegiste otra carpeta de Proyectos en Ajustes; los que ya tenías siguen donde estaban."),
+            &t.t("store.category.projects.deletion", "No la borres: son tus repositorios, con su código y su historial de Git."),
+        ),
+        Category::Programs => info(
+            Safety::Keep,
+            &t.tp("store.category.programs.purpose", &params, "Programas instalados con WinGet desde las acciones de WTerminal ({variable}): cada uno en su carpeta con el identificador del paquete. Los que ya tenías siguen donde estaban."),
+            &t.t("store.category.programs.deletion", "No la borres a mano: desinstala cada programa desde el panel o con winget uninstall. Borrarla dejaría programas rotos y entradas huérfanas en «Aplicaciones instaladas»."),
+        ),
+        Category::ReplHistory => info(
+            Safety::Safe,
+            &t.tp("store.category.replHistory.purpose", &params, "Historial de órdenes de {name} ({variable})."),
+            &t.t("store.category.replHistory.deletion", "Se puede borrar: solo se pierde el historial de ese intérprete."),
+        ),
+        Category::Config => info(
+            Safety::Caution,
+            &t.tp("store.category.config.purpose", &params, "Configuración y perfiles de {name} ({variable}). Solo se usa si aún no la tenías en su sitio de siempre, o si la trajiste con «Traer lo ya instalado»."),
+            &t.t("store.category.config.deletion", "Borrarla quita tu configuración de ese intérprete; se vuelve a crear vacía al abrirlo."),
+        ),
+        Category::Plugins => info(
+            Safety::Regenerates,
+            &t.tp("store.category.plugins.purpose", &params, "Caché de {name} ({variable})."),
+            &t.t("store.category.plugins.deletion", "Se puede borrar: se vuelve a generar sola."),
+        ),
     }
 }
 
@@ -1849,6 +1885,7 @@ pub struct StoreStatus {
 /// se abre Ajustes. Las ubicaciones externas van aparte, en
 /// [`external_sizes`], porque `~/.rustup` o WinGet tardan decenas de segundos.
 pub fn status() -> StoreStatus {
+    let t = Translator::new(&crate::i18n::active_language());
     let preferences = crate::preferences::current();
     sync_layout(&preferences);
     let enabled = preferences.toolchain_store_enabled;
@@ -1918,7 +1955,7 @@ pub fn status() -> StoreStatus {
                 let bytes = receiver.recv_timeout(left).ok();
                 StoreCache {
                     id: cache.id.to_string(),
-                    name: cache.name.to_string(),
+                    name: cache_name(&t, cache),
                     variable: cache.variable.to_string(),
                     path: path.to_string_lossy().into_owned(),
                     bytes: bytes.unwrap_or(0),
@@ -1930,7 +1967,7 @@ pub fn status() -> StoreStatus {
                             .any(|active| active.id == cache.id),
                     measured: !skip && bytes.is_some(),
                     measuring: !skip && bytes.is_none(),
-                    info: cache_info(cache, user_defined),
+                    info: cache_info(&t, cache, user_defined),
                 }
             })
             .collect::<Vec<_>>()
@@ -2029,11 +2066,12 @@ static EXTERNAL_SIZES: Lazy<Mutex<Option<MeasuredLocations>>> = Lazy::new(|| Mut
 static EXTERNAL_MEASURE: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 fn measure_external() -> Vec<ExternalLocation> {
-    let locations = app_locations()
+    let t = Translator::new(&crate::i18n::active_language());
+    let locations = app_locations(&t)
         .into_iter()
         .map(|location| ("app", location))
         .chain(
-            external_locations()
+            external_locations(&t)
                 .into_iter()
                 .map(|location| ("external", location)),
         );
@@ -2064,6 +2102,25 @@ fn measure_external() -> Vec<ExternalLocation> {
     })
 }
 
+/// Los nombres y explicaciones en el idioma de ahora: la medición se guarda
+/// unos minutos y el usuario puede haber cambiado de idioma entretanto.
+/// Construir las ubicaciones no mide nada, así que es barato.
+fn with_current_texts(mut locations: Vec<ExternalLocation>) -> Vec<ExternalLocation> {
+    let t = Translator::new(&crate::i18n::active_language());
+    let texts: HashMap<String, (String, LocationInfo)> = app_locations(&t)
+        .into_iter()
+        .chain(external_locations(&t))
+        .map(|location| (location.id, (location.label, location.info)))
+        .collect();
+    for location in &mut locations {
+        if let Some((label, info)) = texts.get(&location.id) {
+            location.label = label.clone();
+            location.info = info.clone();
+        }
+    }
+    locations
+}
+
 /// Tamaño de las ubicaciones conocidas fuera de la carpeta propia (solo
 /// lectura). `refresh` fuerza una medición nueva.
 pub fn external_sizes(refresh: bool) -> Vec<ExternalLocation> {
@@ -2078,7 +2135,7 @@ pub fn external_sizes(refresh: bool) -> Vec<ExternalLocation> {
             measured_at.elapsed() < EXTERNAL_SIZES_TTL
         };
         if fresh_enough {
-            return locations.clone();
+            return with_current_texts(locations.clone());
         }
     }
     let locations = measure_external();
@@ -2291,10 +2348,21 @@ mod tests {
             .any(|(variable, _)| variable == "RUSTUP_HOME" || variable == "GRADLE_USER_HOME"));
     }
 
+    /// Sin toolchains: si se reubican depende de que el equipo ya tenga
+    /// `~/.cargo`, `~/.rustup` o `~/go` (`toolchain_preinstalled`), y entonces
+    /// sus `bin` y `CARGO_HOME`/`RUSTUP_HOME` cambiaban lo que ven estas
+    /// pruebas (28-11: la VM nueva tenía Rust en la carpeta propia y no tenía
+    /// Go). Esa regla la prueba `las_toolchains_solo_se_reubican_si_no_estaban_ya_instaladas`.
     const SOLO_CACHES_DESCARGAS_E_IA: Categories = Categories {
         tools: false,
         repl_history: false,
         programs: false,
+        toolchains: false,
+        ..CATEGORIAS_DE_FABRICA
+    };
+    /// Las de fábrica sin toolchains, por lo mismo.
+    const DE_FABRICA_SIN_TOOLCHAINS: Categories = Categories {
+        toolchains: false,
         ..CATEGORIAS_DE_FABRICA
     };
 
@@ -2360,7 +2428,7 @@ mod tests {
         let todo = Categories {
             tools: true,
             repl_history: true,
-            ..CATEGORIAS_DE_FABRICA
+            ..DE_FABRICA_SIN_TOOLCHAINS
         };
         let overrides = overrides_for(Some(root), todo, false, &|variable| variable == "GOBIN");
         let value = |key: &str| {
@@ -2413,7 +2481,7 @@ mod tests {
         let root = dir.path();
         let todo = Categories {
             tools: true,
-            ..CATEGORIAS_DE_FABRICA
+            ..DE_FABRICA_SIN_TOOLCHAINS
         };
         let overrides = overrides_for(Some(root), todo, false, &|_| false);
         let names = |pairs: Vec<(String, String)>| {
@@ -2514,7 +2582,7 @@ mod tests {
     #[test]
     fn vaciar_caches_solo_cuenta_la_categoria_de_caches() {
         for cache in CACHES {
-            let info = cache_info(cache, false);
+            let info = cache_info(&Translator::default(), cache, false);
             assert!(
                 !info.purpose.is_empty() && !info.deletion.is_empty(),
                 "{}",
@@ -2953,9 +3021,10 @@ mod tests {
 
     #[test]
     fn cada_ubicacion_explica_para_que_sirve_y_si_se_puede_borrar() {
-        let all: Vec<Location> = app_locations()
+        let t = Translator::default();
+        let all: Vec<Location> = app_locations(&t)
             .into_iter()
-            .chain(external_locations())
+            .chain(external_locations(&t))
             .collect();
         for location in &all {
             assert!(location.info.purpose.len() > 20, "{}", location.id);
@@ -2974,8 +3043,44 @@ mod tests {
                 .all(|location| location.info.safety == safety));
         }
         let cache = &CACHES[0];
-        assert_eq!(cache_info(cache, false).safety, Safety::Regenerates);
-        assert!(cache_info(cache, true).deletion.contains("no la vacía"));
+        assert_eq!(cache_info(&t, cache, false).safety, Safety::Regenerates);
+        assert!(cache_info(&t, cache, true).deletion.contains("no la vacía"));
+    }
+
+    /// Barrido de idiomas (13-12): Ajustes enseñaba estas explicaciones en
+    /// español en los 15 idiomas. Toda explicación nueva necesita su clave.
+    #[test]
+    fn las_ubicaciones_y_las_cachés_se_explican_en_el_idioma_de_la_interfaz() {
+        let spanish = Translator::default();
+        let english = Translator::new("en");
+        let by_id = |t: &Translator| -> HashMap<String, LocationInfo> {
+            app_locations(t)
+                .into_iter()
+                .chain(external_locations(t))
+                .map(|location| (location.id, location.info))
+                .collect()
+        };
+        let (es, en) = (by_id(&spanish), by_id(&english));
+        for (id, info) in &es {
+            let other = &en[id];
+            assert_ne!(info.purpose, other.purpose, "{id}: sin traducir");
+            assert_ne!(info.deletion, other.deletion, "{id}: sin traducir");
+        }
+        for cache in CACHES {
+            for user_defined in [false, true] {
+                let (es, en) = (
+                    cache_info(&spanish, cache, user_defined),
+                    cache_info(&english, cache, user_defined),
+                );
+                assert_ne!(es.purpose, en.purpose, "{}", cache.id);
+                assert_ne!(es.deletion, en.deletion, "{}", cache.id);
+                assert!(!en.purpose.contains('{'), "{}: {}", cache.id, en.purpose);
+            }
+        }
+        assert_eq!(
+            cache_name(&english, CACHES.iter().find(|c| c.id == "pub").unwrap()),
+            "Dart and Flutter (pub)"
+        );
     }
 
     #[test]

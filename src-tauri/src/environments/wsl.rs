@@ -557,6 +557,18 @@ fn runnable_probe_script(executables: &[String]) -> String {
             r#"( timeout 3 sh -c 'exec "$0" --version' "$wt_path" </dev/null >/dev/null 2>&1; [ $? -eq 126 ] && printf '{UNRUNNABLE_MARKER}%s\n' "$wt_exe" ) &"#
         ),
         "done".to_string(),
+        // Groovy 2.4 de Debian y Ubuntu (dependencia de su `gradle`) llama a
+        // `System.setSecurityManager` al abrir groovysh, y Java 24 o posterior
+        // lo prohíbe: el REPL moría con una traza al abrirse (build 96, Ubuntu
+        // 26.04 con OpenJDK 25). `--version` sale bien, así que se prueba el
+        // arranque real con `:exit` (unos 3 s, en paralelo con lo demás).
+        if names.contains(&"groovysh") {
+            format!(
+                r#"if command -v groovysh >/dev/null 2>&1; then ( printf ':exit\n' | timeout 10 groovysh 2>&1 | grep -q 'Security Manager is not supported' && printf '{UNRUNNABLE_MARKER}%s\n' groovysh ) & fi"#
+            )
+        } else {
+            String::new()
+        },
         "wait".to_string(),
         "fi".to_string(),
         // El REPL de Perl es su depurador (`perl -de0`). `perl-base` (Debian
@@ -1294,6 +1306,16 @@ mod tests {
         assert!(with_perl.contains(r#"exit 0 if -e "$_/perl5db.pl""#));
         assert!(with_perl.contains("printf 'wterminal-unrunnable:%s\\n' perl; fi"));
         assert!(with_perl.trim_end().ends_with("fi"));
+        // groovysh de Debian con Java 24+: `--version` sale bien pero el REPL
+        // muere al arrancar. Se prueba el arranque real y antes del `wait`.
+        assert!(!script.contains("Security Manager"));
+        let with_groovy = runnable_probe_script(&["groovysh".to_string()]);
+        let groovy_check = with_groovy
+            .find("grep -q 'Security Manager is not supported' && printf 'wterminal-unrunnable:%s\\n' groovysh")
+            .expect("comprobación de groovysh");
+        assert!(with_groovy.contains("printf ':exit\\n' | timeout 10 groovysh"));
+        assert!(groovy_check < with_groovy.find("\nwait").unwrap());
+        assert!(with_groovy.trim_end().ends_with("fi"));
 
         let listing = "bash\nnode\npython3\nwterminal-unrunnable:node\nwterminal-unrunnable:../x\n";
         assert_eq!(parse_unrunnable(listing), vec!["node".to_string()]);

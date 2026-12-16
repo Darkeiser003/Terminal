@@ -71,9 +71,40 @@ fn copy_conpty_next_to_executable() {
     let source = manifest.join("vendor").join("conpty");
     let profile_dir = profile_dir().expect("No se pudo localizar el directorio de salida Windows");
     // `LoadLibrary` con ruta relativa mira en la carpeta del ejecutable. La app
-    // queda en `target/<perfil>/`, pero los binarios de prueba cuelgan de
-    // `target/<perfil>/deps/`, así que las dos necesitan su copia.
-    let targets = [profile_dir.clone(), profile_dir.join("deps")];
+    // queda en `target/<perfil>/` y, con el formato de siempre de Cargo, los
+    // binarios de prueba cuelgan de `target/<perfil>/deps/`, así que las dos
+    // necesitan su copia. Con el formato nuevo (Cargo 1.100) no hay `deps/`:
+    // cada test queda en `build/<paquete>/<hash>/out/`, que el build script no
+    // conoce, y los tests usan el ConPTY del sistema.
+    let mut targets = vec![profile_dir.clone()];
+    let deps = profile_dir.join("deps");
+    if deps.is_dir() {
+        targets.push(deps);
+    }
+
+    // El proxy COM de la terminal predeterminada (`scripts/build-handoff-proxy.mjs`):
+    // opcional, porque fuera de Windows (build cruzada) no se puede compilar;
+    // sin él, la opción sale «no disponible».
+    let proxy = manifest
+        .join("vendor")
+        .join("handoff")
+        .join("WTerminalHandoffProxy.dll");
+    println!("cargo:rerun-if-changed={}", proxy.display());
+    if proxy.is_file() {
+        for target in &targets {
+            let _ = std::fs::create_dir_all(target);
+            let to = target.join("WTerminalHandoffProxy.dll");
+            if !same_contents(&proxy, &to) {
+                // Si está cargado (un traspaso en curso), se queda el de antes.
+                let _ = std::fs::copy(&proxy, &to);
+            }
+        }
+    } else {
+        println!(
+            "cargo:warning=Falta {}: ejecuta `node scripts/build-handoff-proxy.mjs` (la terminal predeterminada no estará disponible).",
+            proxy.display()
+        );
+    }
 
     for name in ["conpty.dll", "OpenConsole.exe"] {
         let from = source.join(name);
@@ -101,11 +132,18 @@ fn copy_conpty_next_to_executable() {
     }
 }
 
-/// `OUT_DIR` es `target/<perfil>/build/<paquete>-<hash>/out`; el ejecutable
-/// queda tres niveles más arriba.
+/// `OUT_DIR` es `target/<perfil>/build/<paquete>-<hash>/out` con el formato de
+/// siempre de Cargo y `target/<perfil>/build/<paquete>/<hash>/out` con el
+/// nuevo del build-dir (Cargo 1.100, 28-11: subir tres niveles daba
+/// `target/<perfil>/build` y ConPTY no llegaba junto al ejecutable). El
+/// ejecutable queda en la carpeta que contiene a `build`.
 fn profile_dir() -> Option<PathBuf> {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").ok()?);
-    let dir = out_dir.ancestors().nth(3)?.to_path_buf();
+    let build = out_dir
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))?;
+    let dir = build.parent()?.to_path_buf();
     dir.is_dir().then_some(dir)
 }
 

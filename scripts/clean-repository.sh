@@ -201,6 +201,9 @@ for markdown in "$project_root"/**/*.md; do
     AUDITORIA-WINDOWS-2026-09-23.md|AUDIT-*.md|audit-*.md|build-*.md|*-audit.md|*-report.md) ;;
     *) continue ;;
   esac
+  # documentacion/ es documentación mantenida entera: su referencia generada
+  # tiene páginas como build-report.mjs.md que no son informes de salida.
+  [[ "$markdown" == "$project_root/documentacion/"* ]] && continue
   parent="$markdown"
   skip=false
   while [[ "$parent" != "$project_root" ]]; do

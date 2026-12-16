@@ -20,13 +20,17 @@ details. Security reports belong in the private process described in
 4. Run `npm run check:local` for the repository's static checks and focused
    regression tests. Run the relevant platform build and E2E tests when your
    change affects runtime behavior; note any environment limitation in the PR.
-5. Update [README.md](README.md) for behavior, build, release, or test changes.
-   README is the only maintained documentation: when a source file, IPC
-   command, call chain, or flow changes, also update its technical map
-   ([README → Mapa de archivos, llamadas y mantenimiento](README.md#mapa-de-archivos-llamadas-y-mantenimiento)).
-   Run `npm run check:docs` and
-   `npm run check:flows`; these catch missing paths and diagram anchors, while
-   the technical descriptions still require review.
+5. Update the documentation in [`documentacion/`](documentacion/README.md)
+   for behavior, build, release, or test changes: the page of the feature, its
+   flow in [`documentacion/flujos/`](documentacion/flujos/README.md) and, when a
+   source file, IPC command, call chain, or flow changes, the technical map
+   ([Mapa del código](documentacion/arquitectura/mapa-del-codigo/README.md)).
+   The root `README.md` is only the index. Regenerate the code reference with
+   `npm run docs:reference`, then run `npm run check:docs`,
+   `npm run check:flows`, `npm run check:docs-reference` and
+   `npm run check:diagrams`; these catch missing paths, broken anchors, stale
+   references and Mermaid errors, while the technical descriptions still
+   require review. See [the conventions](documentacion/desarrollo/convenciones.md).
 6. Open a pull request against `main`, explain the user-visible effect, and
    include test results. Keep unrelated formatting or generated files out of
    the change.
@@ -39,7 +43,7 @@ guarantee that it will be merged or a response by a particular date.
 
 The project is distributed under the GNU Affero General Public License,
 version 3 only (`AGPL-3.0-only`, see `LICENSE`). The copyright holder also
-offers it under separate commercial licenses (see "Licencia" in `README.md`).
+offers it under separate commercial licenses (see [`documentacion/licencia.md`](documentacion/licencia.md)).
 Do not submit third-party material unless its license permits redistribution
 and attribution; preserve required notices.
 

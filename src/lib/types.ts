@@ -119,6 +119,9 @@ export interface Preferences {
     exclusiveAccordionGroups: boolean;
     autoOpenFirstGroup: boolean;
     showSystemBanner: boolean;
+    /** El banner en las consolas traspasadas a WTerminal (terminal
+     *  predeterminada de Windows): lo imprime la shell al arrancar. */
+    handoffBanner: boolean;
     clearReprintBanner: boolean;
     bannerHiddenItems: string;
     /** Imagen a la izquierda del banner (el logo de la app si no hay otra). */
@@ -198,6 +201,15 @@ export interface Preferences {
     terminalCursorColor: string;
     terminalBackground: string;
     terminalForeground: string;
+    /** Fondo de lo activo (pestaña, botón o tema elegidos): el acento suave
+     *  del tema, editable (04-12). */
+    accentSoftColor: string;
+    /** Colores de estado: error, aviso, correcto, favoritos y «disponible». */
+    uiDangerColor: string;
+    uiWarningColor: string;
+    uiSuccessColor: string;
+    uiFavoriteColor: string;
+    uiOnlineColor: string;
     /** El tema recolorea toda la interfaz y no solo el acento. */
     themeRecolorAll: boolean;
     customThemes: CustomTheme[];
@@ -289,6 +301,7 @@ export interface Preferences {
     agentChatGuide: boolean;
     /** Al abrir la pestaña de una IA, su guía de WTerminal. */
     agentTabGuide: boolean;
+    agentGuideLanguage: 'en' | 'es' | 'auto';
     /** Las IA que lanza WTerminal pueden manejarlo con `wterminal --ctl`. */
     agentControl: boolean;
     /** Ofrecer instalar gsudo si hay NSudo y WTerminal no es administrador. */
@@ -302,6 +315,14 @@ export interface Preferences {
     uiScale: number;
     /** Sugerir importar el repositorio de la carpeta de la pestaña. */
     suggestRepositoryImport: boolean;
+    /** Otros programas pueden abrir pestañas en la ventana abierta (11-12). */
+    externalControl: boolean;
+    /** Lo que llega de fuera sin decir ventana: pestaña o ventana nueva. */
+    externalOpenTarget: 'tab' | 'window';
+    /** Orden de «Abrir con WTerminal» de los scripts, con `{file}`. */
+    associationEditor: string;
+    /** `ext=orden {file}` por línea para «Ejecutar en WTerminal». */
+    scriptRunCommands: string;
     /** Modo de bajo consumo (apagado de fábrica). */
     lowPowerMode: boolean;
     /** Las sondas de detección con prioridad baja (26-11). */
@@ -316,6 +337,8 @@ export interface Preferences {
     offerPortableProfile: boolean;
     /** Al cambiar ajustes con un perfil ya guardado, ofrecer guardarlos (21-11). */
     offerProfileUpdate: boolean;
+    /** Perfil automático con los ajustes de cada momento (16-12). */
+    profileAutoSave: boolean;
     githubSessionMode: 'always' | 'onExhausted' | 'never';
     /** Buscar versión nueva de WTerminal al arrancar. */
     checkUpdatesOnStartup: boolean;
@@ -389,6 +412,8 @@ export interface ProfileEntry {
     name: string;
     path: string;
     modifiedMs: number;
+    /** El perfil automático (16-12), no uno del usuario. */
+    auto?: boolean;
 }
 
 /** La carpeta de los perfiles portables (`<carpeta propia>/configuracion/perfiles`),
@@ -417,6 +442,12 @@ export interface DesktopIntegrationStatus {
     path: string;
 }
 
+/** El sudo de Windows (11 24H2+): si existe y su modo de `sudo config`. */
+export interface WindowsSudoStatus {
+    available: boolean;
+    mode: 'disabled' | 'forceNewWindow' | 'disableInput' | 'normal';
+}
+
 export interface WindowsIntegrationStatus {
     supported: boolean;
     contextMenuRegistered: boolean;
@@ -434,6 +465,78 @@ export interface WindowsIntegrationStatus {
     windowsSudo: 'missing' | 'disabled' | 'new-window' | 'input-disabled' | 'inline';
     /** El ejecutable lleva la marca RUNASADMIN (escudo en el icono). */
     runAsAdminFlag: boolean;
+    /** Administrador, buscador, scripts y terminal predeterminada (11-12). */
+    extras: ShellExtrasStatus;
+}
+
+/** Una extensión de script y sus verbos (`platform/windows_shell_extras.rs`). */
+export interface ScriptAssociation {
+    ext: string;
+    /** «Ejecutar en WTerminal» en el menú del archivo. */
+    run: boolean;
+    /** «Abrir con WTerminal» en el menú del archivo. */
+    open: boolean;
+    /** El doble clic lo ejecuta en WTerminal. */
+    defaultRun: boolean;
+    progId?: string | null;
+    /** Falso si una elección de «Abrir con › Siempre» impide cambiar el doble clic. */
+    defaultAvailable: boolean;
+}
+
+export type DefaultTerminalChoice =
+    | 'windows'
+    | 'conhost'
+    | 'windows-terminal'
+    | 'windows-terminal-dev'
+    | 'wterminal'
+    | 'other'
+    | 'unsupported';
+
+export interface DefaultTerminalStatus {
+    console: string;
+    terminal: string;
+    choice: DefaultTerminalChoice;
+    /** La parte del sistema (WinSlim) registró su servidor de traspaso para
+     *  WTerminal (`HKCU\Software\WTerminal\Handoff`): solo entonces Ajustes
+     *  enseña la terminal predeterminada. */
+    wterminalReceives: boolean;
+}
+
+/** WTerminal como terminal predeterminada de Windows (15-12,
+ *  `platform/default_terminal.rs`). */
+export interface DefaultTerminalHandoff {
+    /** Windows 11 22H2 o posterior. */
+    supported: boolean;
+    /** Están el proxy y OpenConsole junto a WTerminal. */
+    available: boolean;
+    missing: string[];
+    /** Las consolas nuevas del usuario se abren en WTerminal. */
+    enabled: boolean;
+    /** También las de administrador (HKLM). */
+    admin: boolean;
+    elevated: boolean;
+    /** Windows Terminal instalado: Windows usa su OpenConsole y su ajuste
+     *  puede quitar esto. */
+    windowsTerminal: boolean;
+    /** El servidor registrado es de otra copia de WTerminal que existe. */
+    otherCopy?: string | null;
+    /** Shells con el paso del banner. */
+    bannerShells: string[];
+}
+
+export interface ShellExtrasStatus {
+    adminMenu: boolean;
+    search: boolean;
+    associations: ScriptAssociation[];
+    defaultTerminal: DefaultTerminalStatus;
+    /** La tubería de control de esta copia. */
+    controlPipe?: string | null;
+}
+
+/** Una pestaña que pidió otro programa (`wterminal open`, un traspaso). */
+export interface ExternalOpenEvent {
+    tabId: string;
+    focus: boolean;
 }
 
 export interface PathIntegrationStatus {
@@ -650,7 +753,7 @@ export interface ToolchainStoreStatus {
 }
 
 export interface InternalCommand {
-    action: 'config' | 'reload' | 'repl' | 'shell' | 'alias' | 'help' | 'banner' | 'quickActions' | 'ltools' | 'panel' | 'theme' | 'font' | 'language' | 'terminal' | 'set' | 'chat' | 'chatPin' | 'panes' | 'openDirectory' | 'darkeiser003' | 'christianlg97';
+    action: 'config' | 'reload' | 'repl' | 'shell' | 'alias' | 'help' | 'banner' | 'quickActions' | 'ltools' | 'panel' | 'theme' | 'font' | 'language' | 'terminal' | 'set' | 'chat' | 'chatPin' | 'panes' | 'uiScale' | 'keys' | 'defaultTerminal' | 'openDirectory' | 'darkeiser003' | 'christianlg97';
     argument?: string;
 }
 
@@ -662,6 +765,11 @@ export interface AppInfo {
     nsudoNeedsGsudo?: boolean;
     /** Corren las pruebas E2E: no salen los avisos que ofrecen instalar. */
     e2eTesting?: boolean;
+    /** La E2E del primer arranque: la guía sale sola como en uno real. */
+    e2eFirstSteps?: boolean;
+    /** Solo en E2E: cada guardado de preferencias espera esto antes de
+     *  mandarse (un guardado en vuelo al reabrir Ajustes). */
+    e2eSettingsSaveDelayMs?: number;
     /** Se pueden guardar claves de API de las IA (DPAPI en Windows, el
      *  llavero con `secret-tool` en Linux). */
     aiKeysSupported?: boolean;

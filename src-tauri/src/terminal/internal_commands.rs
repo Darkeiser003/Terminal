@@ -55,6 +55,21 @@ pub fn parse(line: &str) -> Option<InternalCommand> {
         // `:chat unpin <id>`. También lo puede pedir una IA con `--ctl`.
         "chat" | "agentes" | "agents" if chat_pin_argument(argument.as_deref()) => "chatPin",
         "panes" | "layout" | "grid" => "panes",
+        // El tamaño de toda la interfaz (12-12): lo mismo que sus atajos y
+        // que la entrada de la paleta, que ya enseñaba `:ui-scale +`.
+        "ui-scale" | "uiscale" | "scale" | "zoom" | "escala" => "uiScale",
+        // Los atajos de teclado con su tecla actual (12-12).
+        "keys" | "shortcuts" | "atajos" => "keys",
+        // La terminal predeterminada de Windows (13-12, Romen: «no podemos
+        // incluir funciones que funcionaran en una pequeña parte de los
+        // equipos solo… que se configure mediante comandos»): fuera de
+        // Ajustes, solo por orden. Sin argumento enseña el estado; `open`
+        // abre la página de Windows.
+        "default-terminal" | "defterm" | "terminal-predeterminada"
+            if cfg!(windows) && default_terminal_argument(argument.as_deref()) =>
+        {
+            "defaultTerminal"
+        }
         "explorer-here" => "openDirectory",
         "explorerhere" => "openDirectory",
         "open-here" => "openDirectory",
@@ -71,6 +86,24 @@ pub fn parse(line: &str) -> Option<InternalCommand> {
         action: action.into(),
         argument,
     })
+}
+
+/// `:default-terminal` sin nada (el estado), `open`/`abrir` (la página de
+/// Windows), `on`/`off` (WTerminal como terminal predeterminada, 15-12),
+/// `admin on|off` (también las consolas de administrador) y `banner on|off`
+/// (el banner en las shells traspasadas).
+fn default_terminal_argument(argument: Option<&str>) -> bool {
+    let Some(value) = argument else {
+        return true;
+    };
+    let value = value.to_ascii_lowercase();
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let switch = |word: &str| matches!(word, "on" | "off" | "si" | "sí" | "no");
+    match words.as_slice() {
+        [single] => matches!(*single, "open" | "abrir") || switch(single),
+        [scope, state] => matches!(*scope, "admin" | "administrador" | "banner") && switch(state),
+        _ => false,
+    }
 }
 
 /// `pin <help|id>` o `unpin <help|id>`: el id, solo letras, números y guiones.
@@ -90,6 +123,33 @@ fn chat_pin_argument(argument: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_terminal_predeterminada_solo_se_maneja_por_orden_en_windows() {
+        let status = parse(":default-terminal");
+        let open = parse(":terminal-predeterminada abrir");
+        if cfg!(windows) {
+            assert_eq!(status.unwrap().action, "defaultTerminal");
+            let open = open.unwrap();
+            assert_eq!(open.action, "defaultTerminal");
+            assert_eq!(open.argument.as_deref(), Some("abrir"));
+            assert!(parse(":defterm borrar").is_none());
+            // 15-12: encender y apagar, también lo de administrador y el banner.
+            for valid in [
+                ":default-terminal on",
+                ":defterm no",
+                ":default-terminal admin on",
+                ":terminal-predeterminada banner off",
+            ] {
+                assert_eq!(parse(valid).unwrap().action, "defaultTerminal", "{valid}");
+            }
+            for invalid in [":defterm admin", ":defterm banner tal", ":defterm on off x"] {
+                assert!(parse(invalid).is_none(), "{invalid}");
+            }
+        } else {
+            assert!(status.is_none() && open.is_none());
+        }
+    }
 
     #[test]
     fn fijar_y_desfijar_chats() {
@@ -152,6 +212,27 @@ mod tests {
         );
         assert_eq!(parse(":explorer-here").unwrap().action, "openDirectory");
         assert_eq!(parse(":open-here").unwrap().action, "openDirectory");
+    }
+
+    #[test]
+    fn el_tamano_de_la_interfaz_y_los_atajos_tienen_su_orden() {
+        // La paleta enseñaba `:ui-scale +` sin que existiera: la shell lo
+        // recibía como una orden suya.
+        for line in [
+            ":ui-scale +",
+            ":ui-scale",
+            ":zoom 150",
+            ":scale reset",
+            ":escala -",
+        ] {
+            assert_eq!(parse(line).unwrap().action, "uiScale", "{line}");
+        }
+        assert_eq!(parse(":zoom 150").unwrap().argument.as_deref(), Some("150"));
+        for line in [":keys", ":shortcuts pestaña", ":atajos"] {
+            assert_eq!(parse(line).unwrap().action, "keys", "{line}");
+        }
+        assert_eq!(parse(":keys tab").unwrap().argument.as_deref(), Some("tab"));
+        assert!(parse("zoom 150").is_none());
     }
 
     #[test]

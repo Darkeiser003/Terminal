@@ -61,6 +61,11 @@ try {
     const cleaner = await readFile(new URL('./clean-repository.sh', import.meta.url), 'utf8');
     await writeFile(join(scripts, 'clean-repository.sh'), cleaner, { mode: 0o755 });
     await writeFile(join(source, 'keep.txt'), 'user data\n');
+    // Un informe suelto se borra; la referencia generada de documentacion/, no.
+    const docsPage = join(project, 'documentacion', 'referencia', 'codigo', 'scripts', 'build-report.mjs.md');
+    await mkdir(join(project, 'documentacion', 'referencia', 'codigo', 'scripts'), { recursive: true });
+    await writeFile(docsPage, '# build-report.mjs\n');
+    await writeFile(join(project, 'build-notes.md'), 'informe suelto\n');
     await writeFile(join(release, 'LTerminal-1.0.0.AppImage'), 'published release\n');
     await writeFile(join(generated, 'generated.txt'), 'generated\n');
     await writeFile(join(scalaBuild, 'generated.txt'), 'generated cache\n');
@@ -104,6 +109,8 @@ try {
         timeout: 15000,
     });
     assert.equal(result.status, 0, `El limpiador terminó con ${result.status}:\n${result.stdout}\n${result.stderr}`);
+    assert.equal(existsSync(docsPage), true, 'la documentación generada se conserva');
+    assert.equal(existsSync(join(project, 'build-notes.md')), false, 'el informe suelto se borra');
     if (activeAppImageProcess) {
         assert.match(result.stdout, /Se conserva AppImage de LTerminal activo/);
         activeAppImageProcess.kill('SIGTERM');

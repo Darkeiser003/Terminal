@@ -88,6 +88,32 @@ pub fn path_with_tool_bins(
     (entries.join(";"), added)
 }
 
+/// Al desinstalar, una carpeta de herramientas (una `bin` del PATH o el valor
+/// de una variable como `CARGO_HOME`) se queda si existe y no cae dentro de lo
+/// que el desinstalador va a borrar (`going_away`). Antes se quitaba todo
+/// aunque la carpeta propia se conservara: Rust dejaba de funcionar fuera de
+/// WTerminal hasta volver a abrirlo (29-11, VM nueva).
+pub fn survives_uninstall(
+    dir: &str,
+    going_away: &[std::path::PathBuf],
+    exists: &dyn Fn(&str) -> bool,
+) -> bool {
+    let normalize = |value: &str| {
+        value
+            .trim()
+            .trim_matches('"')
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let target = normalize(dir);
+    exists(dir)
+        && !going_away.iter().any(|gone| {
+            let gone = normalize(&gone.to_string_lossy());
+            target == gone || target.starts_with(&format!("{gone}\\"))
+        })
+}
+
 /// Qué hacer con una variable de herramientas en el entorno del usuario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableChange {
@@ -379,24 +405,7 @@ mod host {
                 std::env::set_var("PATH", format!("{directory};{process_path}"));
             }
         } else {
-            let previous = registered_path();
-            if let Some(directory) = previous.as_deref().filter(|_| registered_entry_was_added()) {
-                let process_path = std::env::var("PATH").unwrap_or_default();
-                let (stored_path, kind) = read_path();
-                let filtered_stored = stored_path
-                    .split(';')
-                    .filter(|entry| !equal_path(entry, directory))
-                    .collect::<Vec<_>>()
-                    .join(";");
-                write_path(&filtered_stored, kind)?;
-                let filtered_process = process_path
-                    .split(';')
-                    .filter(|entry| !equal_path(entry, directory))
-                    .collect::<Vec<_>>()
-                    .join(";");
-                std::env::set_var("PATH", filtered_process);
-            }
-            save_registered_path(None)?;
+            remove_registered_entry()?;
         }
         save_auto_add_preference(enabled)?;
         // Las carpetas bin de las herramientas van y vienen con la integración.
@@ -407,6 +416,83 @@ mod host {
             );
         }
         status()
+    }
+
+    /// Quita del PATH la carpeta de WTerminal, si la añadió él, y olvida que
+    /// estaba registrada.
+    fn remove_registered_entry() -> Result<(), String> {
+        let previous = registered_path();
+        if let Some(directory) = previous.as_deref().filter(|_| registered_entry_was_added()) {
+            let process_path = std::env::var("PATH").unwrap_or_default();
+            let (stored_path, kind) = read_path();
+            let filtered_stored = stored_path
+                .split(';')
+                .filter(|entry| !equal_path(entry, directory))
+                .collect::<Vec<_>>()
+                .join(";");
+            write_path(&filtered_stored, kind)?;
+            let filtered_process = process_path
+                .split(';')
+                .filter(|entry| !equal_path(entry, directory))
+                .collect::<Vec<_>>()
+                .join(";");
+            std::env::set_var("PATH", filtered_process);
+        }
+        save_registered_path(None)
+    }
+
+    /// Desinstalación: fuera la carpeta de WTerminal del PATH; las `bin` y las
+    /// variables de herramientas que puso él, solo si apuntan a algo que el
+    /// desinstalador va a borrar (`going_away`) o que ya no existe. Lo que se
+    /// queda sigue apuntado como propio (`ToolBinDirs`, `ToolVariables`): una
+    /// reinstalación lo reconoce, y una desinstalación posterior que borre la
+    /// carpeta propia lo quita. Nunca vuelve a poner lo que el usuario quitó.
+    pub fn uninstall_cleanup(going_away: &[PathBuf]) -> Result<(), String> {
+        remove_registered_entry()?;
+        let keeps = |value: &str| {
+            super::survives_uninstall(value, going_away, &|path| Path::new(path).exists())
+        };
+        let (path, kind) = read_path();
+        let previous_bins = added_tool_bins();
+        let kept_bins: Vec<String> = previous_bins
+            .iter()
+            .filter(|dir| {
+                keeps(dir)
+                    && path
+                        .split(';')
+                        .any(|entry| super::same_windows_dir(entry, dir))
+            })
+            .cloned()
+            .collect();
+        let (next, added) = super::path_with_tool_bins(&path, &previous_bins, &kept_bins);
+        let previous_variables = added_tool_variables();
+        let kept_variables: Vec<(String, String)> = previous_variables
+            .iter()
+            .filter(|(name, value)| {
+                keeps(value)
+                    && read_user_variable(name)
+                        .is_some_and(|current| super::same_windows_dir(&current, value))
+            })
+            .cloned()
+            .collect();
+        let (changes, owned) =
+            super::tool_variable_changes(&previous_variables, &kept_variables, &read_user_variable);
+        apply_variable_changes(&changes)?;
+        if next != path {
+            write_path(&next, kind)?;
+        } else if !changes.is_empty() {
+            broadcast_environment_change();
+        }
+        forget_state()?;
+        save_added_tool_bins(&added)?;
+        save_added_tool_variables(&owned)?;
+        if !added.is_empty() || !owned.is_empty() {
+            log_info!(
+                "Desinstalación: se conservan las herramientas de la carpeta propia en el entorno del usuario",
+                serde_json::json!({ "dirs": added, "variables": owned })
+            );
+        }
+        Ok(())
     }
 
     pub fn ensure_default_enabled() -> Result<(), String> {
@@ -903,20 +989,30 @@ pub fn ensure_default_enabled() -> Result<(), String> {
     host::ensure_default_enabled()
 }
 
-/// Desinstalación: quita lo que WTerminal añadió (su carpeta en el PATH, las
-/// carpetas `bin` y las variables de herramientas) y después olvida su estado.
-/// Antes se usaba `set_enabled(false)`, que además guarda «el usuario la
-/// desactivó» (`AutoAdd = 0`): esa preferencia sobrevivía a la desinstalación
-/// y una reinstalación ya no se añadía sola al PATH. La suite del instalador
-/// lo detectaba como «PATH del usuario intacto» fallido. Si la integración es
-/// de otra copia, se queda como está: desinstalar esta le quitaba el PATH y las
-/// herramientas al portable (también fallaba esa comprobación).
-pub fn uninstall_cleanup() -> Result<(), String> {
+/// Desinstalación: quita su carpeta del PATH y las carpetas `bin` y variables
+/// de herramientas que apuntan a lo que el desinstalador borra (`going_away`,
+/// vacío si se conserva la carpeta propia), y olvida su estado. Lo que se
+/// queda en la carpeta propia (toolchains de Rust, programas…) sigue en el
+/// entorno del usuario: antes se quitaba todo y Rust dejaba de funcionar fuera
+/// de WTerminal (29-11). No se usa `set_enabled(false)`, que además guarda «el
+/// usuario la desactivó» (`AutoAdd = 0`): esa preferencia sobrevivía a la
+/// desinstalación y una reinstalación ya no se añadía sola al PATH. Si la
+/// integración es de otra copia, se queda como está: desinstalar esta le
+/// quitaba el PATH y las herramientas al portable.
+pub fn uninstall_cleanup(going_away: &[std::path::PathBuf]) -> Result<(), String> {
     if host::registered_by_other_copy()? {
         return Ok(());
     }
-    host::set_enabled(false)?;
-    host::forget_state()
+    #[cfg(windows)]
+    {
+        host::uninstall_cleanup(going_away)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = going_away;
+        host::set_enabled(false)?;
+        host::forget_state()
+    }
 }
 
 #[tauri::command]
@@ -931,10 +1027,60 @@ pub fn path_integration_set(enabled: bool) -> Result<PathIntegrationStatus, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{tool_variable_changes, VariableChange};
+    use super::{path_with_tool_bins, survives_uninstall, tool_variable_changes, VariableChange};
 
     fn pair(name: &str, value: &str) -> (String, String) {
         (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn al_desinstalar_se_queda_lo_que_sigue_existiendo_y_no_se_borra() {
+        // 29-11: el desinstalador quitaba CARGO_HOME, RUSTUP_HOME y la bin de
+        // cargo aunque la carpeta propia (con las toolchains) se conservara.
+        let existe = |_: &str| true;
+        let cargo = r"D:\WTerminal\entornos\toolchains\cargo-home";
+        // Carpeta propia conservada: todo lo que existe se queda.
+        assert!(survives_uninstall(cargo, &[], &existe));
+        // «Borrar la carpeta propia» con toolchains conservadas: se queda.
+        let cache = std::path::PathBuf::from(r"D:\WTerminal\entornos\cache");
+        assert!(survives_uninstall(
+            cargo,
+            std::slice::from_ref(&cache),
+            &existe
+        ));
+        // Lo que cae dentro de lo que se borra, no (sin mayúsculas ni barras).
+        let toolchains = std::path::PathBuf::from(r"d:/wterminal/ENTORNOS/toolchains/");
+        assert!(!survives_uninstall(
+            cargo,
+            std::slice::from_ref(&toolchains),
+            &existe
+        ));
+        assert!(!survives_uninstall(
+            &format!(r"{cargo}\bin"),
+            &[toolchains],
+            &existe
+        ));
+        // Un prefijo que no es carpeta padre no cuenta.
+        assert!(survives_uninstall(
+            r"D:\WTerminal\entornos\cache-extra\bin",
+            &[cache],
+            &existe
+        ));
+        // Lo que ya no existe se quita.
+        assert!(!survives_uninstall(cargo, &[], &|_| false));
+    }
+
+    #[test]
+    fn conservar_unas_bin_quita_las_demas_y_las_sigue_apuntando_como_propias() {
+        let path = r"C:\Windows;D:\s\toolchains\cargo-home\bin;D:\s\cache\go\bin";
+        let previous = vec![
+            r"D:\s\toolchains\cargo-home\bin".to_string(),
+            r"D:\s\cache\go\bin".to_string(),
+        ];
+        let kept = vec![r"D:\s\toolchains\cargo-home\bin".to_string()];
+        let (next, added) = path_with_tool_bins(path, &previous, &kept);
+        assert_eq!(next, r"C:\Windows;D:\s\toolchains\cargo-home\bin");
+        assert_eq!(added, kept);
     }
 
     #[test]

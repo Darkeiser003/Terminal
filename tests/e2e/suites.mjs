@@ -22,6 +22,7 @@ export const SUITES = {
             { id: 'settings-footer', title: 'Pie de Ajustes sin huecos a 800x600', env: { E2E_SETTINGS_FOOTER_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'toolchain-store', title: 'Entornos y descargas: lista, variable en la terminal y vaciado', env: { E2E_TOOLCHAIN_STORE_ONLY: '1' }, timeoutMs: 15 * MINUTE },
             { id: 'path-integration', title: 'Invocar desde el PATH sin alterar el registro del usuario', env: { E2E_PATH_INTEGRATION_ONLY: '1' }, timeoutMs: 10 * MINUTE },
+            { id: 'external-open', title: 'Contrato público (11-12): wterminal ping y open abren una pestaña con carpeta, shell, nombre y orden en la ventana abierta, una URL wterminal:// no ejecuta nada y una consola de verdad se traspasa a una pestaña (handoff-launch) y se cierra con su programa', env: { E2E_EXTERNAL_OPEN_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'resize-type', title: 'Escribir justo tras redimensionar (visible y oculta)', env: { E2E_RESIZE_TYPE_ONLY: '1' }, timeoutMs: 15 * MINUTE },
             { id: 'queued-input', title: 'Entrada en cola antes del prompt y filas tras redimensionar', env: { E2E_QUEUED_INPUT_RESIZE_ONLY: '1' }, timeoutMs: 15 * MINUTE },
             { id: 'new-tab-echo', title: 'Primera orden en pestañas nacidas en casillas diminutas', env: NEW_TAB_ECHO, timeoutMs: 15 * MINUTE, repeat: 3 },
@@ -43,23 +44,28 @@ export const SUITES = {
             { id: 'ai-real', title: 'IA de terminal reales instaladas sin iniciar sesión: Claude Code, Gemini, Codex, OpenCode, Qwen y Amp al ancho visible, sin barra ni parpadeo, y claude tecleado en cmd con la shell intacta al salir; además, TODAS las demás del catálogo que estén instaladas se abren sin teclear nada y no pueden acabar con error (si piden clave, la pestaña ofrece configurarla)', env: { E2E_AI_REAL_ONLY: '1' }, timeoutMs: 20 * MINUTE },
             { id: 'appearance', title: 'Temas sobre la base neutra, recolorear todo, tema propio, paleta ANSI y Biblioteca abierta al marcar', env: { E2E_APPEARANCE_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'terminal-links', title: 'Enlaces: Ctrl+clic con confirmación, OSC 8, file:// sin ejecutar, rechazos del backend y desactivación (sin abrir el navegador)', env: { E2E_TERMINAL_LINKS_ONLY: '1' }, timeoutMs: 10 * MINUTE },
-            { id: 'command-palette', title: 'Paleta de comandos: Ctrl+Shift+P, flechas y Escape, filtrado, Ajustes, comandos `:` con eco pegado al prompt, aviso con texto sin enviar, limpiar y nueva pestaña', env: { E2E_COMMAND_PALETTE_ONLY: '1' }, timeoutMs: 10 * MINUTE },
-            { id: 'command-marks', title: 'Marcas de orden OSC 133 en cmd, PowerShell y Git Bash: fin de orden, código de salida, marca de fallo, Intro vacío, eco pegado al prompt, copiar la salida, saltos con el teclado y aviso de orden larga', env: { E2E_COMMAND_MARKS_ONLY: '1' }, timeoutMs: 10 * MINUTE },
+            { id: 'first-start', title: 'Primer arranque: la guía de primeros pasos sale la primera, nada más abrir y sin abrir Ajustes; se ve entera, resalta el botón +, el teclado la mueve sin llegar a la terminal y al cerrarla queda apagada', env: { E2E_FIRST_START_ONLY: '1' }, timeoutMs: 8 * MINUTE },
+            { id: 'command-palette', title: 'Paleta de comandos: Ctrl+Shift+P, flechas y Escape, filtrado, Ajustes, comandos `:` con eco pegado al prompt, :keys y :ui-scale, aviso con texto sin enviar, limpiar y nueva pestaña', env: { E2E_COMMAND_PALETTE_ONLY: '1' }, timeoutMs: 10 * MINUTE },
+            { id: 'command-marks', title: 'Marcas de orden OSC 133 en cmd, PowerShell y Git Bash: fin de orden, código de salida, marca de fallo, Intro vacío, eco pegado al prompt, copiar la salida, saltos con el teclado, aviso de orden larga y aviso del consejero aunque la orden falle antes de detectarse las IA', env: { E2E_COMMAND_MARKS_ONLY: '1', LTERMINAL_E2E_DETECTION_DELAY_MS: '20000' }, timeoutMs: 10 * MINUTE },
             { id: 'internal-set', title: ':set desde la terminal: sí/no, nombre con guiones, valor no válido, fuera de rango, lista filtrada y ajuste desconocido', env: { E2E_INTERNAL_SET_ONLY: '1' }, timeoutMs: 10 * MINUTE },
+            // 12-12: el escenario existía en smoke.mjs, pero ninguna suite lo
+            // lanzaba.
+            { id: 'internal-commands', title: 'Órdenes internas tecleadas: help y clear, :shell, :panel, :theme, :font, :language, :terminal, :panes, :keys, :ui-scale y :default-terminal, sin que la shell las reciba', env: { E2E_INTERNAL_COMMANDS_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'hidden-enter', title: 'Intro con la ventana minimizada: una orden larga y una corta de PowerShell se ejecutan aunque la ventana no se vea (el fallo intermitente de tab-tools en las builds 56 y 58)', env: { E2E_HIDDEN_ENTER_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'output-speed', title: 'Velocidad de la salida: 2000 líneas en cmd y PowerShell, cuánto tardan y en cuántos trozos llegan', env: { E2E_OUTPUT_SPEED_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'busy-tabs', title: 'Pestañas ocupadas: una orden larga pone su nombre y color a la pestaña, avisa al terminar desde otra pestaña con «Ir a la pestaña» y el botón «En marcha» junta las que siguen y suelta la que termina', env: { E2E_BUSY_TABS_ONLY: '1' }, timeoutMs: 8 * MINUTE },
             { id: 'tab-tools', title: 'Pestañas y salida: renombrar con doble clic y paleta, Escape, nombre vacío, el nombre sobrevive al cambio de shell, color desde el menú de la pestaña, guardar el historial en un archivo y buscar una orden escrita para volver a escribirla sin ejecutarla', env: { E2E_TAB_TOOLS_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'context-menu-edit', title: 'Menú contextual: cortar y Supr sobre una parte interior de lo escrito (cmd, PowerShell, Git Bash), portapapeles, cursor de la shell donde estaba la selección y «Buscar» con la selección', env: { E2E_CONTEXT_MENU_EDIT_ONLY: '1' }, timeoutMs: 15 * MINUTE },
             { id: 'github-account', title: 'Mi GitHub con un gh simulado: sin sesión, gh auth login en una pestaña, cuenta y repositorios, crear, visibilidad, archivar y desarchivar, renombrar, borrar escribiendo el nombre y pidiendo delete_repo, y cerrar sesión', env: { E2E_GITHUB_ACCOUNT_ONLY: '1' }, timeoutMs: 10 * MINUTE },
-            { id: 'settings-search', title: 'Ajustes: índice de apartados, búsqueda en todas las secciones (sin tildes), aviso sin coincidencias, Esc que vacía sin cerrar y explicación de cada fila al pasar el ratón', env: { E2E_SETTINGS_SEARCH_ONLY: '1' }, timeoutMs: 5 * MINUTE },
+            { id: 'settings-search', title: 'Ajustes: índice de apartados, búsqueda en todas las secciones (sin tildes), aviso sin coincidencias, Esc que vacía sin cerrar y explicación de cada fila al pasar el ratón', env: { E2E_SETTINGS_SEARCH_ONLY: '1', LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS: '3000' }, timeoutMs: 6 * MINUTE },
+            { id: 'settings-nav', title: 'Ajustes de arriba abajo: todas las pestañas en dos tamaños, los desplegables de Programas (abrir de arriba abajo, cerrar de abajo arriba y a medias), la rueda en los dos sentidos y un cambio deshecho, con el pie pegado abajo en el DOM y en la captura', env: { E2E_SETTINGS_NAV_ONLY: '1' }, timeoutMs: 20 * MINUTE },
             { id: 'banner-image', title: 'Imagen a la izquierda del banner: logo de fábrica encima del margen, eco alineado, imagen propia validada, archivo ilegible con aviso, 12 columnas, apagada y restaurada', env: { E2E_BANNER_IMAGE_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'import-suggestion', title: 'Importar repositorios: sugerencia al entrar con cd, importar sin mover, estado de Git del importado, quitar de la lista, no volver a sugerir y apagarla en Ajustes', env: { E2E_IMPORT_SUGGESTION_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'ui-scale', title: 'Tamaño de la interfaz al 80, 100, 150 y 200 %: márgenes, nada fuera de la ventana, la terminal sin escalar, atajos y valor guardado', env: { E2E_UI_SCALE_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'low-power', title: 'Modo de bajo consumo: sugerencia en un equipo de 2 hilos (simulado), activar, reflejo en Ajustes y apagar', env: { E2E_LOW_POWER_ONLY: '1' }, timeoutMs: 5 * MINUTE },
             { id: 'python-width', title: 'Python tecleado en cmd: ancho visible mientras corre (pyreadline3 repinta la ventana a cada tecla), tiempo de una línea, vuelta a la reserva al salir y opción de Ajustes', env: { E2E_PYTHON_WIDTH_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'fastfetch-matrix', title: 'Banner y fastfetch en cmd, PowerShell y Git Bash: al abrir, tras cls y tras redimensionar, con y sin imagen, sin líneas cortadas', env: { E2E_FASTFETCH_MATRIX_ONLY: '1' }, timeoutMs: 20 * MINUTE },
-            { id: 'admin-real', title: 'Shells de administrador de verdad: gsudo y NSudo (cmd y PowerShell) abren con permisos de administrador según Windows (sin simular)', env: { E2E_ADMIN_REAL_ONLY: '1' }, timeoutMs: 25 * MINUTE },
+            { id: 'admin-real', title: 'Shells de administrador de verdad: gsudo y NSudo (cmd y PowerShell) abren con permisos de administrador según Windows (sin simular), pulsadas en un menú de entornos que no se mueve cuando llega el resto del inventario', env: { E2E_ADMIN_REAL_ONLY: '1', LTERMINAL_E2E_DETECTION_DELAY_MS: '15000' }, timeoutMs: 25 * MINUTE },
             { id: 'stale-catalog', title: 'Al actualizar desde otra build: el catálogo guardado por ella (con sus órdenes viejas) se tira y se rehace (la 82 instaló VirtualBox con la orden vieja)', env: { E2E_STALE_CATALOG_ONLY: '1' }, timeoutMs: 8 * MINUTE },
             { id: 'visual-tour', title: 'Recorrido visual: capturas de Ajustes, Proyectos, Biblioteca y Dependencias, y márgenes mínimos en ambas densidades', env: { E2E_VISUAL_TOUR_ONLY: '1' }, timeoutMs: 15 * MINUTE },
             { id: 'admin-permissions', title: 'Permisos de administrador: sección igual al backend, arranque elevado apagado y persistente, NSudo deshabilitado con motivo o a través de gsudo (simulado), sin RUNASADMIN y sin pedir nunca el UAC', env: { E2E_WINDOWS_ADMIN_ONLY: '1' }, timeoutMs: 10 * MINUTE },
@@ -173,7 +179,23 @@ export const SUITES = {
         scenarios: [
             { id: 'shortcuts-all', title: 'Atajos de teclado pulsados de verdad: paleta, búsquedas, paneles (con atajos asignados a los que vienen vacíos), pestañas nueva/anterior/siguiente/cerrar, explorador y terminal limpia; todo vuelve como estaba', env: { E2E_SHORTCUTS_ONLY: '1' }, timeoutMs: 10 * MINUTE },
             { id: 'notices', title: 'Avisos emergentes (gsudo, ayudante de la shell, perfil portable, actualizaciones de la app y de los programas, consejero de IA): Ahora no, No volver a mostrar guardado y Restaurar desde Ajustes', env: { E2E_NOTICES_ONLY: '1' }, timeoutMs: 8 * MINUTE },
+            // 13-12: los 15 idiomas, cada pestaña de Ajustes y la ventana.
+            { id: 'language-sweep', title: 'Barrido de los 15 idiomas: cada pestaña y subpestaña de Ajustes y la ventana, sin textos del catálogo español, palabras en -ción, claves ni {marcadores} a la vista', env: { E2E_LANGUAGE_SWEEP_ONLY: '1' }, timeoutMs: 25 * MINUTE },
             { id: 'settings-roundtrip', title: 'Todas las casillas de Ajustes una a una: se guarda, cambia su ajuste y al desmarcarla todo queda como estaba (sin las que tocan Windows)', env: { E2E_SETTINGS_ROUNDTRIP_ONLY: '1' }, timeoutMs: 25 * MINUTE },
+        ],
+    },
+    // 05-12 (Romen: «no probaste las acciones elevadas, pese a que en esta
+    // sesión no pedirá UAC y se podrían ejecutar, así como que la terminal
+    // tiene gsudo»). CAMBIA EL EQUIPO, pero lo deja como estaba: actualiza de
+    // verdad lo que necesita administrador y quita y vuelve a poner Ant y
+    // Maven. Solo donde elevar no pregunta (la VM de pruebas); la pipeline de
+    // la VM la pasa como etapa propia.
+    'admin-actions': {
+        title: 'Acciones de administrador de verdad',
+        description: 'gsudo tecleado en cmd y PowerShell, y cada acción de Dependencias que necesita administrador pulsada desde su botón con WTerminal sin elevar: la app la eleva con gsudo sin UAC, su salida llega a la pestaña, acaba con ✔ y la comprobación de la herramienta lo ve. «Desinstalar cliente SSH» solo con la capacidad de Windows instalada. Lo que no se ejecuta sale con su motivo.',
+        machineChange: true,
+        scenarios: [
+            { id: 'admin-actions', title: 'Acciones de administrador de verdad: gsudo tecleado, todas las actualizaciones y quitar y volver a poner Ant y Maven, sin UAC y sin elevar WTerminal', env: { E2E_ADMIN_ACTIONS_ONLY: '1' }, timeoutMs: 150 * MINUTE },
         ],
     },
     'real-install': {
@@ -189,6 +211,44 @@ export const SUITES = {
         description: 'Instala (un solo UAC), verifica archivos, registro y accesos directos, ejecuta el recorrido completo sobre lo instalado y desinstala comprobando que no queda nada.',
         machineChange: true,
         scenarios: [],
+    },
+    // 06-12 (Romen: «añade la suite destructiva opcional»). OPCIONAL y CAMBIA
+    // EL EQUIPO: quita y vuelve a poner lo que admin-actions deja fuera
+    // (grande o usado por otras suites) y activa Hyper-V, que pide reiniciar.
+    // Coste en la VM: ~1 h de descargas e instaladores, y un reinicio por
+    // Hyper-V. Si una reinstalación falla, esa herramienta queda quitada y las
+    // suites que la usan fallarán hasta ponerla de nuevo desde el panel.
+    destructiva: {
+        title: 'Acciones destructivas (opcional)',
+        description: 'Quita y vuelve a poner desde sus botones Dart, Gradle, Elixir y Scala (Chocolatey con gsudo) y MariaDB, PostgreSQL, R y QEMU (WinGet; OpenVPN no, porque reinstalar su controlador de red puede pedir reiniciar): tras cada paso, la tarjeta del panel enseña lo que toca y, tras ponerlo, su «Ver versión» acaba con ✔. Después pulsa «Activar Hyper-V», que deja Windows pendiente de reiniciar (se comprueba con destructiva-tras-reinicio). Solo donde elevar no pregunta.',
+        machineChange: true,
+        optional: true,
+        scenarios: [
+            { id: 'destructive', title: 'Quitar y volver a poner 8 herramientas desde sus botones y activar Hyper-V', env: { E2E_ADMIN_ACTIONS_ONLY: '1', E2E_DESTRUCTIVE: '1', E2E_DESTRUCTIVE_HYPERV: 'activar' }, timeoutMs: 4 * 60 * MINUTE },
+        ],
+    },
+    'destructiva-tras-reinicio': {
+        title: 'Acciones destructivas, tras el reinicio (opcional)',
+        description: 'Tras el reinicio que pide «Activar Hyper-V»: Windows lo tiene activado, el panel ya no ofrece activarlo y «Comprobar Hyper-V» acaba con ✔. Unos 2 min.',
+        machineChange: false,
+        optional: true,
+        scenarios: [
+            { id: 'destructive-after-reboot', title: 'Hyper-V activado tras el reinicio', env: { E2E_ADMIN_ACTIONS_ONLY: '1', E2E_DESTRUCTIVE: '1', E2E_DESTRUCTIVE_IDS: 'none', E2E_DESTRUCTIVE_HYPERV: 'comprobar' }, timeoutMs: 20 * MINUTE },
+        ],
+    },
+    // 06-12 (Romen: «añade los omitidos, aunque la ganancia sea poca, indica
+    // que son opcionales, y el coste»). OPCIONAL: los entornos que el
+    // recorrido completo omite. Coste en la VM: ~10 min (gsudo y NSudo ~10 s
+    // cada uno, cada asistente de IA 30–90 s con red, cada cliente de base de
+    // datos 15–60 s, k9s ~20 s). Ganancia pequeña: gsudo y NSudo ya los prueba
+    // admin-real, y los asistentes sin sesión solo pueden enseñar su inicio.
+    'entornos-opcionales': {
+        title: 'Entornos que el recorrido omite (opcional)',
+        description: 'Abre uno a uno gsudo y NSudo (comprueba que son administrador y TrustedInstaller), los asistentes de IA (arrancan y enseñan algo; no se escribe nada ni se guarda su pantalla), los clientes de bases de datos sin servidor (prompt, contraseña o «no conecta», sin colgarse) y k9s sin clúster. Docker solo con E2E_OPTIONAL_DOCKER=1.',
+        optional: true,
+        scenarios: [
+            { id: 'optional-environments', title: 'Abrir los entornos omitidos del recorrido completo', env: { E2E_OPTIONAL_ENVIRONMENTS_ONLY: '1', LTERMINAL_E2E_ALLOW_NSUDO: '1' }, timeoutMs: 40 * MINUTE },
+        ],
     },
 };
 
@@ -206,9 +266,10 @@ export const VALIDATION_LEVELS = {
 };
 
 /** Las pruebas que alguna vez fallaron a ratos (22-11). La suite
- *  `intermitentes` las repite cinco veces cada una para saber si un arreglo
- *  aguanta, antes de gastar una larga. Se sacan de focused y components, así
- *  que siempre son las mismas que en la release. */
+ *  `intermitentes` las repite tres veces cada una (eran cinco hasta el 05-12:
+ *  ~1 h 30 por build) para saber si un arreglo aguanta. Solo se pasa en las
+ *  builds de release que ya salieron verdes en todo lo demás. Se sacan de
+ *  focused y components, así que siempre son las mismas que en la release. */
 export const INTERMITTENT_SCENARIOS = [
     'tab-tools', 'hidden-enter', 'ai-environments', 'ai-real', 'ai-tui', 'command-marks', 'horizontal',
     'new-tab-echo', 'new-tab-echo-forced-race', 'queued-input', 'input-follow', 'resize-type', 'long-input',
@@ -217,12 +278,14 @@ export const INTERMITTENT_SCENARIOS = [
     'components-horizontal', 'components-input-follow', 'components-command-marks',
     'components-action-at-once', 'components-library-at-once',
 ];
+/** Repeticiones de cada intermitente: 28 pruebas × 3 = 84 pasadas, ~55 min. */
+export const INTERMITTENT_REPEAT = 3;
 SUITES.intermitentes = {
-    title: 'Las que alguna vez fallaron, cinco veces cada una',
+    title: 'Las que alguna vez fallaron, tres veces cada una',
     description: 'Repite las pruebas que han fallado a ratos en alguna build para confirmar un arreglo antes de una larga.',
     scenarios: [...SUITES.focused.scenarios, ...SUITES.components.scenarios]
         .filter((scenario) => INTERMITTENT_SCENARIOS.includes(scenario.id))
-        .map((scenario) => ({ ...scenario, repeat: 5 })),
+        .map((scenario) => ({ ...scenario, repeat: INTERMITTENT_REPEAT })),
 };
 
 /** Expande los escenarios (con sus repeticiones) de las suites pedidas. Con

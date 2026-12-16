@@ -6,34 +6,112 @@
     // prueba la abra, y se puede volver a abrir desde Ajustes y la paleta.
     // Mientras se ve, App esconde los avisos de abajo; al cerrarla salen.
     // Cada paso resalta el botón del que habla, si está a la vista.
+    //
+    // 04-12: dos guías. La básica, un poco más amplia (atajos, explorador,
+    // órdenes internas), y una avanzada opcional con todo en detalle: enseña
+    // las órdenes para copiarlas y ofrece abrir cada herramienta. Al abrir una
+    // herramienta la guía se aparta y, al volver a abrirla, sigue en ese paso.
     import { onMount } from 'svelte';
     import { app } from '../lib/appState.svelte';
-    import { FIRST_STEPS, FIRST_STEPS_OPEN_EVENT } from '../lib/first-steps';
+    import * as api from '../lib/api';
+    import { formatShortcut } from '../lib/command-palette';
+    import {
+        FIRST_STEPS_OPEN_EVENT,
+        fillShortcuts,
+        guideSteps,
+        stepKey,
+        type GuideKind,
+        type StepAction,
+    } from '../lib/first-steps';
+    import * as perf from '../lib/performance';
 
     let { active = $bindable(false) }: { active?: boolean } = $props();
 
+    let guide = $state<GuideKind>('basic');
     let index = $state(0);
+    // Dónde se quedó la avanzada al cerrarla o al abrir una herramienta.
+    let advancedResume = 0;
+    let copied = $state('');
+    let copiedTimer: ReturnType<typeof setTimeout> | undefined;
     let highlight = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+    // Cuándo se vio por primera vez, en ms desde que arrancó el frontend
+    // (04-12): va al registro (`first-steps.visible`) y al DOM, para que la
+    // E2E del primer arranque compruebe que sale nada más abrir.
+    let shownMs = $state<number | null>(null);
+    $effect(() => {
+        if (!active || shownMs !== null) return;
+        shownMs = perf.sinceStartMs();
+        perf.timeToOnce('first-steps-visible', 'first-steps.visible', { step: index + 1, guide });
+    });
 
-    const step = $derived(FIRST_STEPS[index]);
-    const last = $derived(index === FIRST_STEPS.length - 1);
+    const steps = $derived(guideSteps(guide));
+    const step = $derived(steps[index]);
+    const last = $derived(index === steps.length - 1);
 
-    function open(): void {
-        index = 0;
+    /** Título o texto del paso, traducido y con los atajos del usuario. */
+    function textOf(field: 'title' | 'text'): string {
+        if (!step) return '';
+        const raw = app.t(stepKey(guide, step.id, field), step[field]);
+        return fillShortcuts(
+            raw,
+            (app.preferences ?? {}) as unknown as Record<string, unknown>,
+            formatShortcut,
+            app.t('firstSteps.noShortcut', 'sin atajo'),
+        );
+    }
+
+    function open(kind: GuideKind = 'basic'): void {
+        guide = kind;
+        const length = guideSteps(kind).length;
+        index = kind === 'advanced' && advancedResume < length - 1 ? advancedResume : 0;
         active = true;
     }
 
-    /** Al cerrarla ya no vuelve a salir sola. Terminarla o saltarla (también
-     *  con Esc) apaga `showFirstSteps` (21-11, Romen: «al completarlo o
-     *  saltarlo, automáticamente se apaga la opción»); vuelve a salir sola si
+    /** Al cerrar la básica ya no vuelve a salir sola. Terminarla o saltarla
+     *  (también con Esc) apaga `showFirstSteps` (21-11, Romen: «al completarlo
+     *  o saltarlo, automáticamente se apaga la opción»); vuelve a salir sola si
      *  se enciende otra vez en Ajustes, y siempre se puede abrir desde allí o
-     *  desde la paleta. */
-    function close(): void {
+     *  desde la paleta. La avanzada solo recuerda dónde se quedó. */
+    function close(finished = false): void {
+        if (guide === 'advanced') advancedResume = finished ? 0 : index;
+        else turnOffAutoShow();
         active = false;
         highlight = null;
+    }
+
+    function turnOffAutoShow(): void {
         if (app.preferences?.showFirstSteps !== false) {
             void app.savePreferences({ showFirstSteps: false });
         }
+    }
+
+    function next(): void {
+        if (last) close(true);
+        else index += 1;
+    }
+
+    /** Del último paso de la básica a la avanzada: la básica cuenta como hecha. */
+    function startAdvanced(): void {
+        turnOffAutoShow();
+        advancedResume = 0;
+        open('advanced');
+    }
+
+    /** Abre la herramienta del paso; la guía se aparta y sigue aquí después. */
+    function runAction(action: StepAction): void {
+        advancedResume = index;
+        active = false;
+        highlight = null;
+        window.dispatchEvent(new CustomEvent('winslim:open-panel', {
+            detail: { panel: action.panel, section: action.section },
+        }));
+    }
+
+    async function copyCommand(command: string): Promise<void> {
+        if (!(await api.writeClipboard(command))) return;
+        copied = command;
+        clearTimeout(copiedTimer);
+        copiedTimer = setTimeout(() => (copied = ''), 1500);
     }
 
     function measure(): void {
@@ -48,20 +126,35 @@
     $effect(() => {
         if (!active) return;
         void index;
+        void guide;
         measure();
         const onResize = () => measure();
         window.addEventListener('resize', onResize);
-        return () => window.removeEventListener('resize', onResize);
+        // La barra puede recolocarse sin cambiar la ventana (un botón que
+        // aparece al cargar): se vuelve a medir mientras la guía está abierta.
+        const remeasure = setInterval(measure, 500);
+        return () => {
+            window.removeEventListener('resize', onResize);
+            clearInterval(remeasure);
+        };
     });
 
     onMount(() => {
-        const onOpen = () => open();
+        const onOpen = (event: Event) => {
+            const kind = (event as CustomEvent<{ guide?: GuideKind } | null>).detail?.guide;
+            open(kind === 'advanced' ? 'advanced' : 'basic');
+        };
         window.addEventListener(FIRST_STEPS_OPEN_EVENT, onOpen);
-        return () => window.removeEventListener(FIRST_STEPS_OPEN_EVENT, onOpen);
+        return () => {
+            window.removeEventListener(FIRST_STEPS_OPEN_EVENT, onOpen);
+            clearTimeout(copiedTimer);
+        };
     });
 
     function onKeydown(event: KeyboardEvent): void {
         if (!active) return;
+        // Intro siempre avanza (también tras hacer clic en «Copiar»); un botón
+        // de la guía con el foco se pulsa con Espacio, que no se intercepta.
         if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
@@ -69,8 +162,7 @@
         } else if (event.key === 'ArrowRight' || event.key === 'Enter') {
             event.preventDefault();
             event.stopPropagation();
-            if (last) close();
-            else index += 1;
+            next();
         } else if (event.key === 'ArrowLeft' && index > 0) {
             event.preventDefault();
             event.stopPropagation();
@@ -95,25 +187,60 @@
     {/if}
     <div
         class="first-steps"
+        class:advanced={guide === 'advanced'}
         role="dialog"
         aria-modal="true"
         aria-labelledby="first-steps-title"
         data-testid="first-steps"
+        data-guide={guide}
         data-step={index + 1}
+        data-steps={steps.length}
+        data-target={step.target ?? ''}
+        data-shown-ms={shownMs}
     >
         <div class="counter">
-            {app.t('firstSteps.counter', 'Paso {n} de {total}')
+            {#if guide === 'advanced'}<strong>{app.t('firstSteps.advancedLabel', 'Guía avanzada')}</strong> · {/if}{app.t('firstSteps.counter', 'Paso {n} de {total}')
                 .replace('{n}', String(index + 1))
-                .replace('{total}', String(FIRST_STEPS.length))}
+                .replace('{total}', String(steps.length))}
         </div>
-        <h2 id="first-steps-title">{app.t(`firstSteps.${step.id}.title`, step.title)}</h2>
-        <p>{app.t(`firstSteps.${step.id}.text`, step.text)}</p>
+        <h2 id="first-steps-title">{textOf('title')}</h2>
+        <p>{textOf('text')}</p>
+        {#if step.commands?.length}
+            <div class="commands" aria-label={app.t('firstSteps.commandsLabel', 'Órdenes para copiar')}>
+                {#each step.commands as command (command)}
+                    <button
+                        type="button"
+                        class="command"
+                        class:copied={copied === command}
+                        data-testid="first-steps-command"
+                        data-command={command}
+                        title={app.t('firstSteps.copy', 'Copiar')}
+                        onclick={() => void copyCommand(command)}
+                    >
+                        <code>{command}</code>
+                        <span class="copy-state">{copied === command ? app.t('firstSteps.copied', 'Copiado') : app.t('firstSteps.copy', 'Copiar')}</span>
+                    </button>
+                {/each}
+            </div>
+        {/if}
         <div class="dots" aria-hidden="true">
-            {#each FIRST_STEPS as item, dot (item.id)}
+            {#each steps as item, dot (item.id)}
                 <span class:current={dot === index}></span>
             {/each}
         </div>
         <div class="actions">
+            {#if step.action}
+                {@const action = step.action}
+                <button
+                    type="button"
+                    data-testid="first-steps-action"
+                    data-panel={action.panel}
+                    data-section={action.section ?? ''}
+                    onclick={() => runAction(action)}
+                >
+                    {app.t(action.labelKey, action.label)}
+                </button>
+            {/if}
             <span class="grow"></span>
             {#if index > 0}
                 <button type="button" data-testid="first-steps-back" onclick={() => (index -= 1)}>
@@ -125,11 +252,16 @@
                     {app.t('firstSteps.skip', 'Saltar')}
                 </button>
             {/if}
+            {#if last && guide === 'basic'}
+                <button type="button" data-testid="first-steps-advanced" onclick={startAdvanced}>
+                    {app.t('firstSteps.advancedOffer', 'Ver la guía avanzada')}
+                </button>
+            {/if}
             <button
                 type="button"
                 class="primary"
                 data-testid="first-steps-next"
-                onclick={() => (last ? close() : (index += 1))}
+                onclick={next}
             >
                 {last ? app.t('firstSteps.done', 'Empezar') : app.t('firstSteps.next', 'Siguiente')}
             </button>
@@ -149,7 +281,7 @@
         position: fixed;
         border: 2px solid var(--accent, #4aa3ff);
         border-radius: 8px;
-        box-shadow: 0 0 0 4px rgba(74, 163, 255, 0.25);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent);
         pointer-events: none;
         z-index: 901;
         transition: left 0.15s ease, top 0.15s ease, width 0.15s ease, height 0.15s ease;
@@ -161,6 +293,9 @@
         bottom: 48px;
         transform: translateX(-50%);
         width: min(520px, calc(100vw - 32px));
+        max-height: calc(100vh - 64px);
+        overflow-y: auto;
+        box-sizing: border-box;
         background: var(--surface, #1e1f22);
         color: var(--text, #e6e6e6);
         border: 1px solid var(--border, #3a3b3f);
@@ -168,6 +303,10 @@
         padding: 16px 18px 14px;
         z-index: 902;
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    .first-steps.advanced {
+        width: min(620px, calc(100vw - 32px));
     }
 
     .counter {
@@ -186,10 +325,46 @@
         font-size: 13px;
     }
 
+    .commands {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: -4px 0 12px;
+    }
+
+    .command {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 3px 8px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--app-bg, #000);
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+    }
+
+    .command code {
+        font-family: var(--terminal-font, monospace);
+    }
+
+    .command .copy-state {
+        font-size: 11px;
+        opacity: 0.6;
+    }
+
+    .command:hover,
+    .command.copied {
+        border-color: var(--accent);
+    }
+
     .dots {
         display: flex;
         gap: 6px;
         margin-bottom: 12px;
+        flex-wrap: wrap;
     }
 
     .dots span {

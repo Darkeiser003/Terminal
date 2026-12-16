@@ -117,13 +117,33 @@ pub fn set_extra_path(dirs: Vec<String>) {
     *EXTRA_PATH.write() = dirs;
 }
 
-/// `path` con las carpetas extra delante, sin repetir las que ya estén.
-pub fn path_with_extra(path: &str) -> String {
-    prepend_path(&EXTRA_PATH.read(), path)
+pub fn extra_path() -> Vec<String> {
+    EXTRA_PATH.read().clone()
 }
 
-fn prepend_path(extra: &[String], path: &str) -> String {
-    if extra.is_empty() {
+/// Carpetas que van DETRÁS del PATH en todo lo que lanza WTerminal: las de
+/// los programas que su instalador deja fuera del PATH (MariaDB, PostgreSQL,
+/// R, QEMU…; `packages::program_paths`). Detrás para no tapar nunca lo que
+/// ya encuentra el PATH. Tampoco se escriben en el PATH del sistema.
+static EXTRA_PATH_TAIL: once_cell::sync::Lazy<parking_lot::RwLock<Vec<String>>> =
+    once_cell::sync::Lazy::new(|| parking_lot::RwLock::new(Vec::new()));
+
+pub fn set_extra_path_tail(dirs: Vec<String>) {
+    *EXTRA_PATH_TAIL.write() = dirs;
+}
+
+pub fn extra_path_tail() -> Vec<String> {
+    EXTRA_PATH_TAIL.read().clone()
+}
+
+/// `path` con las carpetas extra delante y las de los programas fuera del
+/// PATH detrás, sin repetir las que ya estén.
+pub fn path_with_extra(path: &str) -> String {
+    surround_path(&EXTRA_PATH.read(), path, &EXTRA_PATH_TAIL.read())
+}
+
+fn surround_path(extra: &[String], path: &str, tail: &[String]) -> String {
+    if extra.is_empty() && tail.is_empty() {
         return path.to_string();
     }
     let separator = if cfg!(windows) { ';' } else { ':' };
@@ -141,7 +161,12 @@ fn prepend_path(extra: &[String], path: &str) -> String {
         .collect();
     let mut seen = std::collections::HashSet::new();
     let mut parts: Vec<&str> = Vec::new();
-    for entry in extra.iter().map(String::as_str).chain(existing) {
+    for entry in extra
+        .iter()
+        .map(String::as_str)
+        .chain(existing)
+        .chain(tail.iter().map(String::as_str))
+    {
         if seen.insert(key(entry)) {
             parts.push(entry);
         }
@@ -320,9 +345,36 @@ pub fn current_windows_powershell_module_path() -> String {
     )
 }
 
+/// La ruta completa de un lanzador `.cmd`/`.bat` para un nombre suelto.
+/// `Command::new("npm")` no encuentra `npm.cmd`: Rust solo prueba `.exe`, y
+/// junto a `npm.cmd` Node deja un `npm` sin extensión (un script de bash) que
+/// Windows no puede ejecutar. Los gestores que en Windows son `.cmd` o `.bat`
+/// (npm, gem, composer…) salían «ausentes» en el inventario de ecosistemas y
+/// nada suyo se veía instalado (28-11, VM nueva). Con la ruta completa, Rust
+/// los lanza a través de cmd.exe.
+fn batch_launcher(program: &str, found: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    if !cfg!(windows)
+        || program.contains(['\\', '/'])
+        || std::path::Path::new(program).extension().is_some()
+    {
+        return None;
+    }
+    let found = found?;
+    let extension = found.extension()?.to_string_lossy().to_ascii_lowercase();
+    matches!(extension.as_str(), "cmd" | "bat").then_some(found)
+}
+
 /// Un `Command` con la salida capturada, sin stdin y sin ventana.
 pub fn hidden_command(program: &str) -> Command {
-    let mut command = Command::new(program);
+    let launcher = if cfg!(windows) {
+        batch_launcher(program, crate::path_env::which(program))
+    } else {
+        None
+    };
+    let mut command = match launcher {
+        Some(path) => Command::new(path),
+        None => Command::new(program),
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -343,7 +395,7 @@ pub fn hidden_command(program: &str) -> Command {
             command.env(key, value);
         }
     }
-    if !EXTRA_PATH.read().is_empty() {
+    if !EXTRA_PATH.read().is_empty() || !EXTRA_PATH_TAIL.read().is_empty() {
         command.env(
             "PATH",
             path_with_extra(&std::env::var("PATH").unwrap_or_default()),
@@ -440,19 +492,53 @@ fn probe_slots() -> &'static ProbeSlots {
     })
 }
 
-/// El turno de una sonda: se suelta al terminar, aunque falle.
-struct ProbeSlot;
+/// El turno de una sonda: se suelta al terminar, aunque falle. Guarda de qué
+/// contador es: la app usa el global y las pruebas uno propio (con el global,
+/// las demás pruebas en paralelo cambiaban la cuenta y la del turno fallaba
+/// a ratos).
+struct ProbeSlot {
+    /// `None`: una orden que pide el usuario, fuera de la cola (`interactive`).
+    slots: Option<&'static ProbeSlots>,
+}
+
+thread_local! {
+    static INTERACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lo que el usuario está esperando en pantalla (Mi GitHub, la sugerencia de
+/// importar al hacer `cd`, el Git de un proyecto) no se pone a la cola de las
+/// sondas de fondo ni baja de prioridad. Con muchos programas instalados, el
+/// inventario del arranque ocupaba los turnos unos 25 s en un equipo de 4
+/// hilos: «Mi GitHub» se quedaba en «Consultando…» y el `git remote` de la
+/// sugerencia agotaba sus 5 s sin llegar a correr (build 91, 30-11).
+pub fn interactive<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INTERACTIVE.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(INTERACTIVE.with(|flag| flag.replace(true)));
+    run()
+}
+
+fn is_interactive() -> bool {
+    INTERACTIVE.with(std::cell::Cell::get)
+}
 
 impl ProbeSlot {
     /// Espera a que haya sitio. El límite se lee cada vez: cambiarlo en
     /// Ajustes vale para las sondas siguientes, sin reiniciar.
     fn acquire() -> Self {
-        let slots = probe_slots();
+        Self::acquire_in(probe_slots(), current_probe_limit)
+    }
+
+    fn acquire_in(slots: &'static ProbeSlots, limit: impl Fn() -> usize) -> Self {
         let mut running = slots
             .running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *running >= current_probe_limit() {
+        while *running >= limit() {
             running = slots
                 .freed
                 .wait_timeout(running, Duration::from_millis(250))
@@ -460,13 +546,15 @@ impl ProbeSlot {
                 .0;
         }
         *running += 1;
-        ProbeSlot
+        ProbeSlot { slots: Some(slots) }
     }
 }
 
 impl Drop for ProbeSlot {
     fn drop(&mut self) {
-        let slots = probe_slots();
+        let Some(slots) = self.slots else {
+            return;
+        };
         let mut running = slots
             .running
             .lock()
@@ -479,6 +567,9 @@ impl Drop for ProbeSlot {
 /// Una sonda: hueco entre las que corren a la vez y, si se pide, prioridad
 /// baja. El plazo de la sonda cuenta desde que le toca, no desde la cola.
 fn prepare_probe(command: &mut Command) -> ProbeSlot {
+    if is_interactive() {
+        return ProbeSlot { slots: None };
+    }
     let slot = ProbeSlot::acquire();
     crate::platform::host()
         .configure_probe_priority(command, crate::preferences::current().probe_low_priority);
@@ -629,11 +720,16 @@ pub fn output_text_probe(program: &str, args: &[&str], timeout: Duration) -> Pro
     let Ok(mut child) = command.args(args).spawn() else {
         return ProbeOutput::NotFound;
     };
+    // Como en `run_with_timeout_inner`: la salida se lee mientras corre. Si
+    // solo se leyera al terminar, una sonda que escribe más de lo que cabe en
+    // la tubería (el lote de sondas `powershell:` con muchas marcas) se
+    // quedaba bloqueada escribiendo y acababa en TimedOut.
+    let stdout = child.stdout.take().map(drain_in_background);
 
     let deadline = std::time::Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     terminate_process_tree(&mut child);
@@ -646,13 +742,22 @@ pub fn output_text_probe(program: &str, args: &[&str], timeout: Duration) -> Pro
                 return ProbeOutput::Failed;
             }
         }
-    }
-
-    let Ok(output) = child.wait_with_output() else {
-        return ProbeOutput::Failed;
     };
-    if output.status.success() {
-        ProbeOutput::Success(decode_console_output(&output.stdout))
+    // Un nieto que conserve la tubería no deja llegar el fin de archivo:
+    // antes `wait_with_output` esperaba sin límite; ahora, lo que quede del
+    // plazo (con un margen mínimo para vaciar lo ya escrito).
+    let grace = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(Duration::from_millis(500));
+    let output = match stdout {
+        Some(reader) => match reader.recv_timeout(grace) {
+            Ok(output) => output,
+            Err(_) => return ProbeOutput::TimedOut,
+        },
+        None => Vec::new(),
+    };
+    if status.success() {
+        ProbeOutput::Success(decode_console_output(&output))
     } else {
         ProbeOutput::Failed
     }
@@ -696,8 +801,19 @@ pub fn winget_run_env(
     run_with_timeout_env("winget", args, timeout, environment)
 }
 
+/// `APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND` (0x8A150014): `winget list`
+/// funcionó pero no hay ningún paquete instalado que coincida. Es una
+/// respuesta, no un fallo: leído como fallo, una herramienta recién
+/// desinstalada se quedaba en «Comprobar» en vez de ofrecer «Instalar» (07-12).
+pub const WINGET_NO_PACKAGE_FOUND: i32 = 0x8A15_0014_u32 as i32;
+
+fn winget_answered(status: &std::process::ExitStatus) -> bool {
+    status.success() || status.code() == Some(WINGET_NO_PACKAGE_FOUND)
+}
+
 /// Consulta de solo lectura a WinGet, serializada, con la misma clasificación
-/// que `output_text_probe`.
+/// que `output_text_probe`, salvo que «ningún paquete coincide» es una
+/// respuesta válida (sin el paquete en la salida).
 pub fn winget_probe(args: &[&str], timeout: Duration) -> ProbeOutput {
     let _guard = WINGET_LOCK
         .lock()
@@ -716,7 +832,7 @@ pub fn winget_probe(args: &[&str], timeout: Duration) -> ProbeOutput {
         (output, elapsed) = attempt();
     }
     match output {
-        Some(output) if output.status.success() => {
+        Some(output) if winget_answered(&output.status) => {
             ProbeOutput::Success(decode_console_output(&output.stdout))
         }
         Some(_) => ProbeOutput::Failed,
@@ -739,6 +855,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn un_gestor_que_es_un_cmd_se_lanza_con_su_ruta_completa() {
+        // 28-11: `npm root -g`, `gem list`… salían «ausentes» en Windows.
+        let npm = std::path::PathBuf::from(r"C:\Program Files\nodejs\npm.cmd");
+        let expected = cfg!(windows).then(|| npm.clone());
+        assert_eq!(batch_launcher("npm", Some(npm.clone())), expected);
+        let gem = std::path::PathBuf::from(r"D:\Ruby33\bin\gem.BAT");
+        assert_eq!(
+            batch_launcher("gem", Some(gem.clone())),
+            cfg!(windows).then_some(gem)
+        );
+        // Un .exe, un nombre con extensión o una ruta se lanzan como siempre.
+        assert_eq!(
+            batch_launcher("python", Some(r"C:\Python312\python.exe".into())),
+            None
+        );
+        assert_eq!(batch_launcher("npm.cmd", Some(npm.clone())), None);
+        assert_eq!(batch_launcher(r"C:\x\npm", Some(npm)), None);
+        assert_eq!(batch_launcher("npm", None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn una_sonda_lanza_un_cmd_por_su_nombre() {
+        let dir = std::env::temp_dir().join(format!("wterminal-cmd-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = dir.join("wterminal-cmd-probe.cmd");
+        std::fs::write(&launcher, "@echo LTERMINAL_CMD_PROBE_OK %1\r\n").unwrap();
+        // Con la ruta completa, como hace `hidden_command` tras resolverla.
+        let output = Command::new(&launcher).arg("root").output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains("LTERMINAL_CMD_PROBE_OK root"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn las_sondas_a_la_vez_dependen_del_equipo_salvo_que_se_fijen() {
         // Automático: la mitad de los hilos, una en bajo consumo, nunca cero.
         assert_eq!(probe_parallel_limit(0, false, 8), 4);
@@ -748,14 +898,78 @@ mod tests {
         assert_eq!(probe_parallel_limit(6, true, 2), 6);
     }
 
+    /// 29-11: `output_text_probe` solo leía la salida al terminar y una sonda
+    /// que escribía más de lo que cabe en la tubería se quedaba bloqueada.
+    #[test]
+    fn una_sonda_con_mucha_salida_no_se_queda_bloqueada() {
+        let size = 300_000;
+        #[cfg(windows)]
+        let output = output_text_probe(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("[Console]::Out.Write('x' * {size})"),
+            ],
+            Duration::from_secs(120),
+        );
+        #[cfg(unix)]
+        let output = output_text_probe(
+            "sh",
+            &["-c", &format!("head -c {size} /dev/zero | tr '\\0' x")],
+            Duration::from_secs(120),
+        );
+        let ProbeOutput::Success(text) = output else {
+            panic!("la sonda no terminó: {output:?}");
+        };
+        assert_eq!(text.trim_end().len(), size);
+    }
+
     #[test]
     fn el_turno_de_una_sonda_se_devuelve_al_terminar() {
-        let before = *probe_slots().running.lock().unwrap();
+        // Un contador propio: el global lo mueven a la vez las demás pruebas
+        // que lanzan sondas, y la cuenta fallaba a ratos.
+        let slots: &'static ProbeSlots = Box::leak(Box::new(ProbeSlots {
+            running: std::sync::Mutex::new(0),
+            freed: std::sync::Condvar::new(),
+        }));
         {
-            let _slot = ProbeSlot::acquire();
-            assert_eq!(*probe_slots().running.lock().unwrap(), before + 1);
+            let _first = ProbeSlot::acquire_in(slots, || 2);
+            let _second = ProbeSlot::acquire_in(slots, || 2);
+            assert_eq!(*slots.running.lock().unwrap(), 2);
         }
-        assert_eq!(*probe_slots().running.lock().unwrap(), before);
+        assert_eq!(*slots.running.lock().unwrap(), 0);
+        // Con el límite lleno, el siguiente espera a que se suelte uno.
+        let held = ProbeSlot::acquire_in(slots, || 1);
+        let waiter = std::thread::spawn(move || {
+            let _slot = ProbeSlot::acquire_in(slots, || 1);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiter.is_finished());
+        drop(held);
+        waiter.join().unwrap();
+        assert_eq!(*slots.running.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn lo_que_pide_el_usuario_no_espera_turno_detras_de_las_sondas() {
+        // Build 91 (30-11): «Mi GitHub» y la sugerencia de importar esperaban
+        // detrás del inventario del arranque.
+        assert!(!is_interactive());
+        let slot = interactive(|| {
+            assert!(is_interactive());
+            // Anidado: al salir del de dentro sigue siendo interactivo.
+            interactive(|| ());
+            assert!(is_interactive());
+            prepare_probe(&mut Command::new("git"))
+        });
+        assert!(slot.slots.is_none());
+        drop(slot);
+        assert!(!is_interactive());
+        // Fuera, una sonda normal sí toma turno del contador global.
+        let normal = prepare_probe(&mut Command::new("git"));
+        assert!(normal.slots.is_some());
     }
 
     /// Lo que lanza el chat (`hidden_command`) recibe el entorno base, como
@@ -782,11 +996,29 @@ mod tests {
         let extra = vec!["/wt/npm".to_string(), "/wt/cargo/bin".to_string()];
         let path = ["/usr/bin", "/wt/cargo/bin/", "/bin"].join(sep);
         assert_eq!(
-            prepend_path(&extra, &path),
+            surround_path(&extra, &path, &[]),
             ["/wt/npm", "/wt/cargo/bin", "/usr/bin", "/bin"].join(sep)
         );
         // Sin carpetas extra el PATH no cambia.
-        assert_eq!(prepend_path(&[], &path), path);
+        assert_eq!(surround_path(&[], &path, &[]), path);
+    }
+
+    /// 06-12: las carpetas de los programas que su instalador deja fuera del
+    /// PATH van detrás, para no tapar nunca lo que el PATH ya encuentra.
+    #[test]
+    fn las_carpetas_de_programas_fuera_del_path_van_detras_sin_repetirse() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let extra = vec!["/wt/npm".to_string()];
+        let tail = vec!["/opt/mariadb/bin".to_string(), "/usr/bin/".to_string()];
+        let path = ["/usr/bin", "/bin"].join(sep);
+        assert_eq!(
+            surround_path(&extra, &path, &tail),
+            ["/wt/npm", "/usr/bin", "/bin", "/opt/mariadb/bin"].join(sep)
+        );
+        assert_eq!(
+            surround_path(&[], &path, &tail),
+            ["/usr/bin", "/bin", "/opt/mariadb/bin"].join(sep)
+        );
     }
 
     #[test]
@@ -845,6 +1077,18 @@ mod tests {
             &output_with(1, ""),
             Duration::from_secs(3)
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn la_lista_de_winget_sin_coincidencias_es_una_respuesta_y_no_un_fallo() {
+        // `winget list --id RProject.R -e` sin R instalado sale con 0x8A150014.
+        let none = output_with(0x8A15_0014, "No se encontró ningún paquete.");
+        assert_eq!(none.status.code(), Some(-1_978_335_212));
+        assert!(winget_answered(&none.status));
+        assert!(winget_answered(&output_with(0, "").status));
+        assert!(!winget_answered(&output_with(1, "").status));
+        assert!(!winget_answered(&output_with(0x8A15_0010, "").status));
     }
 
     #[test]

@@ -1,10 +1,21 @@
 /**
+ * Lenguaje de un entorno REPL: `lang:tcl`, `plugin:lang:tcl` y los de WSL
+ * (`wsl:Ubuntu:lang:tcl`) dan `tcl`. Antes solo se quitaba un `lang:` inicial y
+ * los REPL de WSL no reconocían su prompt (build 96: tcl, SBCL, Maxima y
+ * SWI-Prolog dejaban la entrada bloqueada hasta el plazo de seguridad).
+ */
+export function replLanguageId(environmentId?: string | null): string {
+    const id = String(environmentId ?? '');
+    return /(?:^|:)lang:(.+)$/u.exec(id)?.[1] ?? id;
+}
+
+/**
  * Interactive REPLs may use prompts that do not end in the usual `>`, `$` or
  * `#`. Recognize their documented/default prompt shapes so startup readiness
  * does not keep input locked until the safety timeout.
  */
 export function interactiveReplPromptIsVisible(text: string, environmentId?: string | null): boolean {
-    const languageId = String(environmentId ?? '').replace(/^lang:/u, '');
+    const languageId = replLanguageId(environmentId);
     const clean = String(text ?? '')
         .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '')
         .replace(/\x1b[78]/g, '')
@@ -34,6 +45,16 @@ export function interactiveReplPromptIsVisible(text: string, environmentId?: str
     const specialPrompt = specialReplPrompts[languageId];
     if (specialPrompt) return lines.some((line) => specialPrompt.test(line));
 
+    // zsh sin configurar (`%m%# `) termina en `%`: `equipo% ` o, con el tema
+    // habitual, `usuario@equipo ~ % `. Sin esto, zsh de WSL tenía la entrada
+    // bloqueada ~35 s hasta el plazo de seguridad (build 96). Exige empezar por
+    // letra y que `%` vaya pegado al nombre o a una ruta: «Descargando 100%» no
+    // es un prompt.
+    if (languageId === 'zsh' || languageId.endsWith(':zsh')) {
+        const prompt = /^(?:[^\s@]+@)?[A-Za-z][\w.-]*(?:\s+(?:~|\/)\S*)?\s*%(?:\s.*)?$/u;
+        return lines.some((line) => prompt.test(line));
+    }
+
     if (languageId !== 'nu' && languageId !== 'xonsh' && languageId !== 'elvish') return false;
 
     if (languageId === 'nu') {
@@ -61,14 +82,14 @@ export function interactiveReplPromptIsVisible(text: string, environmentId?: str
 
 /** Gforth intentionally shows no prompt before its first line; its boot banner means ready. */
 export function interactiveReplBannerSignalsReady(text: string, environmentId?: string | null): boolean {
-    const languageId = String(environmentId ?? '').replace(/^lang:/u, '');
+    const languageId = replLanguageId(environmentId);
     if (languageId !== 'forth') return false;
     return /\bType `bye` to exit\b/u.test(String(text ?? ''));
 }
 
 /** Return the editable input after a REPL-specific prompt, or null if unknown. */
 export function interactiveReplInputLine(text: string, environmentId?: string | null): string | null {
-    const languageId = String(environmentId ?? '').replace(/^lang:/u, '');
+    const languageId = replLanguageId(environmentId);
     const promptPrefixes: Record<string, RegExp> = {
         tcl: /^%\s?/u,
         maxima: /^\(%[io]\d+\)\s?/u,

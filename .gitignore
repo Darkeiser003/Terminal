@@ -49,12 +49,12 @@ lcov.info
 /*-e2e-*.json
 
 # Notas de los asistentes de IA (traspasos, auditorías, borradores): no son
-# documentación del proyecto. La documentación publicada es README.md,
-# SECURITY.md y CONTRIBUTING.md; docs-ia/LEEME.md explica la regla.
+# documentación del proyecto. La documentación publicada es README.md (índice),
+# documentacion/, SECURITY.md y CONTRIBUTING.md; docs-ia/LEEME.md explica la regla.
 /docs-ia/
 
 # Evidencia local de auditorías y builds; los registros y capturas temporales
-# no deben volver al repositorio. La documentación mantenida vive en README.md.
+# no deben volver al repositorio. La documentación mantenida vive en documentacion/.
 /AUDIT-*.md
 audit-*.log
 build-*.log
@@ -129,6 +129,8 @@ fuzz/artifacts/
 src-tauri/vendor/conpty/conpty.dll
 src-tauri/vendor/conpty/OpenConsole.exe
 src-tauri/vendor/conpty/.conpty-assets.json
+# El proxy COM del traspaso de consolas: lo compila scripts/build-handoff-proxy.mjs.
+src-tauri/vendor/handoff/
 src-tauri/vendor/.conpty-staging-*/
 src-tauri/vendor/.conpty-backup-*/
 

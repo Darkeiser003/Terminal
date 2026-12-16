@@ -1,4 +1,6 @@
+pub mod control_pipe;
 pub mod elevation;
+pub mod handoff_server;
 mod path;
 pub mod webview2;
 
@@ -157,10 +159,14 @@ pub fn run_wsl(args: &[&str], timeout: std::time::Duration) -> Option<std::proce
 
 pub fn probe_virtualization() -> Option<String> {
     const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    // La tercera línea es la de Device Guard (`AvailableSecurityProperties`
+    // con 1, «virtualización base»): la única que distingue una VM de VMware
+    // sin virtualización anidada, donde las otras dos dan `True` (29-11).
     let script = "$p = @(Get-CimInstance Win32_Processor)[0]; \
                   $c = Get-CimInstance Win32_ComputerSystem; \
                   Write-Output $p.VirtualizationFirmwareEnabled; \
-                  Write-Output $c.HypervisorPresent";
+                  Write-Output $c.HypervisorPresent; \
+                  try { $g = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop; Write-Output ('virtualizacion-base=' + (@($g.AvailableSecurityProperties) -contains 1)) } catch { }";
     crate::process::output_text(
         "powershell",
         &["-NoProfile", "-NonInteractive", "-Command", script],

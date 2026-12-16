@@ -1,4 +1,5 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { access, chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osKernelRelease, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -9,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
     environmentProbe,
+    optionalEnvironmentProbe,
     parseWslDistroList,
     posixPrintfLinesScript,
     probeOutputContainsMarker,
@@ -19,10 +21,12 @@ import {
     safeEnvironmentMarker,
     shouldUseWsl1X11Capture,
     wineProbeSkipReason,
+    elevationIsSilent,
 } from '../../scripts/e2e-environment-probes.mjs';
 import { resolveWindowsNativeDriver } from '../../scripts/e2e-native-driver.mjs';
 import { containsExactHttpsUrl } from './terminal-url-matcher.mjs';
 import { measureToolbarLayout, toolbarLayoutIsValid } from './toolbar-layout.mjs';
+import { decodePng, footerPaintProblem, markedRows } from './footer-paint.mjs';
 import { restoreWindowsPathIntegration, snapshotWindowsPathIntegration } from './windows-path-guard.mjs';
 import { dropPowerShell7ModulePath } from './powershell-env.mjs';
 
@@ -54,6 +58,13 @@ const shellAssistOnly = process.env.E2E_SHELL_ASSIST_ONLY === '1';
 const inlineImagesOnly = process.env.E2E_INLINE_IMAGES_ONLY === '1';
 // Anchos de emoji y símbolos: xterm y ConPTY deben contar las mismas celdas.
 const unicodeWidthsOnly = process.env.E2E_UNICODE_WIDTHS_ONLY === '1';
+// Primer arranque (04-12, Romen: «el tutorial tarda mucho en aparecer, debería
+// ser lo primero que veas»): con el perfil vacío de cada E2E, la guía de
+// primeros pasos sale sola, la primera y sin abrir Ajustes. En las demás E2E
+// no sale; aquí la app la saca como en un primer arranque real.
+const firstStartOnly = process.env.E2E_FIRST_START_ONLY === '1';
+if (firstStartOnly) process.env.LTERMINAL_E2E_FIRST_STEPS = '1';
+const FIRST_STEPS_LIMIT_MS = 1500;
 // Imagen a la izquierda del banner: logo de fábrica, imagen propia, imagen
 // ilegible, ancho, desactivación y eco alineado después.
 const bannerImageOnly = process.env.E2E_BANNER_IMAGE_ONLY === '1';
@@ -63,6 +74,12 @@ const contextMenuEditOnly = process.env.E2E_CONTEXT_MENU_EDIT_ONLY === '1';
 // Ajustes: buscador en todas las secciones, índice de apartados y explicación
 // de cada fila al pasar el ratón.
 const settingsSearchOnly = process.env.E2E_SETTINGS_SEARCH_ONLY === '1';
+// Ajustes de arriba abajo (07-12, Romen: el pie «Cambios guardados
+// automáticamente / Restablecer» se quedó a media pantalla tras abrir
+// desplegables de Programas y moverse arriba y abajo): todas las pestañas, los
+// desplegables, la rueda y algún cambio, mirando el pie en el DOM y en los
+// píxeles en cada paso.
+const settingsNavOnly = process.env.E2E_SETTINGS_NAV_ONLY === '1';
 // Con los componentes (12-11, visto por Romen): cualquier escenario puede
 // correr con las sugerencias encendidas (Clink y PSReadLine), como las tiene
 // el usuario, en vez de apagadas. Es la suite `components`. ble.sh en WSL
@@ -139,10 +156,21 @@ if (staleCatalogOnly) {
     await writeFile(join(dataDir, 'install-actions-snapshot.json'), JSON.stringify(staleAction('es')));
 }
 // npm/build shells on Windows do not always inherit the Cargo bin directory.
-// Resolve the installed driver from the standard per-user location before
-// falling back to PATH, so an E2E run is reproducible from a clean terminal.
-const driverPath = process.env.TAURI_DRIVER
-    ?? (process.platform === 'win32' ? join(homedir(), '.cargo', 'bin', 'tauri-driver.exe') : 'tauri-driver');
+// Resolve the installed driver from Cargo's bin (CARGO_HOME, then the standard
+// per-user location) before falling back to PATH, so an E2E run is
+// reproducible from a clean terminal. 28-11: with CARGO_HOME in WTerminal's
+// own folder, `cargo install tauri-driver` left it there and the E2E looked
+// only in ~/.cargo/bin (ENOENT).
+function resolveTauriDriver() {
+    if (process.env.TAURI_DRIVER) return process.env.TAURI_DRIVER;
+    if (process.platform !== 'win32') return 'tauri-driver';
+    const candidates = [
+        process.env.CARGO_HOME && join(process.env.CARGO_HOME, 'bin', 'tauri-driver.exe'),
+        join(homedir(), '.cargo', 'bin', 'tauri-driver.exe'),
+    ].filter(Boolean);
+    return candidates.find((candidate) => existsSync(candidate)) ?? 'tauri-driver';
+}
+const driverPath = resolveTauriDriver();
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 let nativeDriver = process.env.TAURI_NATIVE_DRIVER;
 if (process.platform === 'win32' && !nativeDriver) {
@@ -489,6 +517,36 @@ const dependencyDetectionTimeoutMs = Number(process.env.E2E_DEPENDENCY_TIMEOUT_M
 const terminalOnlyOnly = process.env.E2E_TERMINAL_ONLY_ONLY === '1';
 const updateRetryOnly = process.env.E2E_UPDATE_RETRY_ONLY === '1';
 const requireElevated = process.env.E2E_REQUIRE_ELEVATED === '1';
+
+/** ¿Eleva Windows sin preguntar en este equipo? Lee la directiva de UAC y si
+ *  el usuario es del grupo Administradores (aunque su token esté filtrado).
+ *  Solo lee: no cambia nada del sistema. */
+async function windowsElevationIsSilent() {
+    // Por su ruta: con Git en el PATH, «whoami» puede ser el de GNU.
+    const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+    const policy = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+    const readDword = async (name, fallback) => {
+        try {
+            const { stdout } = await execFile(join(system32, 'reg.exe'), ['query', policy, '/v', name], { windowsHide: true });
+            const match = /REG_DWORD\s+0x([0-9a-f]+)/iu.exec(stdout);
+            return match ? Number.parseInt(match[1], 16) : fallback;
+        } catch {
+            return fallback;
+        }
+    };
+    let isAdminMember = false;
+    try {
+        const { stdout } = await execFile(join(system32, 'whoami.exe'), ['/groups'], { windowsHide: true });
+        isAdminMember = /S-1-5-32-544/u.test(stdout);
+    } catch {
+        isAdminMember = false;
+    }
+    return elevationIsSilent({
+        isAdminMember,
+        enableLua: await readDword('EnableLUA', 1),
+        consentPromptBehaviorAdmin: await readDword('ConsentPromptBehaviorAdmin', 5),
+    });
+}
 let fakeAdbDirectory = null;
 if (adbRefreshOnly) {
     if (process.platform === 'win32') {
@@ -885,6 +943,14 @@ if (process.env.E2E_LOW_POWER_ONLY === '1') {
     process.env.LTERMINAL_E2E_TESTING = '1';
 }
 
+// 11-12: el contrato público usa una tubería de control propia de la prueba
+// (`WTERMINAL_PIPE`): sin ella la copia de prueba no abre ninguna, y así nunca
+// se queda la del WTerminal de verdad del usuario.
+if (process.env.E2E_EXTERNAL_OPEN_ONLY === '1') {
+    process.env.WTERMINAL_PIPE = `wterminal-e2e-${process.pid}`;
+    process.env.LTERMINAL_E2E_TESTING = '1';
+}
+
 // Algunas versiones de WebView2 escriben DevToolsActivePort dentro de
 // <UDF>\EBWebView, pero EdgeDriver sigue buscándolo en <UDF>. Mientras se crea
 // la sesión reflejamos el archivo en la ubicación que espera el driver. No se
@@ -916,7 +982,64 @@ async function bridgeWebView2DevToolsActivePort() {
     return false;
 }
 
-const driverArgs = ['--port', driverPort, '--native-port', nativePort];
+// Antes de reintentar la sesión: un DevToolsActivePort del intento fallido
+// haría que EdgeDriver se conectara a un puerto muerto. El perfil temporal
+// propio se vacía entero; uno fijado por E2E_WEBVIEW2_USER_DATA_FOLDER no se
+// toca salvo esos dos archivos.
+async function resetWebViewDevToolsPort() {
+    if (!webviewUserDataFolder) return;
+    if (ownsWebViewUserDataFolder) {
+        await rm(webviewUserDataFolder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+        await mkdir(webviewUserDataFolder, { recursive: true });
+    }
+    for (const path of [join(webviewUserDataFolder, 'DevToolsActivePort'), join(webviewUserDataFolder, 'EBWebView', 'DevToolsActivePort')]) {
+        await rm(path, { force: true }).catch(() => {});
+    }
+}
+
+// Builds 96 («chrome not reachable») y 97 («DevToolsActivePort file doesn't
+// exist»): una vez de cada ~140 arranques EdgeDriver no llega a conectar con
+// el WebView2, la sesión no se crea y la prueba ni empieza. En Windows se
+// reintenta una sola vez, tras cerrar la app que dejó el intento: si la app de
+// verdad no arranca, el segundo intento falla igual y el error se ve.
+// E2E_SIMULATE_SESSION_NOT_CREATED=1 simula el primer fallo para probarlo.
+function webDriverSessionNotCreated(error) {
+    return /session not created|chrome not reachable|DevToolsActivePort/iu.test(String(error?.message ?? error));
+}
+
+async function createWebDriverSession(tauriOptions) {
+    let simulateFailure = process.env.E2E_SIMULATE_SESSION_NOT_CREATED === '1';
+    for (let attempt = 1; ; attempt += 1) {
+        sessionCreationFinished = false;
+        const devToolsPortBridge = bridgeWebView2DevToolsActivePort();
+        let created;
+        let failure;
+        try {
+            if (simulateFailure) {
+                simulateFailure = false;
+                throw new Error('POST /session: {"error":"session not created","message":"session not created: fallo simulado (E2E_SIMULATE_SESSION_NOT_CREATED=1)"}');
+            }
+            created = await request('/session', 'POST', {
+                capabilities: { alwaysMatch: { 'tauri:options': tauriOptions } },
+            });
+        } catch (error) {
+            failure = error;
+        } finally {
+            sessionCreationFinished = true;
+            await devToolsPortBridge;
+        }
+        if (!failure) return created;
+        if (attempt > 1 || process.platform !== 'win32' || !webDriverSessionNotCreated(failure)) throw failure;
+        const firstError = String(failure.message ?? failure).slice(0, 400);
+        process.stdout.write(`E2E: WebDriver no creó la sesión (${firstError.slice(0, 200)}); se cierra lo que quedó y se reintenta una vez.\n`);
+        const cleanup = await stopApplicationProcessTree();
+        await resetWebViewDevToolsPort();
+        smokeReport.host.webdriverSessionRetried = true;
+        recordEvent('webdriver-session-retry', { firstError, cleanup, passed: true });
+    }
+}
+
+const driverArgs =['--port', driverPort, '--native-port', nativePort];
 if (nativeDriver) driverArgs.push('--native-driver', nativeDriver);
 // El driver puede cerrar la sesión WebDriver y aun así dejar vivo el proceso
 // Tauri (y una ventana gris sin frontend). En POSIX, aislar cada ejecución en
@@ -1030,6 +1153,22 @@ const progressSimulationScriptName = `lterminal-progress-${smokeToken}.ps1`;
 const progressSimulationScriptPath = join(tmpdir(), progressSimulationScriptName);
 const reflowSimulationScriptName = `lterminal-reflow-${smokeToken}.ps1`;
 const reflowSimulationScriptPath = join(tmpdir(), reflowSimulationScriptName);
+const reflowSimulationTextPath = join(tmpdir(), `lterminal-reflow-${smokeToken}.txt`);
+// Escribe `lines` en un archivo temporal y devuelve la orden que las imprime
+// desde la shell de la pestaña. En Windows es `type` sobre un .txt CRLF: es
+// interno de cmd (y alias de Get-Content en PowerShell) y no arranca otro
+// proceso. Con `powershell.exe -File`, el arranque de Windows PowerShell pasó
+// de 15 s mientras la VM de WSL se apagaba o volvía a arrancar, y la prueba no
+// vio ninguna línea (builds 105 y 107). La prueba mide el reflow de xterm, no
+// lo que tarda en arrancar otra shell.
+async function printLinesCommand(lines) {
+    if (process.platform === 'win32') {
+        await writeFile(reflowSimulationTextPath, `${lines.join('\r\n')}\r\n`, 'utf8');
+        return `type "${reflowSimulationTextPath.replaceAll('"', '""')}"`;
+    }
+    await writeFile(reflowSimulationScriptPath, posixPrintfLinesScript(lines), 'utf8');
+    return `/bin/sh ${quotePosixShellArgument(reflowSimulationScriptPath)}`;
+}
 if (captureScreenshots || captureVideo) await mkdir(captureDirectory, { recursive: true });
 const videoPath = captureVideo
     ? join(captureDirectory, `00-e2e-${progressLayoutOnly ? 'progress' : 'smoke'}.mp4`)
@@ -2143,16 +2282,18 @@ async function recordVideoVisualCheckpoint(label, screenshotPath = null) {
 
 async function verifyCompactSettingsFooterLayout() {
     // Comportamiento contiene el formulario más largo y es el caso que
-    // realmente puede quedar oculto bajo el pie sticky. Apariencia suele
-    // caber completa en una ventana grande y no prueba el contrato de scroll.
+    // realmente puede quedar oculto bajo el pie. Apariencia suele caber
+    // completa en una ventana grande y no prueba el contrato de scroll.
+    // 07-12: el pie va en el del panel, fuera del scroll; el scroll acaba
+    // donde empieza el pie y el pie toca el borde de abajo del panel.
     await clickWhenReady('[data-testid="settings-tab-behavior"]');
     await resizeWindow(800, 600, { waitForBanner: false });
     const layout = await request(`/session/${sessionId}/execute/sync`, 'POST', {
         script: `const dialog = document.querySelector('[role="dialog"]');
             const scroller = dialog?.querySelector('.panel-scroll');
             const form = dialog?.querySelector('form');
-            const footer = form?.querySelector('.footer');
-            const content = [...(form?.children ?? [])].filter((child) => !child.classList.contains('footer')).at(-1);
+            const footer = dialog?.querySelector('[data-testid="panel-footer"]');
+            const content = [...(form?.children ?? [])].at(-1);
             if (!scroller || !footer || !content) {
                 return {
                     hasDialog: Boolean(dialog),
@@ -2162,18 +2303,18 @@ async function verifyCompactSettingsFooterLayout() {
                     formChildren: [...(form?.children ?? [])].map((child) => child.className),
                 };
             }
-            // Con el scroll arriba, el pie sticky debe tocar el borde inferior
-            // visible: si queda una franja debajo, el contenido se ve pasar
-            // por ella.
             scroller.scrollTop = 0;
             const scrollerBottom = scroller.getBoundingClientRect().bottom;
-            const stuckFooterBottom = footer.getBoundingClientRect().bottom;
+            const footerTopAtStart = footer.getBoundingClientRect().top;
             scroller.scrollTop = scroller.scrollHeight;
             const contentRect = content.getBoundingClientRect();
             const footerRect = footer.getBoundingClientRect();
+            const panelRect = dialog.getBoundingClientRect();
             return {
-                gapBelowFooter: Math.round((scrollerBottom - stuckFooterBottom) * 10) / 10,
-                gapBelowFooterAtEnd: Math.round((scroller.getBoundingClientRect().bottom - footerRect.bottom) * 10) / 10,
+                // El pie tapa el final del scroll (positivo) o deja una franja
+                // entre los dos por la que se ve pasar la lista (negativo).
+                gapBelowFooter: Math.round(Math.abs(footerTopAtStart - scrollerBottom) * 10) / 10,
+                gapBelowFooterAtEnd: Math.round((panelRect.bottom - footerRect.bottom - dialog.clientTop) * 10) / 10,
                 scrollerPadding: getComputedStyle(scroller).paddingBottom,
                 hasDialog: true,
                 hasScroller: true,
@@ -2214,7 +2355,10 @@ async function waitForDriver() {
         try { await request('/status'); return; } catch { await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS)); }
     }
     if (driverStartupError) throw driverStartupError;
-    throw new Error(`tauri-driver no respondió en ${DRIVER_READY_TIMEOUT_MS / 1000} segundos`);
+    // Build 93 (focused, primera vez): sin lo que dijo el driver no había
+    // forma de saber si no arrancó EdgeDriver o si el puerto estaba ocupado.
+    const said = driverDiagnostics.join('').trim().split(/\r?\n/u).slice(-12).join('\n');
+    throw new Error(`tauri-driver no respondió en ${DRIVER_READY_TIMEOUT_MS / 1000} segundos (puerto ${driverPort}, proceso ${driver.exitCode === null ? 'vivo' : `terminado con ${driver.exitCode}`})${said ? `; su salida:\n${said}` : '; no escribió nada'}`);
 }
 
 function processGroupExists(groupId) {
@@ -2782,6 +2926,179 @@ async function assertLanguageAnchors(language, expected) {
         throw new Error(`Las pestañas de Ajustes no están traducidas en ${language}: ${JSON.stringify({ expectedTabs, actualTabs: actual.tabs })}`);
     }
     return actual;
+}
+
+/**
+ * Barrido de idiomas (13-12, Romen: «veria logico hacerla en todos los
+ * idiomas»): pone cada idioma del selector, recorre todas las pestañas de
+ * Ajustes (y sus subpestañas) y la barra de la ventana, y busca lo que se
+ * quedó sin traducir: textos del catálogo español en otro idioma, palabras
+ * en «-ción» fuera del español, claves del catálogo a la vista y marcadores
+ * «{nombre}» sin rellenar. La terminal (xterm) no cuenta: es de la shell.
+ */
+async function exerciseLanguageSweep() {
+    const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const languageSelect = await findWhenReady('[data-testid="settings-language"]');
+    const originalLanguage = String(await property(languageSelect, 'value'));
+    const languages = (await runScript('return [...document.querySelectorAll(\'[data-testid="settings-language"] option\')].map((option) => option.value);'))
+        .filter((value) => value !== 'auto');
+    if (languages.length < 15) throw new Error(`El selector ofrece ${languages.length} idiomas; se esperaban los 15: ${JSON.stringify(languages)}`);
+    const spanish = await loadLocaleCatalog('es');
+    const keys = Object.keys(spanish).filter((key) => key.includes('.') && key.length >= 8);
+    // Lo que la página tiene a la vista, sin la terminal: textos, títulos,
+    // descripciones accesibles, marcadores de los campos y opciones de las listas.
+    const visibleText = () => runScript(`const outside = (node) => !node.closest('.xterm, script, style, [data-i18n-skip]');
+        const visible = (element) => element.checkVisibility ? element.checkVisibility() : element.offsetParent !== null;
+        // Cada texto con dónde está (ancestros con su data-testid o su clase),
+        // para saber qué pinta un texto sin traducir.
+        const where = (element) => {
+            const path = [];
+            for (let node = element; node && node !== document.body && path.length < 5; node = node.parentElement) {
+                const id = node.dataset?.testid ? '[' + node.dataset.testid + ']' : (node.classList?.[0] ? '.' + node.classList[0] : '');
+                path.unshift(node.tagName.toLowerCase() + id);
+            }
+            return path.join(' > ');
+        };
+        const parts = [];
+        const push = (text, element, extra = '') => {
+            const clean = text.replace(/\\s+/g, ' ').trim();
+            if (clean) parts.push(clean + '\\u241F' + where(element) + extra);
+        };
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const element = node.parentElement;
+            if (!element || !outside(element) || !visible(element)) continue;
+            push(node.textContent, element);
+        }
+        for (const element of document.body.querySelectorAll('[title], [aria-label], [placeholder]')) {
+            if (!outside(element) || !visible(element)) continue;
+            for (const name of ['title', 'aria-label', 'placeholder']) {
+                const value = element.getAttribute(name);
+                if (value) push(value, element, ' @' + name);
+            }
+        }
+        for (const select of document.body.querySelectorAll('select')) {
+            if (!outside(select) || !visible(select) || select.matches('[data-testid="settings-language"]')) continue;
+            for (const option of select.options) push(option.text, select, ' option');
+            for (const group of select.querySelectorAll('optgroup')) push(group.label, select, ' optgroup');
+        }
+        return parts;`);
+    const tabIds = () => runScript(`return [...document.querySelectorAll('[role="dialog"] [data-testid^="settings-tab-"]')].map((tab) => tab.dataset.testid);`);
+    const innerTabs = () => runScript(`const panel = document.querySelector('[role="dialog"] [role="tabpanel"]');
+        return [...(panel?.querySelectorAll('[role="tab"]') ?? [])].map((tab, index) => index);`);
+    const clickInnerTab = (index) => runScript(`const panel = document.querySelector('[role="dialog"] [role="tabpanel"]');
+        const tab = [...(panel?.querySelectorAll('[role="tab"]') ?? [])][arguments[0]];
+        if (tab) tab.click();
+        return Boolean(tab);`, [index]);
+    // Hasta que la página deja de cambiar: cambiar de idioma o de pestaña
+    // repinta en varios pasos y un texto a medio cambiar no es un fallo.
+    const settledText = async () => {
+        let previous = JSON.stringify(await visibleText());
+        for (let attempt = 0; attempt < 15; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            const current = JSON.stringify(await visibleText());
+            if (current === previous) return JSON.parse(current);
+            previous = current;
+        }
+        return JSON.parse(previous);
+    };
+    // Marcadores que la interfaz enseña a propósito: la sintaxis de la orden
+    // «Abrir con WTerminal» se explica con {file}.
+    const LITERAL_PLACEHOLDERS = new Set(['{file}']);
+    const isLetter = (char) => Boolean(char) && /\p{L}/u.test(char);
+    const containsWord = (text, value) => {
+        for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+            if (!isLetter(text[at - 1]) && !isLetter(text[at + value.length])) return true;
+        }
+        return false;
+    };
+    const results = [];
+    const findings = [];
+    for (const language of languages) {
+        const catalog = await loadLocaleCatalog(language);
+        await clickWhenReady('[data-testid="settings-tab-behavior"]');
+        await setSelectValue('[data-testid="settings-language"]', language);
+        await waitForSettingsAutosave();
+        await waitUntil(async () => {
+            await assertLanguageAnchors(language, catalog);
+            return true;
+        }, 8000, `catálogo ${language} aplicado`);
+        // Textos del catálogo español que en este idioma tienen otra
+        // traducción: si salen tal cual, algo no pasó por el catálogo.
+        // Si el texto español forma parte de un texto de este idioma (en
+        // portugués «Guardar perfil» está dentro de «Guardar perfil agora»),
+        // verlo no prueba nada.
+        const ownValues = Object.values(catalog).filter((value) => typeof value === 'string');
+        const spanishMarkers = language === 'es' ? [] : keys
+            .map((key) => [key, spanish[key]])
+            .filter(([key, value]) => typeof value === 'string' && value.length >= 14 && /\s/u.test(value)
+                && !/[{<\n]/u.test(value) && catalog[key] !== value && !ownValues.some((own) => own.includes(value)));
+        const seen = new Set();
+        let place = '';
+        const report = (surface, kind, text, detail) => {
+            const id = `${kind}|${detail}|${text}`;
+            if (seen.has(id)) return;
+            seen.add(id);
+            findings.push({ language, surface, kind, detail, text: text.slice(0, 160), where: place });
+        };
+        const scan = async (surface) => {
+            for (const entry of await settledText()) {
+                const [text, at = ''] = entry.split('␟');
+                place = at;
+                for (const [key, value] of spanishMarkers) if (containsWord(text, value)) report(surface, 'español', text, key);
+                if (language !== 'es') {
+                    for (const match of text.matchAll(/\p{L}+ci(?:ón|ones)\b/gu)) report(surface, '-ción', text, match[0]);
+                }
+                for (const match of text.matchAll(/\{[A-Za-z][A-Za-z0-9_]*\}/gu)) {
+                    if (!LITERAL_PLACEHOLDERS.has(match[0])) report(surface, 'marcador', text, match[0]);
+                }
+                for (const key of keys) {
+                    const at = text.indexOf(key);
+                    if (at < 0) continue;
+                    // Una clave suelta, no parte de un nombre más largo (`settings.json`).
+                    const before = text[at - 1] ?? ' ';
+                    const after = text[at + key.length] ?? ' ';
+                    if (!/[\w.-]/u.test(before) && !/[\w.-]/u.test(after)) report(surface, 'clave', text, key);
+                }
+            }
+        };
+        let surfaces = 0;
+        await scan('ventana');
+        surfaces += 1;
+        for (const tabId of await tabIds()) {
+            await clickWhenReady(`[data-testid="${tabId}"]`);
+            await scan(tabId);
+            surfaces += 1;
+            const inner = await innerTabs();
+            for (const index of inner.slice(1, 12)) {
+                if (!(await clickInnerTab(index))) continue;
+                await scan(`${tabId} › ${index + 1}`);
+                surfaces += 1;
+            }
+        }
+        results.push({ language, surfaces, findings: findings.filter((item) => item.language === language).length });
+    }
+    // El idioma de partida (a menudo «auto», que no es un catálogo) se vuelve
+    // a poner tal cual.
+    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    await setSelectValue('[data-testid="settings-language"]', originalLanguage);
+    await waitForSettingsAutosave();
+    const restored = String(await property(await findWhenReady('[data-testid="settings-language"]'), 'value'));
+    recordEvent('language-sweep', { original: originalLanguage, restored: restored === originalLanguage, results, findings: findings.slice(0, 2000), passed: findings.length === 0 });
+    if (restored !== originalLanguage) throw new Error(`No se restauró el idioma: ${originalLanguage} → ${restored}`);
+    if (findings.length) {
+        await captureScreenshot('language-sweep-sin-traducir');
+        // Agrupado por texto: el mismo fallo en los 14 idiomas es una línea.
+        const byText = new Map();
+        for (const item of findings) {
+            const entry = byText.get(item.text) ?? { ...item, languages: new Set() };
+            entry.languages.add(item.language);
+            byText.set(item.text, entry);
+        }
+        const lines = [...byText.values()].slice(0, 80).map((item) => `- [${[...item.languages].join(',')}] ${item.surface} · ${item.kind} ${item.detail}: «${item.text}»`);
+        throw new Error(`Textos sin traducir en el barrido de idiomas (${findings.length}):\n${lines.join('\n')}`);
+    }
+    return results;
 }
 
 async function exerciseLanguageSwitch() {
@@ -4305,14 +4622,7 @@ async function exerciseHorizontalSequenceIntegrity() {
     const sequence = Array.from({ length: sequenceCount }, (_, index) => `WTERMSEQ${String(index).padStart(4, '0')}`).join('-');
     const marker = 'WTERMSEQ-END';
     const output = `${sequence}-${marker}`;
-    if (process.platform === 'win32') {
-        await writeFile(reflowSimulationScriptPath, `Write-Output '${output.replaceAll("'", "''")}'\n`, 'utf8');
-        const scriptPath = reflowSimulationScriptPath.replaceAll('"', '""');
-        await sendTerminalLine(`powershell.exe -NoLogo -NoProfile -File "${scriptPath}"`);
-    } else {
-        await writeFile(reflowSimulationScriptPath, posixPrintfLinesScript([output]), 'utf8');
-        await sendTerminalLine(`/bin/sh ${quotePosixShellArgument(reflowSimulationScriptPath)}`);
-    }
+    await sendTerminalLine(await printLinesCommand([output]));
     await new Promise((resolve) => setTimeout(resolve, 120));
     await captureScreenshot('scroll-sequence-during-output');
     let normalized = '';
@@ -4466,18 +4776,9 @@ async function exerciseHorizontalSequenceIntegrity() {
     const numericCell = await activeTerminalCell();
     const numericSequence = Array.from({ length: 120 }, (_, index) => String(index + 1)).join('-');
     const numericOutput = `WTERMNUMSEQ:${numericSequence}`;
-    if (process.platform === 'win32') {
-        await writeFile(reflowSimulationScriptPath, `Write-Output '${numericOutput.replaceAll("'", "''")}'\n`, 'utf8');
-        const scriptPath = reflowSimulationScriptPath.replaceAll('"', '""');
-        await sendLineAndAssertPrompt(
-            `powershell.exe -NoLogo -NoProfile -File "${scriptPath}"`, numericCell, numericOutput, 'secuencia numérica 1-120',
-        );
-    } else {
-        await writeFile(reflowSimulationScriptPath, posixPrintfLinesScript([numericOutput]), 'utf8');
-        await sendLineAndAssertPrompt(
-            `/bin/sh ${quotePosixShellArgument(reflowSimulationScriptPath)}`, numericCell, numericOutput, 'secuencia numérica 1-120',
-        );
-    }
+    await sendLineAndAssertPrompt(
+        await printLinesCommand([numericOutput]), numericCell, numericOutput, 'secuencia numérica 1-120',
+    );
     // El repintado de un lienzo xterm muy ancho puede necesitar más de un
     // frame en WebView2 antes de que la captura vea la cola desplazada.
     // 23-11 (larga 83, auditoría): con 600 ms fijos la lectura llegó antes que
@@ -4534,18 +4835,9 @@ async function exerciseHorizontalSequenceIntegrity() {
         await new Promise((resolve) => setTimeout(resolve, 350));
         const rangeSequence = Array.from({ length: upper }, (_, index) => String(index + 1)).join('-');
         const rangeOutput = `WTERMNUMSEQ${upper}:${rangeSequence}`;
-        if (process.platform === 'win32') {
-            await writeFile(reflowSimulationScriptPath, `Write-Output '${rangeOutput}'\n`, 'utf8');
-            const scriptPath = reflowSimulationScriptPath.replaceAll('"', '""');
-            await sendLineAndAssertPrompt(
-                `powershell.exe -NoLogo -NoProfile -File "${scriptPath}"`, rangeCell, rangeOutput, `secuencia 1-${upper}`,
-            );
-        } else {
-            await writeFile(reflowSimulationScriptPath, posixPrintfLinesScript([rangeOutput]), 'utf8');
-            await sendLineAndAssertPrompt(
-                `/bin/sh ${quotePosixShellArgument(reflowSimulationScriptPath)}`, rangeCell, rangeOutput, `secuencia 1-${upper}`,
-            );
-        }
+        await sendLineAndAssertPrompt(
+            await printLinesCommand([rangeOutput]), rangeCell, rangeOutput, `secuencia 1-${upper}`,
+        );
         await new Promise((resolve) => setTimeout(resolve, 250));
         const rangeProbe = await visibleHorizontalTextAtEnd(rangeCell);
         const visibleRange = String(rangeProbe?.visibleText ?? '');
@@ -5965,8 +6257,11 @@ function promptLooksVisible(text) {
     // conserva su terminador. La línea debe empezar por una ruta Windows,
     // `PS`, una ruta POSIX, el formato usuario@host de Linux o el prompt
     // desnudo de Scala (`scala>`), IPython (`In [1]:`), IRB (`irb(main):001>`)
-    // u Octave (`octave:1>`), que no incluyen una ruta.
-    const anchored = /^(?:PS\s+)?(?:[A-Za-z]:\\.+[>❯$#]|[^\s@]+@[^\s:]+:.+[❯$#]|(?:~|\/).*[❯$#]|scala(?:\s*\d+(?:\.\d+)?)?>|jshell>|In\s+\[\d+\]:|irb(?:\([^)]*\))?:\d+(?::\d+)?[>#]|octave:\d+>)(?:.*)?$/u;
+    // u Octave (`octave:1>`), que no incluyen una ruta. También los prompts de
+    // fábrica de zsh (`equipo% `) y fish (`usuario@equipo /ruta> `): con zsh y
+    // fish instalados en Ubuntu (build 96) la matriz los abre sin configurar.
+    // El de zsh exige empezar por letra para no confundirlo con un «100% ».
+    const anchored = /^(?:PS\s+)?(?:[A-Za-z]:\\.+[>❯$#]|[^\s@]+@[^\s:]+:.+[❯$#]|(?:~|\/).*[❯$#]|scala(?:\s*\d+(?:\.\d+)?)?>|jshell>|In\s+\[\d+\]:|irb(?:\([^)]*\))?:\d+(?::\d+)?[>#]|octave:\d+>|[A-Za-z][\w.-]*%(?=\s|$)|[^\s@]+@[^\s@]+\s+(?:~|\/)\S*>(?=\s|$))(?:.*)?$/u;
     // En WebKitGTK el endpoint de texto puede concatenar varias filas del
     // DOM; en ese caso el prompt no queda al principio de una línea, aunque
     // siga siendo visible y válido. Mantener una detección acotada por el
@@ -6008,6 +6303,22 @@ function snapshotPromptVisible(snapshot) {
         const previous = index > 0 ? rows[index - 1].text : '';
         return promptLooksVisible(`${previous}\n${row.text}`);
     });
+}
+
+/**
+ * El prompt en la fila del cursor, la que recibe lo que se teclea. Tras una
+ * salida que la app escribe directamente en xterm (`:terminal list`), el
+ * prompt anterior sigue a la vista encima de ella hasta que la shell dibuja
+ * el nuevo; «algún prompt a la vista» daba por listo ese hueco (build 104).
+ * La fila de encima solo cuenta si el prompt se partió en dos filas: la del
+ * cursor tiene que llevar su final.
+ */
+function snapshotPromptAtCursor(snapshot) {
+    const rows = snapshot?.rows ?? [];
+    const current = rows[snapshot?.cursorRow ?? -1]?.text ?? '';
+    if (!current.trim()) return false;
+    const previous = rows[snapshot.cursorRow - 1]?.text.trimEnd() ?? '';
+    return promptLooksVisible(current) || promptLooksVisible(`${previous}${current.trimStart()}`);
 }
 
 function bannerTextAnomalies(text) {
@@ -6987,6 +7298,43 @@ async function exerciseMaximizedTabPersistence() {
     }
 }
 
+/** La pregunta con la que una acción del catálogo espera respuesta (Read-Host)
+ *  al final de su salida, y qué contestar. 28-11, VM nueva: Nushell se quedó
+ *  25 min esperando el «(s/N)» de moverlo a la carpeta propia, y cada
+ *  instalador que no respeta la carpeta (Octave, .NET, Julia, Swift, MySQL…)
+ *  habría agotado los 45 min de su plazo. `ai-ollama-pull-any` pide un modelo:
+ *  vacío no descarga nada. Cualquier otro «(s/N)», su valor por defecto. Los
+ *  instaladores de terceros con `-Interactive` (GHCup) preguntan con
+ *  `PromptForChoice` («(default is "C"):», en español «(el valor
+ *  predeterminado es "S"):») y con «Press enter to accept the default [C:\]:»:
+ *  Intro, su valor por defecto. */
+function realInstallPrompt(output) {
+    const tail = (output.trimEnd().split('\n').at(-1) ?? '').trim();
+    const move = String(process.env.E2E_REAL_INSTALL_MOVE ?? 's').trim().toLowerCase().startsWith('n') ? 'n' : 's';
+    if (/carpeta propia[^\n]*\(s\/N\):?$/u.test(tail)) return { kind: 'mover', answer: move };
+    if (/^Modelo \(por ejemplo[^\n]*\):?$/u.test(tail)) return { kind: 'modelo', answer: '' };
+    if (/\((?:s\/N|S\/n|s\/n|y\/N|Y\/n|y\/n)\):?$/u.test(tail)) return { kind: 'otra', answer: '' };
+    // Con corchetes (Mix «[Yn]», otros «[y/N]»): también su valor por defecto.
+    if (/\[(?:Yn|yN|Y\/n|y\/N|S\/n|s\/N|Sn|sN)\]\??:?$/u.test(tail)) return { kind: 'otra', answer: '' };
+    if (/\((?:default is|el valor predeterminado es) "[^"]*"\):?$/iu.test(tail)) return { kind: 'opcion', answer: '' };
+    if (/accept the default \[[^\]]*\]:?$/iu.test(tail)) return { kind: 'por-defecto', answer: '' };
+    return null;
+}
+
+/** `python` de verdad en el PATH de Windows. En un equipo sin Python solo
+ *  está el alias de la Microsoft Store (`WindowsApps\python.exe`), que no abre
+ *  ningún REPL: `python-width` esperaba su `>>>` y fallaba (28-11, VM nueva). */
+async function realPythonOnPath() {
+    if (process.platform !== 'win32') return false;
+    try {
+        const { stdout } = await execFile('where.exe', ['python'], { windowsHide: true, timeout: 15000 });
+        return String(stdout).split(/\r?\n/u).map((line) => line.trim())
+            .some((line) => line && !/\\WindowsApps\\/iu.test(line));
+    } catch {
+        return false;
+    }
+}
+
 async function installedWslDistroNames() {
     if (process.platform !== 'win32') return null;
     if (SKIP_WSL) return [];
@@ -7047,6 +7395,21 @@ async function exerciseShellMatrix() {
                 String(candidate ?? '').toLowerCase() === id.toLowerCase()));
         }, 300000, 'carga del inventario WSL completo en el selector');
     }
+    // 06-12: los REPL llegan con el inventario completo, no con las shells del
+    // arranque. Con E2E_SHELL_MATRIX_IDS=lang:r la matriz leía el menú antes y
+    // daba lang:r por inexistente: se espera a que salgan los pedidos (3 min).
+    const requestedNow = (process.env.E2E_SHELL_MATRIX_IDS ?? '').split(',')
+        .map((id) => id.trim()).filter((id) => id && !id.startsWith('wsl:'));
+    if (requestedNow.length > 0 && process.env.E2E_SHELL_MATRIX_KNOWN_ONLY !== '1') {
+        await waitUntil(async () => {
+            const ids = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: `return [...document.querySelectorAll('.env-menu [data-testid="environment-option"]')]
+                    .map((option) => option.getAttribute('data-environment-id'));`,
+                args: [],
+            });
+            return requestedNow.every((id) => (ids ?? []).includes(id));
+        }, 3 * 60_000, 'entornos pedidos en el selector').catch(() => undefined);
+    }
     const selectorState = await request(`/session/${sessionId}/execute/sync`, 'POST', {
         script: `const currentLabel = document.querySelector('.env-select .env-current')?.textContent?.trim() ?? '';
             const options = [...document.querySelectorAll('.env-menu [data-testid="environment-option"]')]
@@ -7103,10 +7466,14 @@ async function exerciseShellMatrix() {
     await captureScreenshot(originalCaptureLabel);
     await closeEnvironmentMenu();
 
-    const allowNsudo = process.platform === 'win32' && process.env.LTERMINAL_E2E_ALLOW_NSUDO === '1';
+    // gsudo y NSudo se abren si elevar no pregunta en este equipo (14-12):
+    // así el recorrido completo los prueba en la VM sin quedarse en un UAC.
+    const allowElevated = process.platform === 'win32'
+        && (process.env.LTERMINAL_E2E_ALLOW_NSUDO === '1' || await windowsElevationIsSilent());
+    recordEvent('elevated-shells-probed', { allowElevated });
     const probes = new Map(availableOptions.map((option) => [
         option.id,
-        environmentProbe(option, safeEnvironmentMarker(option.id), { allowNsudo }),
+        environmentProbe(option, safeEnvironmentMarker(option.id), { allowElevated }),
     ]));
     const wsl1WineSkipReason = wineProbeSkipReason(process.platform, osKernelRelease());
     if (wsl1WineSkipReason && probes.has('wine-cmd')) {
@@ -7209,7 +7576,9 @@ async function exerciseShellMatrix() {
         // WSL: si la sesión anterior de la misma distro aún se está apagando,
         // `wsl.exe` se rinde a los ~20 s (0x80370107) y la app la reabre una
         // vez; el margen cubre ese reintento.
-        const environmentHandshakeTimeout = id.startsWith('lang:')
+        // gsudo tarda en elevar lo que tarde fuera de WTerminal (de segundos
+        // a más de un minuto en esta VM, 23-11).
+        const environmentHandshakeTimeout = id.startsWith('lang:') || /^(gsudo|nsudo):/u.test(id)
             ? 90_000
             : (id.startsWith('wsl:') ? 75_000 : 35_000);
         try {
@@ -7258,7 +7627,9 @@ async function exerciseShellMatrix() {
         // como prompt visible en xterm, aunque el backend ya haya publicado
         // inputReady y el proceso acepte comandos. Usar esa señal evita que
         // una diferencia visual del prompt se convierta en un falso fallo.
-        const inputReadyOnly = id === 'lang:forth' || id === 'lang:groovy';
+        // También dentro de WSL (`wsl:<distro>:lang:groovy`).
+        const replLanguage = /(?:^|:)lang:(.+)$/u.exec(id)?.[1] ?? '';
+        const inputReadyOnly = replLanguage === 'forth' || replLanguage === 'groovy';
         const readinessSignal = inputReadyOnly ? 'input-ready-no-prompt' : 'prompt';
         // Los REPL sobre JVM, .NET, GHC o Julia no pintan nada hasta su
         // banner. Con el anfitrión de la VM ocupado (build 24) tardaron 1,4–2,1
@@ -7367,7 +7738,7 @@ async function exerciseShellMatrix() {
         // lo pendiente en el REPL siguiente). Se comprueba el modo antes de
         // escribir. Aun así cada tecla llega en 63-127 trozos de ConPTY y
         // cada uno es un evento: ~250 ms por letra en el E2E (10-14 s la
-        // sonda), por eso su plazo es mayor (README, Problemas conocidos).
+        // sonda), por eso su plazo es mayor (documentacion/uso/problemas-conocidos).
         if (process.platform === 'win32' && id === 'lang:python') {
             const widthMode = await request(`/session/${sessionId}/execute/sync`, 'POST', {
                 script: `return document.querySelector('.cell:not(.hidden) .tab-pane:not(.hidden)')?.dataset.fullScreenApp ?? null;`,
@@ -7377,7 +7748,7 @@ async function exerciseShellMatrix() {
                 throw new Error(`Python no usa el ancho visible en Windows (data-full-screen-app=${widthMode})`);
             }
         }
-        const probeOutputTimeout = process.platform === 'win32' && id === 'lang:python' ? 45000 : 15000;
+        const probeOutputTimeout = process.platform === 'win32' && (id === 'lang:python' || /^(gsudo|nsudo):/u.test(id)) ? 45000 : 15000;
         // Un WebView ocupado puede aceptar la línea en el PTY y perder el
         // primer lote de eventos de teclado antes de que xterm haya repintado
         // el receptor. Si el prompt ya volvió, repetir una sonda idempotente
@@ -8376,6 +8747,64 @@ async function pressTerminalKey(key) {
     await request(`/session/${sessionId}/actions`, 'DELETE');
 }
 
+/** Cómo está la guía de primeros pasos: si se ve, en qué paso, cuándo salió
+ *  (ms desde que arrancó el frontend), su texto, dónde cae y qué la tapa. */
+async function firstStepsState() {
+    return request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `const root = document.querySelector('[data-testid="first-steps"]');
+            const box = (node) => {
+                if (!node) return null;
+                const r = node.getBoundingClientRect();
+                return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+            };
+            const visible = (node) => {
+                if (!node) return false;
+                const style = getComputedStyle(node);
+                const r = node.getBoundingClientRect();
+                return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0 && r.width > 0 && r.height > 0;
+            };
+            let onTop = '';
+            if (root) {
+                const r = root.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(12, r.height / 2));
+                onTop = root.contains(hit) ? 'guide' : String(hit?.className ?? hit?.tagName ?? '');
+            }
+            return {
+                open: Boolean(root),
+                visible: visible(root),
+                guide: root?.dataset.guide ?? '',
+                steps: Number(root?.dataset.steps ?? 0),
+                commands: [...(root?.querySelectorAll('[data-testid="first-steps-command"]') ?? [])].map((node) => node.dataset.command ?? ''),
+                copiedCommand: root?.querySelector('[data-testid="first-steps-command"].copied')?.dataset.command ?? '',
+                action: root?.querySelector('[data-testid="first-steps-action"]')?.dataset.panel ?? '',
+                panelOpen: Boolean(document.querySelector('[role="dialog"] .panel-close')),
+                step: Number(root?.dataset.step ?? 0),
+                shownMs: root?.dataset.shownMs === undefined ? null : Number(root.dataset.shownMs),
+                title: root?.querySelector('h2')?.textContent?.trim() ?? '',
+                text: root?.querySelector('p')?.textContent?.trim() ?? '',
+                counter: root?.querySelector('.counter')?.textContent?.trim() ?? '',
+                buttons: [...(root?.querySelectorAll('button') ?? [])].map((button) => button.dataset.testid ?? ''),
+                rect: box(root),
+                viewport: { width: innerWidth, height: innerHeight },
+                backdrop: visible(document.querySelector('.first-steps-backdrop')),
+                highlight: box(document.querySelector('[data-testid="first-steps-highlight"]')),
+                tabNew: box(document.querySelector('.tab-new')),
+                // El botón del que habla el paso, si se ve: el resaltado tiene
+                // que acabar rodeándolo.
+                target: (() => {
+                    const selector = root?.dataset.target;
+                    const node = selector ? document.querySelector(selector) : null;
+                    return node && visible(node) ? box(node) : null;
+                })(),
+                mainActive: document.querySelector('main')?.classList.contains('first-steps-active') ?? false,
+                visibleNotices: [...document.querySelectorAll('main .update')].filter(visible).length,
+                settingsOpen: Boolean(document.querySelector('[role="dialog"] .panel-close')),
+                onTop,
+            };`,
+        args: [],
+    });
+}
+
 /** Una shell: cortar del menú una parte interior de lo escrito, comprobar el
  *  portapapeles y que el cursor de la shell quedó donde estaba la selección,
  *  y borrar otra parte con Supr. */
@@ -8456,6 +8885,688 @@ async function exerciseInputSelection(shell, cell) {
 /** Llama a un comando IPC desde la página y devuelve su resultado. Va
  *  serializado: `request` toma por error de WebDriver cualquier valor con un
  *  campo `error`. */
+/** Directiva de UAC del equipo: con `ConsentPromptBehaviorAdmin=0` (o el UAC
+ *  apagado) Windows eleva sin preguntar. Sin el valor, Windows usa el de
+ *  fábrica (5: pedir permiso). */
+async function uacPolicy() {
+    const read = async (name) => {
+        try {
+            const { stdout } = await execFile('reg.exe', ['query',
+                'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', '/v', name],
+            { windowsHide: true, timeout: 10000 });
+            const match = /REG_DWORD\s+0x([0-9a-f]+)/iu.exec(String(stdout));
+            return match ? Number.parseInt(match[1], 16) : null;
+        } catch {
+            return null;
+        }
+    };
+    const enableLua = await read('EnableLUA');
+    const consentPromptBehaviorAdmin = await read('ConsentPromptBehaviorAdmin');
+    return {
+        enableLua: enableLua !== 0,
+        consentPromptBehaviorAdmin,
+        silent: enableLua === 0 || consentPromptBehaviorAdmin === 0,
+    };
+}
+
+/** 06-12, Romen: «añade los omitidos, aunque la ganancia sea poca, indica que
+ *  son opcionales, y el coste». Los entornos que el recorrido completo omite
+ *  (16 en la VM de la build 110: gsudo y NSudo, los asistentes de IA, los
+ *  clientes de bases de datos y k9s) se abren uno a uno con la sonda de
+ *  `optionalEnvironmentProbe`: arrancan, enseñan lo que tienen que enseñar y
+ *  se cierran. Nunca se escribe una credencial. De los asistentes de IA no se
+ *  guarda ni su texto ni una captura: su pantalla puede llevar la cuenta de
+ *  quien los usa. Suite `entornos-opcionales` (~10 min en la VM). */
+async function exerciseOptionalEnvironments() {
+    markPhase('entornos opcionales');
+    const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    await waitForBannerPanes(1, 60000);
+    await waitUntil(async () => (await attribute(await findWhenReady('.env-select'), 'disabled')) === null, 120000, 'selector de entornos');
+    const wslNames = SKIP_WSL ? [] : (await installedWslDistroNames()) ?? [];
+    const optionIds = async () => (await runScript(`return [...document.querySelectorAll('.env-menu [data-testid="environment-option"]')]
+        .filter((option) => option.getAttribute('aria-disabled') !== 'true')
+        .map((option) => option.getAttribute('data-environment-id'));`)) ?? [];
+    await clickWhenReady('.env-select');
+    // El inventario completo (`data-inventory="detected"`), la tanda de WSL
+    // y la de los asistentes de IA, que llegan después: hasta que la lista
+    // no cambie en 10 s (como mucho 5 min).
+    let lastIds = '';
+    let stableSince = Date.now();
+    await waitUntil(async () => {
+        const ids = await optionIds();
+        const key = ids.join(',');
+        if (key !== lastIds) {
+            lastIds = key;
+            stableSince = Date.now();
+        }
+        return (await attribute(await findWhenReady('.env-select'), 'data-inventory')) === 'detected'
+            && wslNames.every((name) => ids.some((id) => String(id).toLowerCase().startsWith(`wsl:${name.toLowerCase()}:`)))
+            && Date.now() - stableSince >= 10000;
+    }, 300000, 'inventario completo con WSL y asistentes').catch(() => undefined);
+    const ids = await optionIds();
+    await closeEnvironmentMenu();
+    const docker = process.env.E2E_OPTIONAL_DOCKER === '1';
+    const only = new Set(String(process.env.E2E_OPTIONAL_ENVIRONMENT_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean));
+    const targets = ids
+        .map((id) => ({ id, probe: optionalEnvironmentProbe(id, safeEnvironmentMarker(id), { docker }) }))
+        .filter((item) => item.probe && (only.size === 0 || only.has(item.id)));
+    process.stdout.write(`E2E entornos opcionales: ${targets.length} (${targets.map((item) => item.id).join(', ')}).\n`);
+    if (targets.length === 0) throw new Error(`Ningún entorno opcional que probar entre ${ids.length}: ${ids.join(', ')}`);
+
+    const rowsText = async () => (await terminalRowSnapshot(await activeTerminalCell())).rows.map((row) => row.text).join('\n');
+    const results = [];
+    for (const { id, probe } of targets) {
+        const startedAt = Date.now();
+        const result = { id, kind: probe.kind, cost: probe.cost, why: probe.why };
+        try {
+            await switchToEnvironment(id);
+            if (probe.command) {
+                await waitUntil(async () => promptLooksVisible(await rowsText()), 60000, `prompt de ${id}`);
+                await sendTerminalLine(probe.command, await activeTerminalCell());
+                await waitUntil(async () => probe.expect.test(await rowsText()), 60000, `respuesta de ${id}`);
+                result.ok = true;
+            } else {
+                // Sin orden: que arranque y enseñe algo (lo esperado, si lo
+                // hay) sin colgarse. 90 s: los de IA comprueban su versión
+                // por red al arrancar.
+                // Y que lo siga enseñando 3 s: k9s pintó su logo, limpió la
+                // pantalla y la captura salió en negro (build 111).
+                let text = '';
+                let shownSince = 0;
+                await waitUntil(async () => {
+                    text = await rowsText();
+                    const shown = probe.expect ? probe.expect.test(text) : text.replace(/\s+/gu, '').length > 0;
+                    if (!shown) shownSince = 0;
+                    else if (!shownSince) shownSince = Date.now();
+                    return shown && Date.now() - shownSince >= 3000;
+                }, probe.kind === 'ai' ? 90000 : 60000, `pantalla de ${id}`);
+                result.ok = true;
+                result.visibleRows = text.split('\n').filter((row) => row.trim()).length;
+                if (probe.kind === 'service') result.seen = probe.expect.exec(text)?.[0]?.slice(0, 80) ?? null;
+            }
+        } catch (error) {
+            result.ok = false;
+            result.error = error.message.slice(0, 300);
+        }
+        result.durationMs = Date.now() - startedAt;
+        if (probe.kind !== 'ai') await captureScreenshot(`opcional-${safeEnvironmentMarker(id).toLowerCase()}-${result.ok ? 'ok' : 'fallo'}`);
+        results.push(result);
+        recordEvent('optional-environment', result);
+        process.stdout.write(`  ${id} (${probe.kind}, ${probe.cost}): ${result.ok ? '✔' : `✘ ${result.error}`} en ${Math.round(result.durationMs / 1000)} s\n`);
+        // Vuelta a cmd: cierra lo que se abrió (una TUI, un asistente).
+        await switchToEnvironment('cmd').catch(() => undefined);
+    }
+    const reportFile = join(dirname(smokeReport.reportPath ?? join(tmpdir(), 'x')), 'entornos-opcionales.json');
+    await writeFile(reportFile, JSON.stringify(results, null, 2)).catch(() => undefined);
+    const failed = results.filter((item) => !item.ok);
+    process.stdout.write(`E2E entornos opcionales: ${results.length - failed.length}/${results.length} bien. Informe: ${reportFile}\n`);
+    if (failed.length > 0) {
+        throw new Error(`Entornos opcionales con fallo: ${JSON.stringify(failed.map((item) => ({ id: item.id, error: item.error })))}`);
+    }
+}
+
+/** 05-12, Romen: «no probaste las acciones elevadas, pese a que en esta
+ *  sesión no pedirá UAC y se podrían ejecutar, así como que la terminal tiene
+ *  gsudo para estos casos». Con WTerminal SIN elevar:
+ *  1. `gsudo` tecleado en una pestaña de cmd y en una de PowerShell da
+ *     administrador, y la misma orden sin él no lo da;
+ *  2. cada acción de Dependencias que necesita administrador se pulsa desde
+ *     su botón, con su aviso «Necesita administrador» a la vista: la app la
+ *     lanza con gsudo, Windows la eleva sin preguntar, su salida llega a la
+ *     pestaña y acaba con ✔ sin quejarse de permisos. Las actualizaciones,
+ *     todas; desinstalar e instalar, ida y vuelta con Ant y Maven
+ *     (Chocolatey) y con el cliente SSH de Windows (una capacidad de
+ *     Windows), y la comprobación de cada herramienta tiene que verlo;
+ *  3. ninguna acción de administrador del catálogo queda sin clasificar: lo
+ *     que no se ejecuta sale en el informe con su motivo.
+ *  Solo donde elevar no pregunta (la VM de pruebas): con un UAC que pide
+ *  permiso nadie podría contestarlo y la prueba lo dice en vez de colgarse. */
+async function exerciseAdminActions() {
+    // 06-12, suite `destructiva` (opcional; Romen: «añade la suite
+    // destructiva opcional, y si lo ves interesante para otras herramientas o
+    // componentes también»): lo que admin-actions deja fuera por grande o
+    // porque otras suites lo usan. Quita y vuelve a poner, desde sus botones,
+    // Dart, Gradle, Elixir y Scala (Chocolatey, con gsudo) y
+    // MariaDB, PostgreSQL, R y QEMU (WinGet); tras cada paso mira la
+    // tarjeta del panel y, tras ponerlo, pulsa su «Ver versión», que tiene que
+    // acabar con ✔ (se puede usar, no solo está detectado). Con
+    // E2E_DESTRUCTIVE_HYPERV=activar pulsa también «Activar Hyper-V», que deja
+    // Windows pendiente de reiniciar; tras el reinicio,
+    // E2E_DESTRUCTIVE_HYPERV=comprobar (con E2E_DESTRUCTIVE_IDS=none) mira que
+    // quedó activado. Sin el gsudo tecleado ni las actualizaciones: eso ya lo
+    // hace admin-actions.
+    const destructive = process.env.E2E_DESTRUCTIVE === '1';
+    const hypervStep = destructive ? String(process.env.E2E_DESTRUCTIVE_HYPERV ?? '') : '';
+    markPhase(destructive ? 'acciones destructivas de verdad' : 'acciones de administrador de verdad');
+    const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const runner = await currentProcessIsElevated();
+    if (runner.elevated === true) {
+        throw new Error('La prueba de acciones de administrador tiene que correr SIN elevar: con WTerminal como administrador las acciones no pasan por gsudo y no se probaría nada.');
+    }
+    const uac = await uacPolicy();
+    if (!uac.silent) {
+        throw new Error(`Windows pediría permiso para elevar (UAC, ConsentPromptBehaviorAdmin=${uac.consentPromptBehaviorAdmin ?? 'de fábrica'}) y en una prueba nadie puede contestarlo. Esta suite es para un equipo donde elevar no pregunta, como la VM de pruebas.`);
+    }
+    // La carpeta propia donde ya está Chocolatey (en la VM, la de la pasada
+    // del catálogo): lo que se desinstala y se vuelve a instalar acaba donde
+    // estaba y no en la carpeta temporal de datos de esta prueba.
+    let store = process.env.E2E_ADMIN_ACTIONS_STORE || process.env.E2E_REAL_INSTALL_STORE || '';
+    if (!store) {
+        const { stdout } = await execFile('where.exe', ['choco.exe'], { windowsHide: true, timeout: 15000 })
+            .catch(() => ({ stdout: '' }));
+        const choco = String(stdout).split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? '';
+        const layout = /^(.*)\\programas\\chocolatey\\bin\\choco\.exe$/iu.exec(choco);
+        if (layout) store = layout[1];
+    }
+    await waitForBannerPanes(1, 60000);
+    const backend = await invokeJson('windows_integration_status');
+    if (backend.elevated) throw new Error('WTerminal arrancó elevado: las acciones no pasarían por gsudo.');
+    if (!backend.gsudoPath) {
+        throw new Error('No hay gsudo: la app lo instalaría en la primera acción (también es un camino válido), pero esta prueba parte de un equipo con gsudo para no cambiarlo.');
+    }
+    if (store) {
+        const preferences = (await invokeJson('settings_get')).preferences;
+        await invokeJson('settings_save', { incoming: {
+            ...preferences,
+            toolchainStoreEnabled: true,
+            toolchainStoreDir: store,
+            toolchainStorePrograms: true,
+            toolchainStoreDownloads: true,
+            toolchainStoreTools: true,
+            toolchainStoreToolchains: true,
+            toolchainStoreConfig: true,
+        } });
+    }
+
+    // 1. gsudo tecleado: la misma pestaña, sin elevar y con gsudo delante.
+    const verdictIn = async (cell, line, marker, label) => {
+        await sendTerminalLine(line, cell);
+        let verdict = null;
+        await waitUntil(async () => {
+            const text = (await terminalRowSnapshot(cell)).rows.map((row) => row.text).join('\n');
+            verdict = text.includes(`${marker}-SI`) ? 'SI' : text.includes(`${marker}-NO`) ? 'NO' : null;
+            return verdict !== null;
+        }, 90000, label);
+        return verdict;
+    };
+    const waitPrompt = async (cell, label) => waitUntil(async () => (await terminalRowSnapshot(cell)).rows
+        .some((row) => /[>#]\s*$/u.test(row.text.trimEnd())), 120000, `prompt de ${label}`);
+    const typed = [];
+    for (const shell of destructive ? [] : ['cmd', 'powershell']) {
+        await switchToEnvironment(shell);
+        const cell = await activeTerminalCell();
+        await waitPrompt(cell, shell);
+        const tag = shell === 'cmd' ? 'CMD' : 'PS';
+        // El marcador se parte (%COMPUTERNAME:~0,0% en cmd, una suma en
+        // PowerShell): el eco de la orden no puede contener «-SI» ni «-NO».
+        const lines = shell === 'cmd'
+            ? {
+                plain: `net session >nul 2>&1 && echo WT-${tag}-PLAIN-%COMPUTERNAME:~0,0%SI || echo WT-${tag}-PLAIN-%COMPUTERNAME:~0,0%NO`,
+                gsudo: `gsudo net session >nul 2>&1 && echo WT-${tag}-GSUDO-%COMPUTERNAME:~0,0%SI || echo WT-${tag}-GSUDO-%COMPUTERNAME:~0,0%NO`,
+            }
+            : {
+                plain: `net session *> $null; 'WT-${tag}-PLAIN-' + ('NO','SI')[[int]($LASTEXITCODE -eq 0)]`,
+                gsudo: `gsudo net session *> $null; 'WT-${tag}-GSUDO-' + ('NO','SI')[[int]($LASTEXITCODE -eq 0)]`,
+            };
+        const plain = await verdictIn(cell, lines.plain, `WT-${tag}-PLAIN`, `${shell}: net session sin gsudo`);
+        const elevated = await verdictIn(cell, lines.gsudo, `WT-${tag}-GSUDO`, `${shell}: net session con gsudo`);
+        await captureScreenshot(`administrador-gsudo-tecleado-${shell}`);
+        typed.push({ shell, plain, gsudo: elevated });
+        if (plain !== 'NO') throw new Error(`${shell}: la pestaña ya era administrador sin gsudo; no se probaría nada`);
+        if (elevated !== 'SI') throw new Error(`${shell}: «gsudo net session» no consiguió administrador en la pestaña`);
+    }
+    if (!destructive) process.stdout.write(`E2E gsudo tecleado: ${typed.map((item) => `${item.shell} sin gsudo=${item.plain}, con gsudo=${item.gsudo}`).join('; ')}.\n`);
+
+    // 2. Las acciones de Dependencias, desde su botón.
+    await switchToEnvironment('cmd');
+    const actionCell = await activeTerminalCell();
+    await waitPrompt(actionCell, 'cmd');
+    // La salida de cada pestaña (solo la cola).
+    await runScript(`window.__wtAdminTail = {};
+        if (!window.__wtAdminListener) {
+            window.__wtAdminListener = (event) => {
+                const detail = event.detail;
+                if (typeof detail?.data !== 'string') return;
+                const next = (window.__wtAdminTail[detail.tabId] ?? '') + detail.data;
+                window.__wtAdminTail[detail.tabId] = next.length > 65536 ? next.slice(-65536) : next;
+            };
+            window.addEventListener('winslim:terminal-output-busy', window.__wtAdminListener);
+        }
+        return true;`);
+    // Lo que la app escribió en la pestaña al pulsar: «Accion de instalacion
+    // ejecutada», con la pestaña y la orden entera (gsudo delante si la
+    // elevó). El botón no enseña la respuesta de install_run y
+    // `__TAURI_INTERNALS__.invoke` es de solo lectura: no se puede envolver.
+    const launchesOf = async (actionId) => {
+        const { text } = await readCurrentLog();
+        return text.split(/\r?\n/u)
+            .filter((line) => line.includes('Accion de instalacion ejecutada') && line.includes(`"actionId":"${actionId}"`))
+            .map((line) => {
+                try {
+                    return JSON.parse(line.slice(line.indexOf('{')));
+                } catch {
+                    return null;
+                }
+            })
+            .filter(Boolean);
+    };
+    const strip = (text) => text
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_78=>]/gu, '')
+        .replace(/\r/gu, '');
+    const outputOf = async (tab) => strip((await runScript('return (window.__wtAdminTail ?? {})[arguments[0]] ?? "";', [tab])) ?? '');
+    const familyOf = async (id) => (await invokeJsonLong('install_check', { actionId: id }, 5 * 60_000)).actions ?? [];
+
+    // Como el panel: sin una detección completa guardada (los datos de esta
+    // prueba empiezan vacíos), `install_catalog` da solo la estructura
+    // (`complete: false`) y hace falta `install_refresh`.
+    let listing = await invokeJsonLong('install_catalog', {}, 15 * 60_000);
+    if (listing.complete === false) listing = await invokeJsonLong('install_refresh', {}, 20 * 60_000);
+    const catalog = listing.actions ?? [];
+    const isUpdate = (action) => /^actualizar|^update/iu.test(String(action.verb ?? ''));
+    const isInstall = (action) => !action.verb || /^instalar|^install/iu.test(String(action.verb));
+    // El «Instalar» de lo que ya está instalado viene en el catálogo con
+    // `installed: true`, pero el panel no lo ofrece: no hay nada que pulsar.
+    const adminOffered = catalog.filter((action) => action.admin && !(isInstall(action) && action.installed === true));
+    // Ida y vuelta: dos paquetes pequeños de Chocolatey que no usa ninguna
+    // otra prueba.
+    // NSudo no: WinSlim trae el suyo (C:\WSCore), así que tras quitar el
+    // paquete el panel, con razón, no ofrece ponerlo (06-12).
+    // Nim tampoco: su paquete de Chocolatey no quita su carpeta ni su entrada
+    // del PATH al desinstalarse (solo `.nimble\bin`), así que `nim` sigue
+    // funcionando y el panel, con razón, sigue ofreciendo «Ver versión» (06-12).
+    const destructiveDefaults = ['choco-dart', 'choco-gradle', 'choco-elixir', 'choco-scala',
+        'winget-mariadb', 'winget-postgresql', 'winget-r', 'winget-qemu'];
+    // OpenVPN tampoco: reinstalar su controlador de red puede dejar Windows
+    // pendiente de reiniciar (se pide con E2E_DESTRUCTIVE_IDS=winget-openvpn).
+    const destructiveIds = String(process.env.E2E_DESTRUCTIVE_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+    const roundTrips = !destructive
+        ? ['choco-ant', 'choco-maven']
+        : destructiveIds.includes('none') ? [] : destructiveIds.length > 0 ? destructiveIds : destructiveDefaults;
+    const familyBase = (id) => roundTrips.find((base) => id === base || id === `${base}-uninstall`);
+    const excludedReason = (action) => {
+        const command = String(action.command ?? '').toLowerCase();
+        if (/enable-windowsoptionalfeature|disable-windowsoptionalfeature|\bdism\b/u.test(command)) {
+            return 'activa o quita una característica de Windows, que pide reiniciar; activar Hyper-V dejó esta VM medio rota el 17-11';
+        }
+        // 05-12, a mano en la VM con gsudo: añadir OpenSSH.Client tardó 13 min
+        // y quitarlo 4 s, y los dos dejaron Windows pendiente de reiniciar
+        // (InstallPending / UninstallPending): sin reiniciar no cambia nada, y
+        // la prueba no puede reiniciar a mitad.
+        if (/add-windowscapability|remove-windowscapability/u.test(command)) {
+            return 'capacidad de Windows: en el equipo de pruebas añadirla tardó 13 min y, como quitarla, deja Windows pendiente de reiniciar; el camino de elevación (PowerShell aparte con gsudo) es el de las demás';
+        }
+        const tool = /^choco-([a-z0-9]+)-uninstall$/u.exec(action.id)?.[1];
+        if (tool === 'nsudo') return 'admin-real abre las shells de NSudo: quitarlo las dejaría sin probar; el camino (Chocolatey con gsudo) es el de Ant y Maven, que sí se quitan y se vuelven a poner';
+        if (['nim', 'scala', 'elixir'].includes(tool)) return 'la matriz de shells abre su REPL: quitarlo la rompería; el camino (Chocolatey con gsudo) es el de Ant y Maven, que sí se quitan y se vuelven a poner';
+        if (tool) return 'descarga grande para el mismo camino (Chocolatey con gsudo) que Ant y Maven, que sí se quitan y se vuelven a poner';
+        return null;
+    };
+    const unclassified = adminOffered
+        .filter((action) => !isUpdate(action) && !familyBase(action.id) && !excludedReason(action))
+        .map((action) => action.id);
+    if (!destructive && unclassified.length > 0) {
+        throw new Error(`Acciones de administrador sin clasificar en la prueba (ni se ejecutan ni dicen por qué no): ${unclassified.join(', ')}`);
+    }
+    const excluded = adminOffered.filter((action) => !isUpdate(action) && !familyBase(action.id))
+        .map((action) => ({ id: action.id, label: action.label, reason: excludedReason(action) }));
+
+    // Pulsa la acción desde su botón en Dependencias. El panel enseña lo que
+    // guardó la última detección; al abrir el apartado de la herramienta se
+    // comprueba de nuevo (install_check), así que tras quitarla aparece su
+    // «Instalar». `family` son los ids de la misma herramienta.
+    const pressInPanel = async (actionId, family, needsAdmin = true) => {
+        await runScript("document.querySelector('[role=\"dialog\"] .panel-close')?.click(); return true;");
+        await clickWhenReady('[data-testid="toolbar-dependencies"]');
+        let state = null;
+        let seen = 0;
+        await waitUntil(async () => {
+            state = await runScript(`const wanted = arguments[0];
+                const family = arguments[1];
+                const any = family.map((id) => document.querySelector('[data-testid="dependency-action"][data-action-id="' + id + '"]')).find(Boolean);
+                if (!any) return { found: false };
+                for (let details = any.closest('details'); details; details = details.parentElement?.closest('details')) {
+                    if (!details.open) details.open = true;
+                }
+                const button = document.querySelector('[data-testid="dependency-action"][data-action-id="' + wanted + '"]');
+                if (!button) return { found: false, family: true };
+                button.scrollIntoView({ block: 'center' });
+                const rect = button.getBoundingClientRect();
+                const item = button.closest('.item');
+                const hint = item?.querySelector('[data-testid="deps-admin-hint"]');
+                return {
+                    found: true,
+                    visible: button.getClientRects().length > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight && !button.disabled,
+                    adminHint: Boolean(hint && hint.getClientRects().length > 0),
+                    label: (button.textContent ?? '').trim(),
+                };`, [actionId, family]);
+            seen = state?.visible ? seen + 1 : 0;
+            return seen >= 2;
+        }, 5 * 60_000, `botón de ${actionId} en Dependencias`).catch((error) => {
+            throw new Error(`${actionId}: su botón no llegó a verse en Dependencias: ${JSON.stringify(state)}`, { cause: error });
+        });
+        if (needsAdmin && !state.adminHint) throw new Error(`${actionId}: falta el aviso «Necesita administrador» junto a su botón`);
+        await captureScreenshot(`administrador-boton-${actionId}`);
+        const launchedBefore = (await launchesOf(actionId)).length;
+        await runScript('window.__wtAdminTail = {}; return true;');
+        await clickWhenReady(`[data-testid="dependency-action"][data-action-id="${actionId}"]`, 30000);
+        let launch = null;
+        let panelError = '';
+        await waitUntil(async () => {
+            const launches = await launchesOf(actionId);
+            if (launches.length > launchedBefore) launch = launches.at(-1);
+            panelError = (await runScript("return document.querySelector('[role=\"dialog\"] .panel-subtitle.error')?.textContent?.trim() ?? '';")) ?? '';
+            return Boolean(launch) || Boolean(panelError);
+        }, 60000, `la app escribe la acción ${actionId} en la pestaña`);
+        if (!launch) throw new Error(`${actionId}: la app no lanzó la acción: ${panelError}`);
+        await waitUntil(async () => (await findAll('[role="dialog"] .panel-close')).length === 0, 10000, 'cierre del panel tras la acción')
+            .catch(() => clickWhenReady('[role="dialog"] .panel-close'));
+        return { launch, buttonLabel: state.label };
+    };
+    // Lo que la salida tiene que traer de la orden elevada: si gsudo la
+    // hubiera abierto en otra ventana, aquí solo llegaría el marco.
+    // Las de Chocolatey (instalar, actualizar, quitar) dicen su versión; su
+    // «Ver versión» es la de la herramienta.
+    const expectedOutput = (id) => /^choco-[a-z0-9]+(?:-update|-uninstall)?$/u.test(id) ? /Chocolatey v\d/u : /\S{3,}/u;
+    const deniedPattern = /not running from an elevated|access is denied|acceso denegado|requires elevation|requiere elevaci|se requieren privilegios|run as administrator|ejecutar como administrador/iu;
+    const actionTimeoutMs = Number(process.env.E2E_ADMIN_ACTIONS_TIMEOUT_MS || 25 * 60_000);
+    const executed = [];
+    // `wsl --update` pregunta a la API de GitHub qué versión hay, sin sesión:
+    // 60 consultas por hora y por IP, y la propia build las gasta (build 130:
+    // «Prohibido (403)», Wsl/UpdatePackage/HTTP_E_STATUS_FORBIDDEN). Si es
+    // eso, se espera a que GitHub reponga el cupo y se repite una vez.
+    const githubLimitWaitMs = async () => {
+        const response = await fetch('https://api.github.com/rate_limit', { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+        const core = response?.ok ? (await response.json().catch(() => null))?.resources?.core : null;
+        if (!core || core.remaining > 0) return null;
+        const wait = core.reset * 1000 - Date.now() + 30_000;
+        return wait > 0 && wait <= 65 * 60_000 ? wait : null;
+    };
+    // Los desinstaladores NSIS (QEMU y otros de WinGet) se copian a %TEMP%
+    // como Au_.exe y siguen solos: WinGet da el «Desinstalar» por bueno
+    // mientras aún borran. Reinstalar encima hizo que WinGet acabara con ✘ en
+    // 2 s sin escribir nada (build 130); se espera a que terminen, hasta 3 min.
+    const waitForDetachedUninstallers = async () => {
+        const running = async () => {
+            const output = await execFile(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 30_000 })
+                .then((result) => String(result.stdout), () => '');
+            return output.split(/\r?\n/u).map((line) => line.split('","')[0].replace(/^"/u, '')).filter((name) => /^(Au_|Un_A|un_[a-z]?)\.exe$/iu.test(name));
+        };
+        const deadline = Date.now() + 3 * 60_000;
+        let names = await running();
+        while (names.length > 0 && Date.now() < deadline) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 3000));
+            names = await running();
+        }
+        return names;
+    };
+    const runAction = async (action, how) => {
+        const wingetInstall = /^winget-[a-z0-9-]+$/u.test(action.id) && !/-(uninstall|version|update)$/u.test(action.id);
+        if (process.platform === 'win32' && wingetInstall) {
+            const left = await waitForDetachedUninstallers();
+            if (left.length > 0) process.stdout.write(`  ${action.id}: siguen abiertos ${left.join(', ')} tras 3 min; se instala igual\n`);
+        }
+        const startedAt = Date.now();
+        const needsAdmin = action.admin !== false;
+        const { launch, buttonLabel } = await pressInPanel(action.id, action.family ?? [action.id], needsAdmin);
+        const entry = {
+            id: action.id, label: action.label, verb: action.verb ?? 'Instalar', via: how, buttonLabel,
+            tabId: launch.tabId, gsudoInLog: /gsudo/iu.test(String(launch.command ?? '')),
+        };
+        if (needsAdmin && !entry.gsudoInLog) {
+            throw new Error(`${action.id}: con WTerminal sin elevar, la orden que escribió la app no pasa por gsudo: ${String(launch.command).slice(0, 400)}`);
+        }
+        const outputTab = launch.tabId;
+        let text = '';
+        let answeredAt = -1;
+        const answers = [];
+        await waitUntil(async () => {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 2000));
+            text = await outputOf(outputTab);
+            const prompt = realInstallPrompt(text);
+            if (prompt && text.length !== answeredAt) {
+                answeredAt = text.length;
+                answers.push({ kind: prompt.kind, answer: prompt.answer || '(Intro)' });
+                await invokeJson('pty_input', { tabId: outputTab, data: `${prompt.answer}\r` }).catch(() => undefined);
+            }
+            return /[✔✘][^\n]*\n[^\n]*(Enter|Intro)/u.test(text);
+        }, actionTimeoutMs, `resultado de ${action.id}`).catch(async (error) => {
+            await captureScreenshot(`administrador-${action.id}-sin-final`);
+            throw new Error(`${action.id}: sin ✔ ni ✘ en ${Math.round(actionTimeoutMs / 60000)} min: ${JSON.stringify(text.slice(-1500))}`, { cause: error });
+        });
+        entry.durationMs = Date.now() - startedAt;
+        entry.answers = answers;
+        entry.ok = text.lastIndexOf('✔') > text.lastIndexOf('✘');
+        entry.outputReached = expectedOutput(action.id).test(text);
+        entry.denied = deniedPattern.exec(text)?.[0] ?? null;
+        entry.output = text.slice(-2500);
+        await captureScreenshot(`administrador-${action.id}-${entry.ok ? 'ok' : 'fallo'}`);
+        executed.push(entry);
+        process.stdout.write(`  ${action.id} (${entry.verb}, ${how === 'button' ? 'botón' : 'install_run'}): ${entry.ok ? '✔' : '✘'} en ${Math.round(entry.durationMs / 1000)} s, elevada con gsudo=${entry.gsudoInLog}\n`);
+        // La pausa del final se cierra en la terminal, no en otro control.
+        await runScript(`document.querySelector('[role="dialog"] .panel-close')?.click();
+            const area = document.querySelector('.cell:not(.hidden) .xterm-helper-textarea') ?? document.querySelector('.xterm-helper-textarea');
+            area?.focus();
+            return Boolean(area);`);
+        await pressTerminalKey('');
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+        if (!entry.ok && !action.afterGithubLimit && /HTTP_E_STATUS_FORBIDDEN/u.test(text)) {
+            const wait = await githubLimitWaitMs();
+            if (wait !== null) {
+                entry.githubRateLimited = true;
+                recordEvent('admin-action-github-limit', { id: action.id, waitMs: wait });
+                process.stdout.write(`  ${action.id}: GitHub sin cupo de consultas anónimas (403); se repite en ${Math.ceil(wait / 60_000)} min, cuando lo reponga\n`);
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, wait));
+                return runAction({ ...action, afterGithubLimit: true }, how);
+            }
+        }
+        // WinGet acabó sin escribir nada (ni «Encontrado …»): no llegó a
+        // empezar. Se repite una vez, como haría quien lo pulsa.
+        const frameEnd = text.lastIndexOf('└');
+        const silentWinget = wingetInstall && !entry.ok && !action.afterSilentWinget
+            && !/\S/u.test(text.slice(text.indexOf('\n', frameEnd + 1), text.lastIndexOf('✘')));
+        if (silentWinget) {
+            entry.silentWingetRetry = true;
+            recordEvent('admin-action-silent-winget', { id: action.id });
+            process.stdout.write(`  ${action.id}: WinGet acabó con ✘ sin escribir nada; se repite una vez\n`);
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 15_000));
+            return runAction({ ...action, afterSilentWinget: true }, how);
+        }
+        if (!entry.ok) throw new Error(`${action.id}: acabó con ✘: ${JSON.stringify(text.slice(-1500))}`);
+        if (!entry.outputReached) throw new Error(`${action.id}: la salida de la orden elevada no llegó a la pestaña: ${JSON.stringify(text.slice(-1500))}`);
+        if (entry.denied) throw new Error(`${action.id}: la orden se quejó de permisos («${entry.denied}»): no corrió como administrador`);
+        return entry;
+    };
+
+    // 2a. El cliente SSH (05-12): «Desinstalar cliente SSH» quita la capacidad
+    // de Windows OpenSSH.Client y solo puede salir si está instalada. Con el
+    // OpenSSH de WinGet en el PATH salía igual: daba ✔ y ssh seguía ahí. El
+    // estado real lo da Windows como administrador (con el mismo gsudo).
+    const capabilityScript = Buffer.from("(Get-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0').State", 'utf16le').toString('base64');
+    const capability = await execFile(backend.gsudoPath, ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', capabilityScript],
+        { windowsHide: true, timeout: 5 * 60_000 }).then((output) => String(output.stdout).trim(), () => '');
+    const sshFamily = await familyOf('winget-ssh');
+    const sshCheck = {
+        capability: capability || null,
+        offered: sshFamily.map((action) => ({ id: action.id, installed: action.installed })),
+        uninstallOffered: sshFamily.some((action) => action.id === 'winget-ssh-uninstall'),
+    };
+    if (!capability) throw new Error('No se pudo leer con gsudo el estado de la capacidad OpenSSH.Client');
+    if (sshCheck.uninstallOffered !== (capability === 'Installed')) {
+        throw new Error(`«Desinstalar cliente SSH» ${sshCheck.uninstallOffered ? 'se ofrece' : 'no se ofrece'} con la capacidad OpenSSH.Client en «${capability}»: ${JSON.stringify(sshCheck.offered)}`);
+    }
+    process.stdout.write(`E2E cliente SSH: capacidad ${capability}, «Desinstalar» ${sshCheck.uninstallOffered ? 'ofrecido' : 'no ofrecido'} (correcto).\n`);
+
+    // 2b. Todas las actualizaciones que necesitan administrador.
+    const updates = destructive ? [] : adminOffered.filter(isUpdate);
+    process.stdout.write(destructive
+        ? `E2E acciones destructivas: ida y vuelta con ${roundTrips.join(', ') || 'ninguna'}${hypervStep ? `; Hyper-V: ${hypervStep}` : ''}.\n`
+        : `E2E acciones de administrador: ${updates.length} actualizaciones, ida y vuelta con ${roundTrips.join(', ')}; fuera ${excluded.length} (${excluded.map((item) => item.id).join(', ')}).\n`);
+    for (const action of updates) {
+        const base = action.id.replace(/-update$/u, '');
+        await runAction({ ...action, family: [action.id, base, `${base}-uninstall`, `${base}-version`] }, 'button');
+    }
+
+    // 2c. Ida y vuelta: quitar y volver a poner (o al revés si no estaba).
+    const roundTripResults = [];
+    const sameFamily = (base) => [base, `${base}-update`, `${base}-uninstall`, `${base}-version`];
+    const present = (list, base) => {
+        const uninstall = list.find((action) => action.id === `${base}-uninstall`);
+        const install = list.find((action) => action.id === base);
+        return { uninstallOffered: Boolean(uninstall), installOffered: Boolean(install) && install.installed !== true };
+    };
+    // Lo que enseña la tarjeta de la herramienta en el panel después de cada
+    // paso, no solo lo que dice `install_check`. Tras la build 110 seguía
+    // «Ver versión instalada» con Ant ya quitado: la versión pide la
+    // herramienta (`requires`) y debe irse con ella y volver con ella.
+    const panelShows = async (base, step) => {
+        const family = sameFamily(base);
+        const expected = step === 'uninstall'
+            ? { shown: [base], hidden: [`${base}-update`, `${base}-uninstall`, `${base}-version`] }
+            : { shown: [`${base}-uninstall`, `${base}-version`], hidden: [] };
+        await runScript("document.querySelector('[role=\"dialog\"] .panel-close')?.click(); return true;");
+        await clickWhenReady('[data-testid="toolbar-dependencies"]');
+        let shown = [];
+        let matches = 0;
+        // Al reabrirlo, el panel pinta lo último que sabía y vuelve a
+        // comprobar las herramientas tocadas (`recheckRanFamilies`), una
+        // detrás de otra: se espera a que la tarjeta quede como toca.
+        await waitUntil(async () => {
+            shown = (await runScript(`const family = arguments[0];
+                const buttons = family
+                    .map((id) => document.querySelector('[data-testid="dependency-action"][data-action-id="' + id + '"]'))
+                    .filter(Boolean);
+                for (const button of buttons) {
+                    for (let details = button.closest('details'); details; details = details.parentElement?.closest('details')) {
+                        if (!details.open) details.open = true;
+                    }
+                }
+                return buttons.map((button) => button.dataset.actionId);`, [family])) ?? [];
+            const ok = expected.shown.every((id) => shown.includes(id))
+                && expected.hidden.every((id) => !shown.includes(id));
+            matches = ok ? matches + 1 : 0;
+            return matches >= 2;
+        }, 3 * 60_000, `tarjeta de ${base} en el panel tras ${step}`).catch(async (error) => {
+            await captureScreenshot(`administrador-${base}-tarjeta-tras-${step}-fallo`);
+            // Para entender un fallo: lo que dice el backend ahora y el estado
+            // de cada botón de la tarjeta.
+            const backendNow = (await familyOf(base).catch(() => [])).map((item) => ({ id: item.id, installed: item.installed, status: item.detectionStatus, requires: item.requiresCmd }));
+            const buttons = await runScript(`return arguments[0].map((id) => {
+                const button = document.querySelector('[data-testid="dependency-action"][data-action-id="' + id + '"]');
+                return button ? { id, installed: button.dataset.installed, status: button.dataset.detectionStatus, text: button.textContent.trim() } : null;
+            }).filter(Boolean);`, [family]).catch(() => null);
+            throw new Error(`${base}: tras ${step === 'uninstall' ? 'quitarlo' : 'ponerlo'}, su tarjeta en el panel enseña ${JSON.stringify(shown)}; se esperaba ${JSON.stringify(expected)}; backend ${JSON.stringify(backendNow)}; botones ${JSON.stringify(buttons)}`, { cause: error });
+        });
+        await runScript(`const button = document.querySelector('[data-testid="dependency-action"][data-action-id="' + arguments[0] + '"]');
+            button?.scrollIntoView({ block: 'center' });
+            return true;`, [expected.shown[0]]);
+        await captureScreenshot(`administrador-${base}-tarjeta-tras-${step}`);
+        await runScript("document.querySelector('[role=\"dialog\"] .panel-close')?.click(); return true;");
+        return shown;
+    };
+    for (const base of roundTrips) {
+        const before = present(await familyOf(base), base);
+        // En la destructiva, lo que no estaba se pone, se quita y se vuelve a
+        // poner: el equipo queda con la herramienta (una ida y vuelta cortada
+        // a medias la había dejado quitada).
+        const order = before.uninstallOffered
+            ? ['uninstall', 'install']
+            : destructive ? ['install', 'uninstall', 'install'] : ['install', 'uninstall'];
+        const steps = [];
+        for (const step of order) {
+            const id = step === 'install' ? base : `${base}-uninstall`;
+            const listNow = await familyOf(base);
+            // El «Instalar» de lo que estaba puesto no venía en el catálogo
+            // del principio: su nombre sale de la comprobación de ahora (la
+            // build 110 lo apuntaba como «choco-ant»).
+            const action = listNow.find((item) => item.id === id)
+                ?? catalog.find((item) => item.id === id)
+                ?? { id, label: id, verb: step === 'install' ? 'Instalar' : 'Desinstalar' };
+            const offered = listNow.some((item) => item.id === id && (step === 'uninstall' || item.installed !== true));
+            const how = 'button';
+            if (!offered) {
+                throw new Error(`${id}: el panel no ofrece ${step === 'install' ? 'instalarlo' : 'quitarlo'} cuando tocaba: ${JSON.stringify(listNow.map((item) => ({ id: item.id, installed: item.installed })))}`);
+            }
+            const entry = await runAction({ ...action, family: sameFamily(base) }, how);
+            // Justo después de quitar algo, WinGet puede tardar en responder y
+            // la comprobación sale «sin saber»; el panel la repite al
+            // reabrirse. Aquí, hasta 30 s mientras no cuadre (06-12).
+            const consistentWith = (state) => (step === 'uninstall'
+                ? !state.uninstallOffered
+                : state.uninstallOffered && !state.installOffered);
+            let after = present(await familyOf(base), base);
+            for (let retry = 0; retry < 6 && !consistentWith(after); retry += 1) {
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 5000));
+                after = present(await familyOf(base), base);
+            }
+            entry.detectionAfter = after;
+            const consistent = consistentWith(after);
+            if (!consistent) {
+                throw new Error(`${id}: acabó con ✔ pero la comprobación de la herramienta no lo ve (${JSON.stringify(after)})`);
+            }
+            entry.panelAfter = await panelShows(base, step);
+            // Puesta no basta: tiene que poder usarse (06-12; MariaDB y otros
+            // cuatro estaban «instalados» y fuera del PATH).
+            let versionOk = null;
+            if (destructive && step === 'install') {
+                const versionAction = (await familyOf(base)).find((item) => item.id === `${base}-version`);
+                if (!versionAction) throw new Error(`${base}: tras ponerlo, la comprobación no ofrece «Ver versión»`);
+                versionOk = (await runAction({ ...versionAction, family: sameFamily(base) }, 'button')).ok;
+            }
+            steps.push({ step, id, via: how, durationMs: entry.durationMs, panelAfter: entry.panelAfter, versionOk });
+        }
+        roundTripResults.push({ base, before, steps });
+    }
+
+    // 2d. Hyper-V (solo en la destructiva): activarlo deja Windows pendiente
+    // de reiniciar; la comprobación va tras el reinicio.
+    let hyperv = null;
+    if (hypervStep) {
+        const featureScript = Buffer.from("(Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State", 'utf16le').toString('base64');
+        const featureState = async () => execFile(backend.gsudoPath, ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', featureScript],
+            { windowsHide: true, timeout: 5 * 60_000 }).then((output) => String(output.stdout).trim(), () => '');
+        const before = await featureState();
+        const family = await familyOf('windows-hyperv-enable');
+        hyperv = { step: hypervStep, before, offered: family.map((action) => ({ id: action.id, installed: action.installed })) };
+        if (hypervStep === 'activar') {
+            const enable = family.find((action) => action.id === 'windows-hyperv-enable' && action.installed !== true);
+            if (['Enabled', 'EnablePending'].includes(before)) {
+                if (enable) throw new Error(`Hyper-V está en «${before}» y el panel sigue ofreciendo activarlo`);
+                hyperv.note = 'ya estaba activado';
+            } else {
+                if (!enable) throw new Error(`Hyper-V está en «${before || 'desconocido'}» y el panel no ofrece activarlo: ${JSON.stringify(hyperv.offered)}`);
+                const entry = await runAction({ ...enable, family: ['windows-hyperv-enable', 'windows-hyperv-check'] }, 'button');
+                hyperv.durationMs = entry.durationMs;
+                hyperv.after = await featureState();
+                if (!['Enabled', 'EnablePending'].includes(hyperv.after)) {
+                    throw new Error(`«Activar Hyper-V» acabó con ✔ pero Windows lo tiene en «${hyperv.after}»`);
+                }
+            }
+        } else if (hypervStep === 'comprobar') {
+            if (before !== 'Enabled') throw new Error(`Tras el reinicio, Hyper-V está en «${before}» y no en «Enabled»`);
+            const check = (await familyOf('windows-hyperv-check')).find((action) => action.id === 'windows-hyperv-check');
+            if (!check) throw new Error('Con Hyper-V activado, el panel no ofrece «Comprobar Hyper-V»');
+            if (family.some((action) => action.id === 'windows-hyperv-enable' && action.installed !== true)) {
+                throw new Error('Con Hyper-V activado, el panel sigue ofreciendo activarlo');
+            }
+            const entry = await runAction({ ...check, family: ['windows-hyperv-enable', 'windows-hyperv-check'] }, 'button');
+            hyperv.checkOk = entry.ok;
+        }
+        process.stdout.write(`E2E Hyper-V (${hypervStep}): antes «${before}»${hyperv.after ? `, después «${hyperv.after}»` : ''}${hyperv.note ? ` (${hyperv.note})` : ''}.\n`);
+    }
+
+    const result = { runner, uac, store: store || null, gsudoPath: backend.gsudoPath, destructive, typed, executed, roundTrips: roundTripResults, sshCheck, excluded: destructive ? [] : excluded, hyperv };
+    recordEvent(destructive ? 'destructive-actions' : 'admin-actions', {
+        runner, uac, store: store || null, typed, sshCheck, hyperv,
+        executed: executed.map(({ output, ...entry }) => entry),
+        roundTrips: roundTripResults,
+        excluded: destructive ? [] : excluded,
+    });
+    const reportFile = join(dirname(smokeReport.reportPath ?? join(tmpdir(), 'x')), destructive ? 'acciones-destructivas.json' : 'acciones-administrador.json');
+    await writeFile(reportFile, JSON.stringify(result, null, 2)).catch(() => undefined);
+    process.stdout.write(`E2E acciones de administrador: ${executed.length} ejecutadas con gsudo sin UAC (${executed.filter((entry) => entry.via === 'button').length} desde su botón), ${roundTripResults.length} idas y vueltas, ${excluded.length} fuera con motivo. Informe: ${reportFile}\n`);
+    if (!destructive) for (const item of excluded) process.stdout.write(`  fuera: ${item.id} — ${item.reason}\n`);
+}
+
 /** 22-11, Romen: «haz pruebas reales… que instale todas las aplicaciones no
  *  instaladas o actualizaciones, dar mensajes de error claros». En la app de
  *  verdad y con la carpeta propia de verdad: pulsa Instalar en todo lo que la
@@ -8468,7 +9579,12 @@ async function exerciseInputSelection(shell, cell) {
  *   E2E_REAL_INSTALL_SKIP=a,b  además de las que no caben (Visual Studio);
  *   E2E_REAL_INSTALL_LIMIT=n   como mucho n;
  *   E2E_REAL_INSTALL_STORE     carpeta propia (E:\WTerminal\entornos);
- *   E2E_REAL_INSTALL_MIN_FREE_GB  para si C: baja de esto (1,5). */
+ *   E2E_REAL_INSTALL_MIN_FREE_GB  para si C: baja de esto (1,5);
+ *   E2E_REAL_INSTALL_VERIFY_INSTALLED=1  pulsa también «Ver versión» de
+ *                              todo lo ya instalado (lo recién instalado se
+ *                              comprueba siempre: detectado ≠ utilizable);
+ *   E2E_REAL_INSTALL_MOVE=n    no mover a la carpeta propia lo que el
+ *                              instalador dejó fuera (de serie se contesta s). */
 async function exerciseRealInstall() {
     markPhase('instalación real del catálogo');
     const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
@@ -8483,6 +9599,14 @@ async function exerciseRealInstall() {
     const skipIds = new Set(['editor-visualstudio-win', 'git-pull-projects',
         ...(onlyIds.size > 0 ? [] : ['windows-hyperv-enable', 'windows-vmp-enable']),
         ...list(process.env.E2E_REAL_INSTALL_SKIP)]);
+    // La prueba corre en el Node.js de WinGet: si «Actualizar todo» lo
+    // actualiza, su instalador MSI cierra todos los node.exe de
+    // Program Files\nodejs, y con ellos esta prueba y el orquestador que
+    // comparte su consola (02-12, VM: Node.js LTS 26.14.0 a mitad de la
+    // pasada). Mientras dura, Node.js queda anclado en WinGet (`winget pin`,
+    // que `upgrade --all` respeta) y su «Actualizar» propio no se pulsa.
+    const runnerNodeIds = /\\Program Files\\nodejs\\/iu.test(process.execPath) ? ['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS'] : [];
+    if (runnerNodeIds.length > 0 && onlyIds.size === 0) skipIds.add('winget-node-update');
     const limit = Number(process.env.E2E_REAL_INSTALL_LIMIT || 0);
     const minFreeGb = Number(process.env.E2E_REAL_INSTALL_MIN_FREE_GB || 1.5);
     const actionTimeoutMs = Number(process.env.E2E_REAL_INSTALL_ACTION_TIMEOUT_MS || 45 * 60_000);
@@ -8554,10 +9678,18 @@ async function exerciseRealInstall() {
     if (dry) return;
 
     const tabId = await runScript("return document.querySelector('.tab.active')?.dataset.tabId;");
-    await runScript(`window.__wtRealChunks = [];
+    // Solo la cola de la salida de cada pestaña (64 KB): basta para ver el
+    // final de la acción (✔/✘), sus preguntas y los 4000 caracteres del
+    // informe. Guardar y unir cada 2 s TODA la salida de un `cargo install
+    // --verbose` (decenas de MB) llenaba el montón de JavaScript de la
+    // página hasta el «Out of Memory» de WebView2 (28-11, VM nueva).
+    await runScript(`window.__wtRealTail = {};
         if (!window.__wtRealListener) {
             window.__wtRealListener = (event) => {
-                if (typeof event.detail?.data === 'string') window.__wtRealChunks.push([event.detail.tabId, event.detail.data]);
+                const detail = event.detail;
+                if (typeof detail?.data !== 'string') return;
+                const next = (window.__wtRealTail[detail.tabId] ?? '') + detail.data;
+                window.__wtRealTail[detail.tabId] = next.length > 65536 ? next.slice(-65536) : next;
             };
             window.addEventListener('winslim:terminal-output-busy', window.__wtRealListener);
         }
@@ -8565,9 +9697,48 @@ async function exerciseRealInstall() {
     const strip = (text) => text
         .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_78=>]/gu, '')
         .replace(/\r/gu, '');
-    const outputOf = async (tab) => strip((await runScript('return window.__wtRealChunks.filter((item) => item[0] === arguments[0]).map((item) => item[1]).join("");', [tab])) ?? '');
+    const outputOf = async (tab) => strip((await runScript('return (window.__wtRealTail ?? {})[arguments[0]] ?? "";', [tab])) ?? '');
+
+    // El reloj, antes de instalar nada: tras suspender la VM quedó 31 h
+    // atrasado (02-12), apt rechazó los índices de Ubuntu («not valid yet») y
+    // todas las acciones de WSL fallaron sin culpa del catálogo.
+    let clockSkewMs = null;
+    for (const url of ['http://archive.ubuntu.com/ubuntu/', 'https://www.microsoft.com/']) {
+        try {
+            const sentAt = Date.now();
+            const response = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(15_000) });
+            const serverAt = Date.parse(response.headers.get('date') ?? '');
+            if (Number.isFinite(serverAt)) { clockSkewMs = serverAt - (sentAt + Date.now()) / 2; break; }
+        } catch { /* sin red: lo dirán las propias acciones */ }
+    }
+    recordEvent('real-install-clock', { clockSkewMs });
+    if (clockSkewMs !== null && Math.abs(clockSkewMs) > 10 * 60_000) {
+        throw new Error(`El reloj del equipo va ${(Math.abs(clockSkewMs) / 3_600_000).toFixed(1)} h ${clockSkewMs > 0 ? 'atrasado' : 'adelantado'} respecto a la hora de Internet: apt, WinGet y los certificados fallarían por eso y no por el catálogo. Sincronízalo (w32tm /resync /force) y repite.`);
+    }
+
+    const winget = (args) => execFile('winget', [...args, '--disable-interactivity'], { windowsHide: true, timeout: 120_000 })
+        .then((result) => ({ ok: true, stdout: String(result.stdout) }), (error) => ({ ok: false, stdout: String(error.stdout ?? '') }));
+    const pinned = [];
+    for (const id of runnerNodeIds) {
+        if (!(await winget(['list', '--id', id, '--exact', '--accept-source-agreements'])).stdout.includes(id)) continue;
+        // Un anclaje que ya tenía el usuario no se añade ni, al final, se quita.
+        if ((await winget(['pin', 'add', '--id', id, '--exact', '--accept-source-agreements'])).ok) pinned.push(id);
+    }
+    if (pinned.length > 0) process.stdout.write(`E2E instalación real: ${pinned.join(', ')} anclado en WinGet mientras dura la prueba.\n`);
+    // Una acción anterior pudo instalar esta como dependencia (en Ubuntu,
+    // Gradle trae el JDK y Ant, y el cliente de MariaDB el `mysql`; 02-12):
+    // su «Instalar» desaparece y la app contesta que ya no existe. Cuenta
+    // como hecha si la detección de ahora la ve instalada, con su id o con
+    // el de su «Actualizar», «Desinstalar» o «Ver versión».
+    const installedNow = async (action) => {
+        const now = (await invokeJsonLong('install_refresh')).actions ?? [];
+        const same = now.find((item) => item.id === action.id);
+        if (same) return same.installed === true ? same.id : null;
+        return now.find((item) => item.installed === true && item.id.startsWith(`${action.id}-`))?.id ?? null;
+    };
 
     const results = [];
+    try {
     for (const [index, action] of planned.entries()) {
         const free = await freeGbOn('C');
         const storeDrive = /^[A-Za-z]:/u.test(store) ? store[0].toUpperCase() : 'C';
@@ -8580,10 +9751,19 @@ async function exerciseRealInstall() {
             break;
         }
         const startedAt = Date.now();
-        await runScript('window.__wtRealChunks = []; return true;');
+        await runScript('window.__wtRealTail = {}; return true;');
         const run = await invokeJsonLong('install_run', { tabId, actionId: action.id }, 10 * 60_000);
         const entry = { id: action.id, label: action.label, verb: action.verb, admin: action.admin, freeGbBefore: free };
         if (!run?.ok) {
+            const installedAs = isInstall(action) ? await installedNow(action) : null;
+            if (installedAs) {
+                entry.status = 'ok';
+                entry.durationMs = Date.now() - startedAt;
+                entry.installedBy = `una acción anterior (ahora: ${installedAs})`;
+                results.push(entry);
+                process.stdout.write(`  [${index + 1}/${planned.length}] ${action.id}: ya instalada por una acción anterior (${installedAs})\n`);
+                continue;
+            }
             entry.status = 'not-started';
             entry.error = run?.error ?? JSON.stringify(run);
             entry.clearError = Boolean(run?.error && run.error.trim().length >= 15);
@@ -8593,11 +9773,23 @@ async function exerciseRealInstall() {
         }
         const outputTab = run.tabId ?? tabId;
         let text = '';
+        const answers = [];
+        let answeredAt = -1;
+        entry.answers = answers;
         try {
             await waitUntil(async () => {
                 // Una instalación tarda minutos: mirar cada 2 s basta.
                 await new Promise((resolveDelay) => setTimeout(resolveDelay, 2000));
                 text = await outputOf(outputTab);
+                // Una pregunta de la acción se contesta una vez; hasta que
+                // llegue el eco de la respuesta, la misma salida no se vuelve
+                // a contestar.
+                const prompt = realInstallPrompt(text);
+                if (prompt && text.length !== answeredAt) {
+                    answeredAt = text.length;
+                    answers.push({ kind: prompt.kind, answer: prompt.answer || '(Intro)' });
+                    await invokeJson('pty_input', { tabId: outputTab, data: `${prompt.answer}\r` }).catch(() => undefined);
+                }
                 return /[✔✘][^\n]*\n[^\n]*(Enter|Intro)/u.test(text);
             }, actionTimeoutMs, `resultado de ${action.id}`);
         } catch (error) {
@@ -8606,8 +9798,20 @@ async function exerciseRealInstall() {
             await captureScreenshot(`instalacion-real-${action.id}-sin-final`);
             results.push(entry);
             process.stdout.write(`  [${index + 1}/${planned.length}] ${action.id}: SIN FINAL en ${Math.round(actionTimeoutMs / 60000)} min\n`);
-            // Ctrl+C y Enter para recuperar la pestaña antes de la siguiente.
+            // Recuperar la pestaña antes de la siguiente: Ctrl+C, y cmd pregunta
+            // «¿Desea terminar el trabajo por lotes (S/N)?» por cada .bat
+            // cortado (composer.bat); sin contestar, la acción siguiente se
+            // escribía en esa pregunta y tampoco acababa (29-11). Luego Intro
+            // para la pausa del final.
             await invokeJson('pty_input', { tabId: outputTab, data: '\x03' }).catch(() => undefined);
+            for (let round = 0; round < 4; round += 1) {
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 2000));
+                const tail = (await outputOf(outputTab)).trimEnd().split('\n').at(-1) ?? '';
+                const batch = /\(([SsYy])\/[Nn]\)\?\s*$/u.exec(tail);
+                await invokeJson('pty_input', { tabId: outputTab, data: batch ? `${batch[1]}\r` : '\r' }).catch(() => undefined);
+                if (!batch) break;
+            }
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
             continue;
         }
         entry.durationMs = Date.now() - startedAt;
@@ -8625,7 +9829,8 @@ async function exerciseRealInstall() {
             await captureScreenshot(`instalacion-real-${action.id}-fallo`);
         }
         results.push(entry);
-        process.stdout.write(`  [${index + 1}/${planned.length}] ${action.id}: ${entry.status} (${Math.round(entry.durationMs / 1000)} s)\n`);
+        const answered = answers.length ? `; contestado: ${answers.map((item) => `${item.kind}=${item.answer}`).join(', ')}` : '';
+        process.stdout.write(`  [${index + 1}/${planned.length}] ${action.id}: ${entry.status} (${Math.round(entry.durationMs / 1000)} s${answered})\n`);
         // El Intro, a la terminal: con el foco en otro sitio (el botón
         // «Ajustes» tras una acción) abría Ajustes en vez de cerrar la pausa
         // (22-11). Se cierran los diálogos y se enfoca la terminal.
@@ -8635,6 +9840,18 @@ async function exerciseRealInstall() {
             return Boolean(area);`);
         await pressTerminalKey('\uE007');
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+    }
+    } finally {
+        // Quitar el anclaje necesita red: sin DNS al final (02-12) se quedó
+        // puesto. Se reintenta una vez y, si no, se dice cómo quitarlo.
+        for (const id of pinned) {
+            let removed = (await winget(['pin', 'remove', '--id', id, '--exact'])).ok;
+            if (!removed) {
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 15_000));
+                removed = (await winget(['pin', 'remove', '--id', id, '--exact'])).ok;
+            }
+            if (!removed) process.stdout.write(`AVISO: no se pudo quitar el anclaje de ${id} en WinGet (¿sin red?). Quítalo con: winget pin remove --id ${id} --exact\n`);
+        }
     }
 
     // Lo que acabó con ✔ tiene que verse instalado al detectar de nuevo.
@@ -8648,14 +9865,73 @@ async function exerciseRealInstall() {
             return now && now.installed === false;
         })
         .map((entry) => entry.id);
+
+    // Detectada no quiere decir que se pueda usar (06-12): MariaDB,
+    // PostgreSQL, R, OpenVPN y QEMU acabaron con ✔ y WinGet los daba por
+    // instalados, pero su instalador no los pone en el PATH y `mariadb` o `R`
+    // no se encontraban. Tras cada «Instalar» con ✔ se pulsa su «Ver versión»
+    // en una pestaña nueva, como haría el usuario, y tiene que acabar con ✔.
+    const versionOf = (entry) => {
+        const installed = afterById.get(entry.id);
+        const sameTool = (action) => installed?.subgroup
+            ? action.subgroup === installed.subgroup && (action.subgroupItem ?? '') === (installed.subgroupItem ?? '')
+            : action.id.startsWith(`${entry.id}-`);
+        return afterById.get(`${entry.id}-version`)
+            ?? (after.actions ?? []).find((action) => sameTool(action) && /^(?:versi[oó]n|ver versi[oó]n)$/iu.test(String(action.verb ?? '')));
+    };
+    const usable = [];
+    const toVerify = results.filter((item) => item.status === 'ok' && isInstall(item))
+        .map((entry) => ({ id: entry.id, version: versionOf(entry) }));
+    // E2E_REAL_INSTALL_VERIFY_INSTALLED=1: además, el «Ver versión» de todo
+    // lo que ya estaba instalado (~300 en la VM con el catálogo, unos 25 min).
+    // Así se vio que cinco herramientas «instaladas» no se podían usar.
+    if (process.env.E2E_REAL_INSTALL_VERIFY_INSTALLED === '1') {
+        const covered = new Set(toVerify.map((item) => item.version?.id).filter(Boolean));
+        for (const action of after.actions ?? []) {
+            if (covered.has(action.id) || action.installed !== true || action.detectionStatus) continue;
+            if (!/^(?:versi[oó]n|ver versi[oó]n)$/iu.test(String(action.verb ?? ''))) continue;
+            if (onlyIds.size > 0 && !onlyIds.has(action.id) && !onlyIds.has(action.id.replace(/-version$/u, ''))) continue;
+            toVerify.push({ id: action.id.replace(/-version$/u, ''), version: action });
+        }
+    }
+    for (const { id: entryId, version } of toVerify) {
+        const entry = { id: entryId };
+        if (!version) {
+            usable.push({ id: entry.id, version: null });
+            continue;
+        }
+        await runScript('window.__wtRealTail = {}; return true;');
+        const run = await invokeJsonLong('install_run', { tabId, actionId: version.id }, 5 * 60_000).catch((error) => ({ ok: false, error: error.message }));
+        if (!run?.ok) {
+            usable.push({ id: entry.id, version: version.id, ok: false, why: run?.error ?? 'no empezó' });
+            continue;
+        }
+        let text = '';
+        const finished = await waitUntil(async () => {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 1000));
+            text = await outputOf(run.tabId ?? tabId);
+            return /[✔✘][^\n]*\n[^\n]*(Enter|Intro)/u.test(text);
+        }, 3 * 60_000, `«Ver versión» de ${entry.id}`).then(() => true, () => false);
+        const ok = finished && text.lastIndexOf('✔') > text.lastIndexOf('✘');
+        usable.push({ id: entry.id, version: version.id, ok, output: text.slice(-600) });
+        if (!ok) await captureScreenshot(`instalacion-real-${entry.id}-sin-version`);
+        process.stdout.write(`  ${version.id}: ${ok ? '✔ se puede usar' : finished ? '✘ instalada pero no se puede usar' : 'sin final'}\n`);
+        await runScript(`const area = document.querySelector('.cell:not(.hidden) .xterm-helper-textarea') ?? document.querySelector('.xterm-helper-textarea');
+            area?.focus();
+            return Boolean(area);`);
+        await pressTerminalKey('');
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 1000));
+    }
+    const unusable = usable.filter((item) => item.version && !item.ok);
+
     const failed = results.filter((entry) => entry.status !== 'ok');
     const unclear = results.filter((entry) => entry.status === 'failed' && !entry.clearError).map((entry) => entry.id);
-    recordEvent('real-install-results', { results, notDetected, unclear });
+    recordEvent('real-install-results', { results, notDetected, unclear, usable });
     const reportFile = join(dirname(smokeReport.reportPath ?? join(tmpdir(), 'x')), 'instalacion-real.json');
-    await writeFile(reportFile, JSON.stringify({ store, results, notDetected, unclear }, null, 2)).catch(() => undefined);
-    process.stdout.write(`E2E instalación real: ${results.length - failed.length} bien, ${failed.length} con fallo, ${notDetected.length} sin detectar tras instalar, ${unclear.length} sin mensaje claro. Informe: ${reportFile}\n`);
-    if (failed.length > 0 || notDetected.length > 0) {
-        throw new Error(`Instalación real: fallos ${JSON.stringify(failed.map((entry) => ({ id: entry.id, status: entry.status, why: entry.explanation ?? entry.error ?? entry.reason })))}; sin detectar ${JSON.stringify(notDetected)}`);
+    await writeFile(reportFile, JSON.stringify({ store, results, notDetected, unclear, usable }, null, 2)).catch(() => undefined);
+    process.stdout.write(`E2E instalación real: ${results.length - failed.length} bien, ${failed.length} con fallo, ${notDetected.length} sin detectar tras instalar, ${unusable.length} instaladas que no se pueden usar, ${unclear.length} sin mensaje claro. Informe: ${reportFile}\n`);
+    if (failed.length > 0 || notDetected.length > 0 || unusable.length > 0) {
+        throw new Error(`Instalación real: fallos ${JSON.stringify(failed.map((entry) => ({ id: entry.id, status: entry.status, why: entry.explanation ?? entry.error ?? entry.reason })))}; sin detectar ${JSON.stringify(notDetected)}; instaladas sin poder usarse ${JSON.stringify(unusable.map((item) => ({ id: item.id, version: item.version, why: item.why ?? item.output?.slice(-200) })))}`);
     }
 }
 
@@ -8715,8 +9991,10 @@ async function exerciseAllShortcuts() {
     const prefs = { ...original };
     for (const [key, value] of Object.entries(assigned)) if (!prefs[key]) prefs[key] = value;
     await invokeJson('settings_save', { incoming: prefs });
-    await waitUntil(async () => (await invokeJson('settings_get')).preferences.shortcutOpenSettings === prefs.shortcutOpenSettings,
-        10000, 'atajos asignados guardados');
+    // Se guardan en su forma canónica («ctrl+alt+shift+j»): se compara así.
+    // Con «===» contra lo escrito no coincidía nunca (nuevas, build 91).
+    await waitUntil(async () => String((await invokeJson('settings_get')).preferences.shortcutOpenSettings).toLowerCase()
+        === String(prefs.shortcutOpenSettings).toLowerCase(), 10000, 'atajos asignados guardados');
     const dialogs = async () => (await findAll('[role="dialog"]')).length;
     const results = [];
     const check = async (key, effect, description) => {
@@ -8789,8 +10067,11 @@ async function exerciseSettingsRoundtrip() {
     const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
     const touchesWindows = /path|admin|elevat|autostart|startup|start-with|run-at|integration|registry|default-terminal|store|toolchain|context-menu-shell|reset/iu;
     // Lo que la app escribe sola mientras se usa (tamaños, posición, última
-    // pestaña…) no cuenta como «cambió otro ajuste».
-    const volatile = /size|width|height|cols|rows|position|lastSeen|last[A-Z]|dismiss|hidden[A-Z].*Session|window|explorerOpen|explorerWidth/u;
+    // pestaña…) no cuenta como «cambió otro ajuste». `viewport[A-Z]` y
+    // `fileManagerId` son las de `SELF_WRITTEN_PREFERENCES`: `cols|rows` en
+    // minúscula no veía `viewportCols`, y la build 92 dio por no restaurada
+    // «recolorear todo» porque al repintar la app reescribió el tamaño.
+    const volatile = /size|width|height|cols|rows|viewport[A-Z]|fileManagerId|position|lastSeen|last[A-Z]|dismiss|hidden[A-Z].*Session|window|explorerOpen|explorerWidth/u;
     const diff = (a, b) => Object.keys({ ...a, ...b })
         .filter((key) => !volatile.test(key) && JSON.stringify(a?.[key]) !== JSON.stringify(b?.[key]));
     await clickWhenReady('[data-testid="toolbar-settings"]');
@@ -8799,6 +10080,7 @@ async function exerciseSettingsRoundtrip() {
         .map((tab) => tab.dataset.testid);`);
     const results = [];
     const skipped = [];
+    const failures = [];
     for (const tab of tabs) {
         await clickWhenReady(`[data-testid="${tab}"]`);
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
@@ -8827,20 +10109,24 @@ async function exerciseSettingsRoundtrip() {
             const after = (await invokeJson('settings_get')).preferences;
             const notRestored = diff(before, after);
             results.push({ tab, testid, changed, notRestored });
+            // Se siguen probando las demás y se avisa de todas al final: al
+            // parar en la primera, cada build descubría una sola casilla
+            // (01-12: «recolorear todo» en la 92 y, tras ella, «Equipo»).
             if (changed.length === 0) {
                 await captureScreenshot(`casilla-${testid}-no-guarda`);
-                throw new Error(`La casilla ${testid} (${tab}) no cambió ningún ajuste guardado`);
+                failures.push(`La casilla ${testid} (${tab}) no cambió ningún ajuste guardado`);
             }
             if (notRestored.length > 0) {
                 // Dejarlo como estaba antes de seguir, para no arrastrarlo.
                 await invokeJson('settings_save', { incoming: before });
-                throw new Error(`La casilla ${testid} (${tab}) no vuelve a dejarlo como estaba: ${notRestored.join(', ')}`);
+                failures.push(`La casilla ${testid} (${tab}) no vuelve a dejarlo como estaba: ${notRestored.map((key) => `${key} ${JSON.stringify(before?.[key])} → ${JSON.stringify(after?.[key])}`).join(', ')}`);
             }
         }
     }
     await clickWhenReady('[role="dialog"] .panel-close');
     const multi = results.filter((item) => item.changed.length > 1);
-    recordEvent('settings-roundtrip', { results, skipped, multi });
+    recordEvent('settings-roundtrip', { results, skipped, multi, failures });
+    if (failures.length > 0) throw new Error(failures.join('\n'));
     if (results.length < 20) throw new Error(`Solo se probaron ${results.length} casillas: el recorrido no encontró las de Ajustes`);
     process.stdout.write(`E2E casillas de Ajustes: ${results.length} probadas, ${skipped.length} sin tocar por tocar Windows (${skipped.join(', ')}), ${multi.length} cambian más de un ajuste (${multi.map((item) => `${item.testid}: ${item.changed.join('+')}`).join('; ')}).\n`);
 }
@@ -9106,16 +10392,7 @@ try {
     if (webviewUserDataFolder) {
         tauriOptions.webviewOptions = { userDataFolder: webviewUserDataFolder };
     }
-    const devToolsPortBridge = bridgeWebView2DevToolsActivePort();
-    let created;
-    try {
-        created = await request('/session', 'POST', {
-            capabilities: { alwaysMatch: { 'tauri:options': tauriOptions } },
-        });
-    } finally {
-        sessionCreationFinished = true;
-        await devToolsPortBridge;
-    }
+    const created = await createWebDriverSession(tauriOptions);
     sessionId = created.sessionId;
     const elevation = await currentProcessIsElevated();
     recordEvent('elevation-status', { ...elevation, passed: !requireElevated || elevation.elevated === true });
@@ -9160,6 +10437,8 @@ try {
     }
     markPhase('arranque de interfaz');
     await findWhenReady('.toolbar');
+    // Primer arranque: cómo estaba la guía en cuanto se vio la barra.
+    const firstStartAtToolbar = firstStartOnly ? await firstStepsState() : null;
     await findWhenReady('.cell:not(.hidden) .xterm');
     const initialGeometry = await contentGeometry();
     const initialTooShort = initialGeometry.panes.slice(0, 1)
@@ -9186,7 +10465,173 @@ try {
         await waitForBannerPanes(1, SHELL_STARTUP_LIMIT_MS);
     }
     await prepareWindowManagerForResize();
-    if (process.env.E2E_MAXIMIZED_TAB_ONLY === '1') {
+    if (firstStartOnly) {
+        markPhase('primer arranque: guía de primeros pasos');
+        const problems = [];
+        let state = firstStartAtToolbar;
+        const openWithToolbar = Boolean(state?.open);
+        if (!openWithToolbar) {
+            await waitUntil(async () => (state = await firstStepsState()).open, 1000,
+                'la guía de primeros pasos sale nada más verse la barra');
+        }
+        state = await firstStepsState();
+        const first = state;
+        if (!state.visible) problems.push('la guía no se ve');
+        if (state.step !== 1) problems.push(`empieza en el paso ${state.step}`);
+        if (!(Number.isFinite(state.shownMs) && state.shownMs <= FIRST_STEPS_LIMIT_MS)) {
+            problems.push(`salió a los ${state.shownMs} ms de arrancar la interfaz (límite ${FIRST_STEPS_LIMIT_MS} ms)`);
+        }
+        if (!state.title || state.text.length < 20) problems.push('le falta el título o el texto');
+        if (!/\d+\D+\d+/u.test(state.counter)) problems.push(`contador «${state.counter}»`);
+        if (!state.buttons.includes('first-steps-next') || !state.buttons.includes('first-steps-skip') || state.buttons.includes('first-steps-back')) {
+            problems.push(`botones del paso 1: ${state.buttons.join(', ')}`);
+        }
+        if (!state.backdrop) problems.push('falta el fondo que oscurece la app');
+        if (!state.mainActive || state.visibleNotices > 0) problems.push(`los avisos de abajo no esperan (${state.visibleNotices} a la vista)`);
+        if (state.settingsOpen) problems.push('salió con Ajustes abierto');
+        const inside = state.rect && state.rect.left >= 0 && state.rect.top >= 0
+            && state.rect.right <= state.viewport.width && state.rect.bottom <= state.viewport.height;
+        if (!inside) problems.push(`se sale de la ventana: ${JSON.stringify({ rect: state.rect, viewport: state.viewport })}`);
+        if (state.onTop !== 'guide') problems.push(`algo la tapa: ${state.onTop}`);
+        await captureScreenshot('primer-arranque-guia');
+        // El teclado mueve la guía y no llega a la terminal: Intro avanza (y
+        // resalta el botón +), la flecha izquierda vuelve y Esc la cierra.
+        await pressTerminalKey('');
+        await waitUntil(async () => (state = await firstStepsState()).step === 2, 3000, 'Intro pasa al paso 2');
+        const around = state.highlight && state.tabNew
+            && state.highlight.left <= state.tabNew.left && state.highlight.top <= state.tabNew.top
+            && state.highlight.right >= state.tabNew.right && state.highlight.bottom >= state.tabNew.bottom;
+        if (!around) problems.push(`el paso 2 no resalta el botón +: ${JSON.stringify({ highlight: state.highlight, tabNew: state.tabNew })}`);
+        await captureScreenshot('primer-arranque-guia-paso-2');
+        await pressTerminalKey('');
+        await waitUntil(async () => (state = await firstStepsState()).step === 1, 3000, 'la flecha izquierda vuelve al paso 1');
+        // 04-12: las dos guías enteras con Intro. Cada paso con título y
+        // texto, sin `{atajo}` sin rellenar y dentro de la ventana. En la
+        // avanzada, además, se copia una orden y el botón de la Biblioteca la
+        // abre; al volver a abrir la guía sigue en ese mismo paso.
+        const insideWindow = (current) => current.rect && current.rect.left >= 0 && current.rect.top >= 0
+            && current.rect.right <= current.viewport.width && current.rect.bottom <= current.viewport.height;
+        const walkGuide = async (guide, onStep = async () => {}) => {
+            const seen = [];
+            for (let guard = 0; guard < 40; guard += 1) {
+                state = await firstStepsState();
+                if (!state.open || state.guide !== guide) break;
+                seen.push(state);
+                if (!state.title || state.text.length < 20) problems.push(`${guide} ${state.step}: sin título o sin texto`);
+                if (/\{[^{}]*\}/u.test(state.text)) problems.push(`${guide} ${state.step}: marcador sin rellenar: ${state.text}`);
+                if (!insideWindow(state)) problems.push(`${guide} ${state.step}: se sale de la ventana`);
+                // El resaltado se desliza 0,15 s de un botón al siguiente: se
+                // espera a que acabe y tiene que rodear el botón del paso.
+                if (state.target) {
+                    const surrounds = (current) => current.highlight && current.target
+                        && current.highlight.left <= current.target.left + 0.5 && current.highlight.top <= current.target.top + 0.5
+                        && current.highlight.right >= current.target.right - 0.5 && current.highlight.bottom >= current.target.bottom - 0.5
+                        && current.highlight.width <= current.target.width + 12 && current.highlight.height <= current.target.height + 12;
+                    try {
+                        await waitUntil(async () => surrounds(state = await firstStepsState()), 1500,
+                            `${guide} ${state.step}: el resaltado rodea su botón`);
+                    } catch {
+                        problems.push(`${guide} ${state.step}: el resaltado no rodea su botón ${JSON.stringify({ highlight: state.highlight, target: state.target })}`);
+                    }
+                }
+                await onStep(state);
+                state = await firstStepsState();
+                if (state.step >= state.steps) break;
+                const current = state.step;
+                await pressTerminalKey('');
+                await waitUntil(async () => (state = await firstStepsState()).step === current + 1, 3000,
+                    `Intro pasa del paso ${current} al ${current + 1} de la guía ${guide}`);
+            }
+            return seen;
+        };
+        const basicSteps = await walkGuide('basic');
+        if (basicSteps.length < 10 || basicSteps.at(-1)?.step !== basicSteps.at(-1)?.steps) {
+            problems.push(`la básica no se recorrió entera: ${basicSteps.length} pasos`);
+        }
+        if (!state.buttons.includes('first-steps-advanced')) problems.push('el último paso de la básica no ofrece la guía avanzada');
+        await captureScreenshot('primer-arranque-guia-final');
+        await clickWhenReady('[data-testid="first-steps-advanced"]');
+        await waitUntil(async () => {
+            state = await firstStepsState();
+            return state.guide === 'advanced' && state.step === 1;
+        }, 3000, '«Ver la guía avanzada» abre la avanzada en su paso 1');
+        let copiedCommand = '';
+        let actionResumed = false;
+        const advancedSteps = await walkGuide('advanced', async (current) => {
+            if (!copiedCommand && current.commands.length > 0) {
+                await clickWhenReady(`[data-testid="first-steps-command"][data-command="${current.commands[0]}"]`);
+                await waitUntil(async () => (await firstStepsState()).copiedCommand === current.commands[0], 3000,
+                    `copiar ${current.commands[0]} lo marca como copiado`);
+                copiedCommand = current.commands[0];
+                await captureScreenshot('guia-avanzada-ordenes');
+            }
+            if (!actionResumed && current.action === 'scripts') {
+                await clickWhenReady('[data-testid="first-steps-action"]');
+                await waitUntil(async () => {
+                    const now = await firstStepsState();
+                    return !now.open && now.panelOpen;
+                }, 5000, 'el botón de la guía abre la Biblioteca y la guía se aparta');
+                await captureScreenshot('guia-avanzada-biblioteca');
+                await clickWhenReady('[role="dialog"] .panel-close');
+                await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                    script: `window.dispatchEvent(new CustomEvent('wterminal-open-first-steps', { detail: { guide: 'advanced' } }));`,
+                    args: [],
+                });
+                await waitUntil(async () => {
+                    const now = await firstStepsState();
+                    return now.guide === 'advanced' && now.step === current.step;
+                }, 3000, 'al volver a abrir la guía avanzada sigue en el paso de la Biblioteca');
+                actionResumed = true;
+            }
+        });
+        if (advancedSteps.length < 15 || advancedSteps.at(-1)?.step !== advancedSteps.at(-1)?.steps) {
+            problems.push(`la avanzada no se recorrió entera: ${advancedSteps.length} pasos`);
+        }
+        if (!copiedCommand) problems.push('ningún paso de la avanzada enseñó órdenes para copiar');
+        if (!actionResumed) problems.push('ningún paso de la avanzada ofreció abrir la Biblioteca');
+        // Terminarla la deja lista para empezar de nuevo; Esc la cierra.
+        await pressTerminalKey('');
+        await waitUntil(async () => !(state = await firstStepsState()).open, 3000, '«Empezar» cierra la guía avanzada');
+        await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `window.dispatchEvent(new CustomEvent('wterminal-open-first-steps', { detail: { guide: 'advanced' } }));`,
+            args: [],
+        });
+        await waitUntil(async () => (state = await firstStepsState()).guide === 'advanced' && state.step === 1, 3000,
+            'terminada, la guía avanzada vuelve a empezar por el paso 1');
+        await pressTerminalKey('');
+        await waitUntil(async () => {
+            state = await firstStepsState();
+            return !state.open && !state.mainActive;
+        }, 3000, 'Esc cierra la guía y vuelven los avisos');
+        await waitUntil(async () => (await invokeJson('settings_get'))?.preferences?.showFirstSteps === false,
+            5000, 'pasar a la guía avanzada apaga la básica para el siguiente arranque');
+        const { text: log } = await readCurrentLog();
+        if (!log.includes('"metric":"first-steps.visible"')) problems.push('main.log no apunta la métrica first-steps.visible');
+        if (problems.length > 0) {
+            throw new Error(`Primer arranque, guía de primeros pasos: ${problems.join('; ')}. Al verse: ${JSON.stringify(first)}`);
+        }
+        recordEvent('first-start-guide', {
+            openWithToolbar,
+            shownMs: first.shownMs,
+            limitMs: FIRST_STEPS_LIMIT_MS,
+            title: first.title,
+            counter: first.counter,
+            highlightsNewTab: true,
+            keyboard: true,
+            basicSteps: basicSteps.length,
+            advancedSteps: advancedSteps.length,
+            copiedCommand,
+            libraryActionResumes: actionResumed,
+            savedOff: true,
+            passed: true,
+        });
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'first-start';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E primer arranque OK: la guía sale la primera (${first.shownMs} ms desde la interfaz${openWithToolbar ? ', ya con la barra' : ''}), se ve entera, el teclado la mueve sin llegar a la terminal y al cerrarla queda apagada.\n`);
+    } else if (process.env.E2E_MAXIMIZED_TAB_ONLY === '1') {
         markPhase('persistencia del maximizado al crear pestañas y REPL');
         const persistence = await exerciseMaximizedTabPersistence();
         await assertCurrentLog();
@@ -9195,6 +10640,20 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write(`E2E enfocado OK: maximizado conservado tras pestaña y REPL (${persistence.replId ?? 'omitido'}) (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_LANGUAGE_SWEEP_ONLY === '1') {
+        markPhase('ajustes');
+        await resizeWindow(1100, 900, { waitForBanner: false });
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await findWhenReady('[role="dialog"]');
+        markPhase('barrido de idiomas');
+        const sweep = await exerciseLanguageSweep();
+        await captureScreenshot('language-sweep-restored');
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'language-sweep';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E barrido de idiomas OK: ${sweep.length} idiomas, ${sweep.reduce((sum, item) => sum + item.surfaces, 0)} vistas sin textos sin traducir (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (process.env.E2E_LANGUAGE_ONLY === '1') {
         markPhase('ajustes');
         await resizeWindow(1100, 900, { waitForBanner: false });
@@ -9217,7 +10676,7 @@ try {
         // cambiar la rejilla horizontal. `clear` debe devolver el cursor a
         // una fila de prompt limpia antes de aceptar la siguiente entrada.
         await sendTerminalLine('help');
-        await waitUntil(async () => /Uso de esta ayuda|Usage of this help/i.test(
+        await waitUntil(async () => /Uso de esta ayuda|Usage of this help|Using this help/i.test(
             await textOf(await findWhenReady('.cell:not(.hidden) .xterm-rows')),
         ), 45000, 'ayuda completa antes de clear');
         await sendTerminalLine('clear');
@@ -9252,6 +10711,11 @@ try {
             [':language list', 'Uso: :language <id> | :language list', 'lista de idiomas'],
             [':terminal list', 'Colores:', 'parámetros de terminal'],
             [':panes list', 'Uso: :panes 1|2|3|4 | :panes cycle', 'diseño de paneles'],
+            // 12-12: las dos órdenes nuevas.
+            [':keys newtab', '(shortcutNewTab)', 'atajos con su tecla'],
+            [':ui-scale', 'Tamaño de la interfaz:', 'tamaño de la interfaz'],
+            // 13-12: la terminal predeterminada, fuera de Ajustes.
+            [':default-terminal', 'Terminal predeterminada de Windows', 'terminal predeterminada'],
         ];
         const internalInput = await probeInternalCommandInput();
         if (!internalInput.supported) {
@@ -9466,8 +10930,9 @@ try {
         try {
             // 1. Entrar en una subcarpeta del repositorio: la sugerencia aparece.
             await sendTerminalLine(`cd /d "${join(first, 'src')}"`);
-            await dismissOtherNotices();
-            await waitUntil(suggestionShown, 20000, 'sugerencia de importar al entrar en el repositorio');
+            // El de WinGet puede llegar después (build 91: con más programas
+            // instalados, a los 9 s): se aparta mientras se espera.
+            await waitUntil(async () => { await dismissOtherNotices(); return suggestionShown(); }, 20000, 'sugerencia de importar al entrar en el repositorio');
             const text = await textOf(await findWhenReady('[data-testid="import-suggestion"]'));
             if (!text.includes('wterminal-e2e/importado')) throw new Error(`La sugerencia no nombra el repositorio: ${text}`);
             await captureScreenshot('importar-sugerencia');
@@ -9497,8 +10962,7 @@ try {
             await clickWhenReady('[role="dialog"] .panel-close');
             // 4. «No volver a sugerir» en otro repositorio: al volver a entrar ya no sale.
             await sendTerminalLine(`cd /d "${second}"`);
-            await dismissOtherNotices();
-            await waitUntil(suggestionShown, 20000, 'sugerencia en el segundo repositorio');
+            await waitUntil(async () => { await dismissOtherNotices(); return suggestionShown(); }, 20000, 'sugerencia en el segundo repositorio');
             await clickWhenReady('[data-testid="import-suggestion-dismiss"]');
             await waitUntil(async () => !(await suggestionShown()), 5000, 'la sugerencia se cierra');
             await sendTerminalLine('cd /d "%USERPROFILE%"');
@@ -9550,6 +11014,13 @@ try {
             smokeReport.focusedScenario = 'python-width';
             smokeReport.status = 'passed';
             process.stdout.write('E2E Python con el ancho visible: no aplica fuera de Windows.\n');
+        } else if (!(await realPythonOnPath())) {
+            // Como `ai-real` con las IA que faltan: sin Python no hay nada que medir.
+            recordEvent('python-width', { skipped: 'sin Python instalado (solo el alias de la Microsoft Store)', passed: true });
+            phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+            smokeReport.focusedScenario = 'python-width';
+            smokeReport.status = 'passed';
+            process.stdout.write('E2E Python con el ancho visible: omitida, no hay Python instalado (solo el alias de la Microsoft Store).\n');
         } else {
             await waitForBannerPanes(1, 60000);
             const widthMode = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
@@ -9592,7 +11063,7 @@ try {
             // Los tiempos se registran, no se exigen: con el prompt a media
             // pantalla quedan pocas filas por repintar y el ancho apenas cambia
             // el tiempo (7,9 s frente a 8,4 s el 10-11). Lo que pesa es que
-            // cada tecla llega en 63-127 trozos (README, Problemas conocidos).
+            // cada tecla llega en 63-127 trozos (documentacion/uso/problemas-conocidos).
             const visibleEchoMs = await runPython('python-command');
             await toggleOption();
             if ((await invokeJson('settings_get')).preferences.pythonReplVisibleWidth !== false) {
@@ -9611,6 +11082,112 @@ try {
             smokeReport.logValidated = true;
             process.stdout.write(`E2E Python con el ancho visible OK: tecleado en cmd, una línea en ${visibleEchoMs} ms (${reservedEchoMs} ms con la reserva), vuelta a la reserva al salir y opción de Ajustes (${Date.now() - smokeStartedAt} ms).\n`);
         }
+    } else if (process.env.E2E_EXTERNAL_OPEN_ONLY === '1' && process.platform === 'win32') {
+        // 11-12: el contrato público de verdad, con el mismo ejecutable como
+        // cliente: `ping`, `open` (pestaña nueva en esta ventana, con su
+        // carpeta, su shell, su nombre y su orden a la vista), una URL que no
+        // ejecuta nada y una consola de verdad traspasada (`handoff-launch`).
+        markPhase('contrato público: abrir desde fuera y traspaso de consola');
+        await waitForBannerPanes(1, 60000);
+        const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const contract = (args, timeout = 90000) => execFile(application, args, { env: process.env, timeout, windowsHide: true });
+        const tabText = async (tabId) => String(await runScript('return window.__wtTerminalText?.(arguments[0]) ?? "";', [tabId]) ?? '');
+        const tabByTitle = (title) => runScript(`return [...document.querySelectorAll('[data-tab-id]')]
+            .find((tab) => tab.getAttribute('title') === arguments[0])?.dataset.tabId ?? null;`, [title]);
+
+        const ping = JSON.parse((await contract(['ping', '--json'])).stdout.trim());
+        if (!ping.ok || ping.contract !== 1 || !ping.capabilities?.includes('adopt') || !ping.capabilities?.includes('open')) {
+            throw new Error(`«wterminal ping» no contestó bien: ${JSON.stringify(ping)}`);
+        }
+
+        const folder = await mkdtemp(join(tmpdir(), 'wterminal-externa-'));
+        const opened = JSON.parse((await contract([
+            'open', '--cwd', folder, '--shell', 'cmd', '--title', 'Externa E2E',
+            '--command', 'echo WT_EXTERNAL_%USERNAME:~0,0%OK', '--json',
+        ])).stdout.trim());
+        if (!opened.ok || !opened.tabId || opened.window !== 'existing') {
+            throw new Error(`«wterminal open» no abrió la pestaña en esta ventana: ${JSON.stringify(opened)}`);
+        }
+        await waitUntil(async () => (await tabByTitle('Externa E2E')) === opened.tabId, 20000,
+            'la pestaña pedida desde fuera, con su nombre, en la barra');
+        await waitUntil(async () => (await tabText(opened.tabId)).includes('WT_EXTERNAL_OK'), 60000,
+            'la orden pedida desde fuera se ejecutó en su pestaña');
+        const folderName = folder.split(/[\\/]/u).pop();
+        if (!(await tabText(opened.tabId)).includes(folderName)) {
+            throw new Error(`La pestaña pedida desde fuera no está en ${folder}`);
+        }
+        await captureScreenshot('contrato-open');
+
+        // Una URL abre la pestaña, pero lo que ejecutaría se ignora.
+        await contract([`wterminal://open?cwd=${encodeURIComponent(folder)}&title=URL%20E2E&command=echo%20WT_URL_RAN`]);
+        let urlTab = null;
+        await waitUntil(async () => Boolean(urlTab = await tabByTitle('URL E2E')), 20000, 'la pestaña de la URL wterminal://');
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 4000));
+        if ((await tabText(urlTab)).includes('WT_URL_RAN')) {
+            throw new Error('Una URL wterminal:// ejecutó una orden: no debe');
+        }
+
+        // Una consola de verdad que crea «el sistema» y se traspasa.
+        const launcher = spawn(application, [
+            'handoff-launch', '--title', 'Traspaso E2E', '--',
+            'cmd.exe', '/d', '/c', 'echo WT_HANDOFF_%USERNAME:~0,0%OK& ping -n 9 127.0.0.1 >nul',
+        ], { env: process.env, windowsHide: true, stdio: 'ignore' });
+        const launcherExit = new Promise((resolveExit) => launcher.on('exit', (code) => resolveExit(code)));
+        let adoptedTab = null;
+        await waitUntil(async () => Boolean(adoptedTab = await tabByTitle('Traspaso E2E')), 30000,
+            'la pestaña de la consola traspasada');
+        await waitUntil(async () => (await tabText(adoptedTab)).includes('WT_HANDOFF_OK'), 30000,
+            'la salida de la consola traspasada en su pestaña');
+        await captureScreenshot('contrato-traspaso');
+        const launcherCode = await Promise.race([
+            launcherExit,
+            new Promise((resolveTimeout) => setTimeout(() => resolveTimeout('timeout'), 60000)),
+        ]);
+        if (launcherCode !== 0) throw new Error(`handoff-launch terminó con ${launcherCode}`);
+        await waitUntil(async () => (await tabByTitle('Traspaso E2E')) === null, 30000,
+            'la pestaña traspasada se cierra cuando termina su programa');
+
+        // Ajustes enseña la integración con el estado del backend.
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await findWhenReady('[role="dialog"]');
+        await clickWhenReady('[data-testid="settings-tab-system"]');
+        await findWhenReady('[data-testid="settings-windows-integration"]');
+        const rows = await runScript('return document.querySelectorAll(\'[data-testid="settings-integration-associations"] tbody tr\').length;');
+        // 15-12: WTerminal ya es su propia terminal predeterminada: el bloque
+        // sale siempre, con la casilla según el estado real (Windows 11 22H2+
+        // y el proxy junto al ejecutable). La prueba no lo enciende: cambiaría
+        // las consolas del equipo de pruebas.
+        const shown = await runScript('return Boolean(document.querySelector(\'[data-testid="settings-integration-default-terminal"]\'));');
+        const terminalStatus = (await invokeJson('windows_integration_status'))?.extras?.defaultTerminal ?? {};
+        const choice = terminalStatus.choice ?? null;
+        const handoff = await invokeJson('windows_default_terminal_status');
+        // La casilla tarda lo que tarda el estado en llegar al montar.
+        await waitUntil(async () => {
+            const state = await runScript(`return (() => {
+                const box = document.querySelector('[data-testid="settings-integration-default-terminal-enabled"]');
+                const missing = document.querySelector('[data-testid="settings-integration-default-terminal-missing"]');
+                const unsupported = document.querySelector('[data-testid="settings-integration-default-terminal-unsupported"]');
+                return { box: box ? box.checked : null, missing: Boolean(missing), unsupported: Boolean(unsupported) };
+            })();`);
+            if (!handoff?.supported) return state.unsupported;
+            if (!handoff?.available) return state.missing;
+            return state.box === Boolean(handoff.enabled);
+        }, 8000, 'la casilla de la terminal predeterminada no coincide con su estado').catch((error) => {
+            throw new Error(`${error.message}: ${JSON.stringify(handoff)}`);
+        });
+        if (rows !== 6 || !shown || !choice || typeof handoff?.windowsTerminal !== 'boolean') {
+            throw new Error(`Integración de Windows en Ajustes: ${rows} filas, bloque de terminal predeterminada ${shown}, estado ${choice}, traspaso ${JSON.stringify(handoff)}`);
+        }
+        await captureScreenshot('contrato-ajustes');
+        await rm(folder, { recursive: true, force: true }).catch(() => {});
+
+        recordEvent('external-open', { ping: ping.contract, openTab: opened.tabId, defaultTerminal: choice, passed: true });
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'external-open';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E contrato público OK: ping, open en esta ventana, URL sin ejecutar y consola traspasada (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (process.env.E2E_LOW_POWER_ONLY === '1') {
         markPhase('sugerencia del modo de bajo consumo');
         await waitForBannerPanes(1, 60000);
@@ -9944,12 +11521,17 @@ try {
         const cut = [];
         const cases = [];
         // Una línea del banner está cortada si la última fila visible termina
-        // a media palabra pegada al borde derecho de la casilla.
+        // a media palabra pegada al borde derecho de la casilla. El borde son
+        // las columnas visibles de la casilla, no la fila más larga: en la VM
+        // nueva (28-11) «Sistema  Windows 11 IoT Enterprise 24H2» era la más
+        // larga del banner y salía «cortada» hasta a 1360 px.
         const bannerCut = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
             script: `
                 const cell = document.querySelector('.cell:not(.hidden)');
                 const rows = [...(cell?.querySelectorAll('.xterm-rows > div') ?? [])].map((row) => row.textContent ?? '');
-                const cols = Math.max(...rows.map((row) => row.length), 0);
+                const pane = cell?.querySelector('.tab-pane');
+                const cols = Number(pane?.dataset.displayCols || pane?.dataset.terminalCols || 0)
+                    || Math.max(...rows.map((row) => row.length), 0);
                 const banner = rows.slice(0, 12);
                 return banner.filter((row) => row.trimEnd().length >= cols - 1 && /[A-Za-z0-9]$/.test(row.trimEnd())).slice(0, 3);
             `,
@@ -11248,6 +12830,10 @@ try {
     } else if (settingsSearchOnly) {
         markPhase('buscador, índice y explicaciones de Ajustes');
         await waitForBannerPanes(1, 60000);
+        // Build 120: con LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS (suites.mjs) cada
+        // guardado tarda; al cerrar y reabrir Ajustes, uno sigue en vuelo y
+        // el aviso de guardar en el perfil tiene que salir igual.
+        const settingsSaveDelayMs = Number(process.env.LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS ?? 0);
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await findWhenReady('[role="dialog"]');
         await clickWhenReady('[data-testid="settings-tab-behavior"]');
@@ -11354,6 +12940,16 @@ try {
         await clickWhenReady('[data-testid="settings-suggest-missing-tools"]');
         await waitUntil(async () => (await property(await findWhenReady('[data-testid="settings-suggest-missing-tools"]'), 'checked')) === false,
             5000, 'casilla de la herramienta que falta apagada');
+        // Build 123 (intermitentes, 1 de 3): con este guardado aún en vuelo,
+        // volver a encenderla y cerrar dejaba ese segundo cambio esperando
+        // dentro del panel y el aviso del perfil comparaba mal. Se espera a
+        // que esté guardándose para que la carrera se dé siempre.
+        if (settingsSaveDelayMs > 0) {
+            await waitUntil(async () => (await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: `return document.querySelector('[data-testid="settings-autosave"]')?.dataset.state ?? null;`,
+                args: [],
+            })) === 'saving', 5000, 'el apagado de la casilla, guardándose');
+        }
         await clickWhenReady('[data-testid="settings-tab-behavior"]');
         await waitUntil(async () => {
             const state = await noticesState();
@@ -11387,15 +12983,35 @@ try {
             if (!saved.ok) throw new Error(`No se pudo guardar el perfil de la prueba: ${JSON.stringify(saved)}`);
             const before = await invokeJson('profile_status');
             if (before.profiles.length < 1) throw new Error(`El perfil guardado no aparece: ${JSON.stringify(before)}`);
+            // Qué vio y qué quedó guardado en cada paso: si el aviso no sale,
+            // el error lo dice (la casilla, el guardado automático, el backend).
+            const missingToolsState = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: `const box = document.querySelector('[data-testid="settings-suggest-missing-tools"]');
+                    const saving = document.querySelector('[data-testid="settings-autosave"]');
+                    return { checked: box ? box.checked : null, autosave: saving?.dataset.state ?? null, at: Math.round(performance.now()) };`,
+                args: [],
+            });
+            const backendMissingTools = async () => (await invokeJson('settings_get'))?.preferences?.suggestMissingTools ?? null;
             const toggleMissingTools = async () => {
+                const steps = {};
                 await clickWhenReady('[data-testid="toolbar-settings"]');
                 await clickWhenReady('[data-testid="settings-tab-terminal"]');
+                steps.open = await missingToolsState();
                 await clickWhenReady('[data-testid="settings-suggest-missing-tools"]');
+                steps.clicked = await missingToolsState();
                 await new Promise((resolve) => setTimeout(resolve, 400));
+                steps.beforeClose = await missingToolsState();
                 await clickWhenReady('[role="dialog"] .panel-close');
+                return steps;
             };
-            await toggleMissingTools();
-            await findWhenReady('[data-testid="profile-update-offer"]', 20_000);
+            const expectProfileOffer = async (steps) => {
+                try {
+                    await findWhenReady('[data-testid="profile-update-offer"]', 20_000);
+                } catch (error) {
+                    throw new Error(`No salió el aviso de guardar en el perfil: ${JSON.stringify({ ...steps, backend: await backendMissingTools(), settingsSaveDelayMs })} (${error instanceof Error ? error.message.slice(0, 160) : error})`);
+                }
+            };
+            await expectProfileOffer(await toggleMissingTools());
             await captureScreenshot('ajustes-guardar-en-perfil');
             await clickWhenReady('[data-testid="profile-update-current"]');
             await waitUntil(async () => (await findAll('[data-testid="profile-update-offer"]')).length === 0,
@@ -11408,12 +13024,11 @@ try {
             }
             // Deshacer el cambio vuelve a ofrecerlo; «No volver a mostrar» lo apaga
             // para el resto de la ejecución.
-            await toggleMissingTools();
-            await findWhenReady('[data-testid="profile-update-offer"]', 20_000);
+            await expectProfileOffer(await toggleMissingTools());
             await clickWhenReady('[data-testid="profile-update-never"]');
             await waitUntil(async () => (await findAll('[data-testid="profile-update-offer"]')).length === 0,
                 5000, '«No volver a mostrar» cierra el aviso del perfil');
-            results.profileUpdate = { profiles: after.profiles.length, rewritten: true };
+            results.profileUpdate = { profiles: after.profiles.length, rewritten: true, settingsSaveDelayMs };
         }
 
         // 21-11: la guía de primeros pasos, abierta desde Ajustes: recorre los
@@ -11496,6 +13111,285 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write(`E2E Ajustes OK: índice, búsqueda en todas las secciones, sin coincidencias, Esc y explicaciones (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (settingsNavOnly) {
+        markPhase('Ajustes de arriba abajo: pestañas, desplegables, rueda, cambios y pie');
+        await waitForBannerPanes(1, 60000);
+        const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const frames = () => run('return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));');
+        const scrollCss = '[role="dialog"] .panel-scroll';
+        const checks = [];
+        const failures = [];
+        // El pie y su sitio según el DOM, y qué hay en la pantalla en su borde.
+        // Desde el 07-12 el pie va en el del panel, fuera del scroll; en las
+        // builds de antes, dentro del formulario y sticky (para compararlas).
+        const footerCss = '[role="dialog"] [data-testid="panel-footer"], [role="dialog"] form .footer';
+        const layout = () => run(`const dialog = document.querySelector('[role="dialog"]');
+            const scroll = dialog?.querySelector('.panel-scroll');
+            const footer = dialog?.querySelector('[data-testid="panel-footer"]') ?? dialog?.querySelector('form .footer');
+            if (!dialog || !scroll || !footer) return null;
+            const box = (node) => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
+            const view = box(scroll);
+            const foot = box(footer);
+            const viewBottom = view.top + scroll.clientTop + scroll.clientHeight;
+            const above = document.elementFromPoint(foot.left + Math.min(40, foot.width / 4), foot.top - 4);
+            const inside = document.elementFromPoint(foot.left + foot.width / 2, foot.top + Math.min(foot.height / 2, 12));
+            return {
+                tab: dialog.querySelector('[data-testid^="settings-tab-"][aria-selected="true"]')?.dataset.testid ?? '',
+                scrollTop: Math.round(scroll.scrollTop),
+                overflow: Math.round(scroll.scrollHeight - scroll.clientHeight),
+                outside: !scroll.contains(footer),
+                panelBottom: dialog.getBoundingClientRect().bottom - dialog.clientTop,
+                // Lo que se ve dentro del pie (el texto y el botón): con el
+                // margen de cuando era sticky, el pie salía el doble de alto y
+                // con una franja vacía encima (07-12, build rápida).
+                content: (() => {
+                    const parts = [...footer.querySelectorAll('span, button')].map((node) => node.getBoundingClientRect()).filter((r) => r.height > 0);
+                    if (parts.length === 0) return null;
+                    return { top: Math.min(...parts.map((r) => r.top)), bottom: Math.max(...parts.map((r) => r.bottom)) };
+                })(),
+                windowHeight: window.innerHeight,
+                view, foot, viewBottom,
+                dpr: window.devicePixelRatio || 1,
+                aboveIsFooter: Boolean(above?.closest('.footer, [data-testid="panel-footer"]')),
+                insideIsFooter: Boolean(inside?.closest('.footer, [data-testid="panel-footer"]')),
+            };`);
+        // Cada paso: el pie pegado abajo y encima de todo según el DOM, y la
+        // raya magenta (solo durante esta prueba) donde el DOM lo pone en la
+        // captura: si la WebView lo pinta en otro sitio, el DOM no lo ve.
+        const check = async (label) => {
+            await frames();
+            const state = await layout();
+            if (!state) {
+                failures.push({ label, problems: ['el panel de Ajustes no está'] });
+                return;
+            }
+            const problems = [];
+            if (state.outside) {
+                // Fuera del scroll: el scroll acaba donde empieza el pie y el
+                // pie toca el borde de abajo del panel, dentro de la ventana.
+                if (Math.abs(state.foot.top - state.viewBottom) > 2) {
+                    problems.push(`entre el scroll (y=${Math.round(state.viewBottom)}) y el pie (y=${Math.round(state.foot.top)}) hay un hueco o se solapan`);
+                }
+                if (Math.abs(state.panelBottom - state.foot.bottom) > 2) {
+                    problems.push(`el pie no toca el borde de abajo del panel (pie y=${Math.round(state.foot.bottom)}, panel y=${Math.round(state.panelBottom)})`);
+                }
+                if (state.foot.bottom > state.windowHeight + 1) problems.push('el pie se sale de la ventana');
+                if (!state.content) {
+                    problems.push('el pie está vacío');
+                } else if (state.content.top - state.foot.top > 20 || state.foot.bottom - state.content.bottom > 20) {
+                    problems.push(`el pie tiene huecos: ${Math.round(state.content.top - state.foot.top)} px encima de su texto y ${Math.round(state.foot.bottom - state.content.bottom)} px debajo`);
+                }
+            } else {
+                if (state.overflow > 0 && state.foot.bottom < state.viewBottom - 24) {
+                    problems.push(`pie flotando: su borde de abajo en y=${Math.round(state.foot.bottom)} y el del scroll en y=${Math.round(state.viewBottom)}`);
+                }
+                if (state.overflow > 0 && state.foot.top >= state.viewBottom) problems.push('el pie queda fuera de la vista');
+            }
+            if (!state.insideIsFooter) problems.push('algo tapa el pie');
+            if (state.aboveIsFooter) problems.push('el pie tapa lo que tiene encima');
+            try {
+                const encoded = await request(`/session/${sessionId}/screenshot`);
+                const png = decodePng(Buffer.from(encoded, 'base64'));
+                const rows = markedRows(png, {
+                    x0: state.foot.left * state.dpr,
+                    x1: state.foot.right * state.dpr,
+                    minPixels: Math.max(20, Math.round(state.foot.width * state.dpr * 0.5)),
+                });
+                const paint = footerPaintProblem(rows, {
+                    expectedTop: state.foot.top,
+                    dpr: state.dpr,
+                    visible: state.outside || state.foot.top < state.viewBottom - 3,
+                });
+                if (paint) problems.push(paint);
+            } catch (error) {
+                problems.push(`no se pudo leer la captura: ${error instanceof Error ? error.message : String(error)}`);
+            }
+            checks.push({ label, tab: state.tab, scrollTop: state.scrollTop, overflow: state.overflow, footerTop: Math.round(state.foot.top), viewBottom: Math.round(state.viewBottom), ok: problems.length === 0 });
+            if (problems.length > 0) {
+                const capture = await captureScreenshot(`ajustes-pie-fallo-${failures.length + 1}`);
+                failures.push({ label, problems, state, capture });
+                process.stderr.write(`E2E Ajustes: ${label}: ${problems.join('; ')}\n`);
+            }
+        };
+        // La rueda del ratón sobre el scroll, como el usuario; si el driver no
+        // admite la rueda, el mismo desplazamiento por script.
+        const wheel = async (deltaY) => {
+            const target = await findWhenReady(scrollCss);
+            try {
+                await request(`/session/${sessionId}/actions`, 'POST', {
+                    actions: [{ type: 'wheel', id: 'wheel', actions: [{ type: 'scroll', x: 0, y: 0, deltaX: 0, deltaY, duration: 120, origin: { [elementKey]: target } }] }],
+                });
+            } catch {
+                await run(`document.querySelector(arguments[0]).scrollBy(0, arguments[1]); return true;`, [scrollCss, deltaY]);
+            }
+            await new Promise((done) => setTimeout(done, 160));
+        };
+        const scrollTop = () => run('return Math.round(document.querySelector(arguments[0]).scrollTop);', [scrollCss]);
+        // De arriba abajo y de vuelta, a pasos de media vista.
+        const sweep = async (label) => {
+            const step = await run('return Math.max(120, Math.round(document.querySelector(arguments[0]).clientHeight * 0.55));', [scrollCss]);
+            for (let index = 1; index <= 60; index += 1) {
+                const before = await scrollTop();
+                await wheel(step);
+                await check(`${label}: bajando ${index}`);
+                if ((await scrollTop()) === before) break;
+            }
+            for (let index = 1; index <= 60; index += 1) {
+                const before = await scrollTop();
+                await wheel(-step);
+                await check(`${label}: subiendo ${index}`);
+                if ((await scrollTop()) === 0 || (await scrollTop()) === before) break;
+            }
+        };
+        // Un desplegable de la app (los datos de Ajustes del E2E son de una
+        // carpeta aparte): a otra opción y de vuelta, mirando el pie mientras
+        // dice «Guardando…» y «Cambios guardados».
+        const appSelectRoundTrip = async (tab) => {
+            const choice = await run(`const select = [...document.querySelectorAll('[role="dialog"] form select[data-testid]')]
+                    .find((node) => !node.disabled && node.offsetParent !== null && !/language|idioma|locale|shell|environment|font/i.test(node.dataset.testid));
+                if (!select) return null;
+                const other = [...select.options].find((option) => !option.disabled && option.value !== select.value);
+                return other ? { testid: select.dataset.testid, before: select.value, next: other.value } : null;`);
+            if (!choice) return null;
+            const pick = async (value) => {
+                await run(`const select = document.querySelector('[data-testid="' + arguments[0] + '"]');
+                    select.scrollIntoView({ block: 'center' });
+                    return true;`, [choice.testid]);
+                await clickWhenReady(`[data-testid="${choice.testid}"] option[value="${value.replace(/"/g, '\\"')}"]`);
+                await waitForSettingsAutosave();
+            };
+            await pick(choice.next);
+            await check(`${tab}: ${choice.testid} cambiado`);
+            await pick(choice.before);
+            await check(`${tab}: ${choice.testid} de vuelta`);
+            return choice.testid;
+        };
+        // Programas: cada ajuste se guarda donde lo lee el programa (git, el
+        // perfil de PowerShell, ~/.claude…), así que solo se cambia uno
+        // inofensivo, los colores de Git, y se deshace con su botón.
+        const gitColorsRoundTrip = async () => {
+            const row = '[data-testid="settings-program-git-color.ui"]';
+            if ((await findAll(`${row} select`)).length === 0) return false;
+            const choice = await run(`const select = document.querySelector(arguments[0] + ' select');
+                const other = [...select.options].find((option) => option.value && option.value !== select.value);
+                return other ? { before: select.value, next: other.value } : null;`, [row]);
+            if (!choice) return false;
+            await clickWhenReady(`${row} select option[value="${choice.next}"]`);
+            await waitUntil(async () => (await run(`return document.querySelector(arguments[0] + ' select').value === arguments[1]
+                && !document.querySelector('[data-testid="settings-program-undo-git"]').disabled;`, [row, choice.next])), 20000, 'Git: colores guardados');
+            await check('programas: Git colores cambiados');
+            await clickWhenReady('[data-testid="settings-program-undo-git"]');
+            await waitUntil(async () => (await run(`return document.querySelector(arguments[0] + ' select').value === arguments[1];`, [row, choice.before])), 20000, 'Git: colores deshechos');
+            await check('programas: Git colores deshechos');
+            return true;
+        };
+        const toggleProgram = async (id, label) => {
+            await clickWhenReady(`details[data-testid="${id}"] > summary`);
+            await check(`programas: ${label} ${id.replace('settings-program-', '')}`);
+        };
+        // Una casilla de Programas, como la que cambió Romen en Claude Code
+        // (pero en Git: «Limpiar ramas borradas», que se deshace con su botón).
+        const gitPruneRoundTrip = async () => {
+            const box = '[data-testid="settings-program-git-fetch.prune"] input[type="checkbox"]';
+            if ((await findAll(box)).length === 0) return false;
+            const before = await run('return document.querySelector(arguments[0]).checked;', [box]);
+            await clickWhenReady(box);
+            await waitUntil(async () => (await run(`return document.querySelector(arguments[0]).checked === arguments[1]
+                && !document.querySelector('[data-testid="settings-program-undo-git"]').disabled;`, [box, !before])), 20000, 'Git: casilla guardada');
+            await check('programas: Git casilla cambiada');
+            await clickWhenReady('[data-testid="settings-program-undo-git"]');
+            await waitUntil(async () => (await run('return document.querySelector(arguments[0]).checked === arguments[1];', [box, before])), 20000, 'Git: casilla deshecha');
+            await check('programas: Git casilla deshecha');
+            return true;
+        };
+        // El alto del panel con su asa de abajo: más bajo y de vuelta.
+        const dragPanel = async (deltaY, label) => {
+            const grip = await findWhenReady('[role="dialog"] .grip-bottom');
+            try {
+                await request(`/session/${sessionId}/actions`, 'POST', {
+                    actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [
+                        { type: 'pointerMove', duration: 0, origin: { [elementKey]: grip }, x: 0, y: 0 },
+                        { type: 'pointerDown', button: 0 },
+                        { type: 'pointerMove', duration: 250, origin: 'pointer', x: 0, y: deltaY },
+                        { type: 'pointerUp', button: 0 },
+                    ] }],
+                });
+            } finally {
+                await request(`/session/${sessionId}/actions`, 'DELETE').catch(() => undefined);
+            }
+            await check(`programas: panel ${label}`);
+        };
+        const programs = async () => {
+            await waitUntil(async () => (await findAll('details[data-testid^="settings-program-"]')).length > 0, 30000, 'Programas cargados');
+            // Primero sin esperar a la lectura completa, como el usuario que
+            // abre un desplegable mientras dice «Comprobando los valores…».
+            const first = await run(`return document.querySelector('details[data-testid^="settings-program-"]')?.dataset.testid ?? null;`);
+            if (first) await toggleProgram(first, 'abrir mientras lee');
+            await waitUntil(async () => (await findAll('[data-testid="settings-programs-refreshing"]')).length === 0, 30000, 'Programas al día');
+            await check('programas: lectura completa');
+            if (first) await toggleProgram(first, 'cerrar tras leer');
+            const ids = await run(`return [...document.querySelectorAll('details[data-testid^="settings-program-"]')].map((node) => node.dataset.testid);`);
+            for (const id of ids) await toggleProgram(id, 'abrir');
+            await captureScreenshot('ajustes-programas-todos-abiertos');
+            await sweep('programas abiertos');
+            const git = await gitColorsRoundTrip();
+            const prune = await gitPruneRoundTrip();
+            await dragPanel(-140, 'más bajo');
+            await sweep('programas con el panel más bajo');
+            await dragPanel(140, 'de vuelta');
+            for (const id of [...ids].reverse()) await toggleProgram(id, 'cerrar');
+            // Como un usuario: uno sí y otro no, de abajo arriba, y moverse.
+            const some = [...ids].reverse().filter((_, index) => index % 2 === 0);
+            for (const id of some) await toggleProgram(id, 'abrir');
+            await sweep('programas a medias');
+            for (const id of some) await toggleProgram(id, 'cerrar');
+            return { programs: ids.length, git, prune };
+        };
+        const results = [];
+        const tabsSeen = new Set();
+        for (const [width, height] of [[1100, 820], [820, 560]]) {
+            await resizeWindow(width, height, { waitForBanner: false });
+            if ((await findAll('[role="dialog"] .panel-scroll')).length === 0) {
+                await clickWhenReady('[data-testid="toolbar-settings"]');
+                await findWhenReady(footerCss);
+            }
+            await run(`if (!document.getElementById('wt-e2e-footer-mark')) {
+                    const style = document.createElement('style');
+                    style.id = 'wt-e2e-footer-mark';
+                    style.textContent = '[role="dialog"] [data-testid="panel-footer"], [role="dialog"] form .footer { box-shadow: inset 0 3px 0 rgb(255, 0, 255) !important; }';
+                    document.head.appendChild(style);
+                }
+                return true;`);
+            const tabs = await run(`return [...document.querySelectorAll('[role="dialog"] [data-testid^="settings-tab-"]')].map((tab) => tab.dataset.testid);`);
+            if (tabs.length < 3) throw new Error(`Ajustes sin pestañas: ${JSON.stringify(tabs)}`);
+            for (const tab of tabs) {
+                await clickWhenReady(`[data-testid="${tab}"]`);
+                await waitUntil(async () => (await attribute(await findWhenReady(`[data-testid="${tab}"]`), 'aria-selected')) === 'true', 5000, `Ajustes: ${tab}`);
+                tabsSeen.add(tab);
+                await check(`${width}x${height} ${tab}: al abrir`);
+                const detail = { size: `${width}x${height}`, tab };
+                if (tab === 'settings-tab-programs') Object.assign(detail, await programs());
+                else detail.select = await appSelectRoundTrip(`${width}x${height} ${tab}`);
+                await sweep(`${width}x${height} ${tab}`);
+                results.push(detail);
+            }
+            // Y de la última pestaña a la primera.
+            for (const tab of [...tabs].reverse()) {
+                await clickWhenReady(`[data-testid="${tab}"]`);
+                await check(`${width}x${height} ${tab}: de vuelta`);
+            }
+        }
+        recordEvent('settings-nav', { checks: checks.length, failures: failures.length, results, tabs: [...tabsSeen] });
+        smokeReport.settingsNavigation = { checks, failures, results };
+        if (failures.length > 0) {
+            throw new Error(`Ajustes: el pie falló en ${failures.length} de ${checks.length} pasos. Primero: ${failures[0].label}: ${failures[0].problems.join('; ')}`);
+        }
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'settings-nav';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E Ajustes de arriba abajo OK: ${tabsSeen.size} pestañas, ${checks.length} pasos con el pie en su sitio en el DOM y en la captura (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (shellAssistOnly) {
         markPhase('sugerencias del historial en la línea de órdenes');
         await waitForBannerPanes(1, 60000);
@@ -13196,7 +15090,7 @@ try {
         // queda fuera de la vista en una ventana de 800x600; la línea de uso
         // es la penúltima del bloque y sigue a la vista.
         await waitUntil(async () => String(await fullTerminalTextWithin(cell)).includes('Uso: :terminal')
-            && snapshotPromptVisible(await terminalRowSnapshot(cell)), 20000, 'salida de :terminal list desde la paleta');
+            && snapshotPromptAtCursor(await terminalRowSnapshot(cell)), 20000, 'salida de :terminal list desde la paleta');
         await sendLineAndAssertPrompt('echo WTERMINAL_PALETA_ECO', cell, 'WTERMINAL_PALETA_ECO', 'eco tras :terminal list');
         await assertNoDetachedCommandEcho([cell], ['echo WTERMINAL_PALETA_ECO'], 'paleta-terminal-list');
         // 6. Una línea `:` que no es una entrada se ofrece y se ejecuta tal cual.
@@ -13204,10 +15098,38 @@ try {
         await filterPalette(':panel list', 'internal:raw');
         await pressKeys('\uE007');
         await waitUntil(async () => String(await fullTerminalTextWithin(cell)).includes('Paneles: settings, deps, projects, scripts, explorer.')
-            && snapshotPromptVisible(await terminalRowSnapshot(cell)), 20000, 'salida de :panel list tecleado desde la paleta');
+            && snapshotPromptAtCursor(await terminalRowSnapshot(cell)), 20000, 'salida de :panel list tecleado desde la paleta');
         const afterInternal = String(await fullTerminalTextWithin(cell));
         if (/no se reconoce|not recognized/iu.test(afterInternal)) problems.push('la shell recibió un comando interno como orden');
         await captureScreenshot('paleta-comandos-internos');
+
+        // 6b. `:keys` y `:ui-scale` (12-12). La paleta enseñaba `:ui-scale +`
+        // como la orden de «Aumentar el tamaño de la interfaz» sin que
+        // existiera: la shell la recibía como suya.
+        await openPalette();
+        await filterPalette(':keys newtab', 'internal:raw');
+        await pressKeys('');
+        await waitUntil(async () => {
+            const text = String(await fullTerminalTextWithin(cell));
+            return text.includes('(shortcutNewTab)') && text.includes('Ctrl+Shift+T')
+                && snapshotPromptAtCursor(await terminalRowSnapshot(cell));
+        }, 20000, 'salida de :keys newtab');
+        const uiScaleBefore = (await invokeJson('settings_get')).preferences.uiScale;
+        await openPalette();
+        await filterPalette(':ui-scale 110', 'internal:raw');
+        await pressKeys('');
+        await waitUntil(async () => (await invokeJson('settings_get')).preferences.uiScale === 110
+            && String(await fullTerminalTextWithin(cell)).includes('Tamaño de la interfaz: 110 %')
+            && snapshotPromptAtCursor(await terminalRowSnapshot(cell)), 20000, ':ui-scale 110 cambia el tamaño de la interfaz');
+        await captureScreenshot('paleta-ui-scale-110');
+        await openPalette();
+        await filterPalette(':ui-scale reset', 'internal:raw');
+        await pressKeys('');
+        await waitUntil(async () => (await invokeJson('settings_get')).preferences.uiScale === 100
+            && snapshotPromptAtCursor(await terminalRowSnapshot(cell)), 20000, ':ui-scale reset vuelve al 100 %');
+        results.uiScaleCommand = { before: uiScaleBefore, after: (await invokeJson('settings_get')).preferences.uiScale };
+        if (/no se reconoce|not recognized/iu.test(String(await fullTerminalTextWithin(cell)))) problems.push('la shell recibió :keys o :ui-scale como orden suya');
+        await captureScreenshot('paleta-keys-ui-scale');
 
         // 7. Con texto sin enviar en el prompt no se teclea nada encima.
         await sendTerminalKeys('abc', cell, { enter: false, settle: true });
@@ -13585,6 +15507,52 @@ try {
         // shells de administrador y pregunta a Windows si lo son.
         markPhase('shells de administrador de verdad');
         await waitForBannerPanes(1, 60000);
+        // Build 106: la tanda de WSL llegó con el menú abierto. Sus distros
+        // van en el grupo «Shells del sistema», detrás de Nushell y encima de
+        // NSudo y gsudo: empujaron esas opciones hacia abajo y el clic en
+        // «NSudo · PowerShell» abrió «WSL: Ubuntu · fish». Con
+        // LTERMINAL_E2E_DETECTION_DELAY_MS (suites.mjs) el resto del
+        // inventario llega siempre con el menú abierto: lo que ya se veía no
+        // se mueve y lo nuevo va detrás; luego se pulsan las shells así.
+        let menuDuringInventory = null;
+        if (Number(process.env.LTERMINAL_E2E_DETECTION_DELAY_MS ?? 0) > 0) {
+            const wslDistros = await installedWslDistroNames();
+            await waitUntil(async () => (await attribute(await findWhenReady('.env-select'), 'disabled')) === null,
+                60000, 'selector de entorno con el inventario rápido');
+            if ((await findAll('.env-menu')).length === 0) await clickWhenReady('.env-select');
+            const readMenu = async () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: `return [...document.querySelectorAll('.env-menu [data-testid="environment-option"]')].map((option) => ({
+                        id: option.getAttribute('data-environment-id'),
+                        top: Math.round(option.getBoundingClientRect().top),
+                    }));`,
+                args: [],
+            });
+            const before = await readMenu();
+            if ((await attribute(await findWhenReady('.env-select'), 'data-inventory')) !== 'quick') {
+                throw new Error('El inventario completo llegó antes de abrir el menú: la prueba del menú estable no probaría nada');
+            }
+            // Con WSL en el equipo se espera a sus distros (la tanda que movía
+            // NSudo); sin WSL, a la primera tanda nueva.
+            const waitWsl = Boolean(wslDistros?.length);
+            let after = before;
+            await waitUntil(async () => {
+                after = await readMenu();
+                return waitWsl ? after.some((item) => item.id.startsWith('wsl:')) : after.length > before.length;
+            }, 150000, waitWsl ? 'distros WSL en el menú abierto' : 'segunda tanda del inventario con el menú abierto');
+            const moved = before.filter((item, index) => after[index]?.id !== item.id || Math.abs(after[index].top - item.top) > 1);
+            menuDuringInventory = {
+                before: before.length,
+                after: after.length,
+                wsl: after.filter((item) => item.id.startsWith('wsl:')).length,
+                arrived: after.slice(before.length).map((item) => item.id).slice(0, 12),
+                moved,
+            };
+            recordEvent('environment-menu-stable', menuDuringInventory);
+            if (moved.length) {
+                throw new Error(`El menú de entornos movió opciones ya pintadas al llegar el inventario: ${JSON.stringify(moved.slice(0, 6))} → ${JSON.stringify(after.slice(0, before.length + 3))}`);
+            }
+            await captureScreenshot('menu-entornos-estable');
+        }
         const checked = [];
         for (const id of ['gsudo:cmd', 'gsudo:powershell', 'nsudo:cmd', 'nsudo:powershell']) {
             if ((await findAll('.env-menu')).length === 0) await clickWhenReady('.env-select');
@@ -13622,14 +15590,34 @@ try {
             throw new Error('No hay ninguna shell de administrador (gsudo ni NSudo) que probar');
         }
         await switchToEnvironment('cmd');
-        recordEvent('admin-real', { checked });
+        recordEvent('admin-real', { checked, menuDuringInventory });
         process.stdout.write(`E2E administrador real: ${checked.map((item) => `${item.id}=${item.present ? (item.admin ? 'admin' : 'NO') : 'no hay'}`).join(', ')}.\n`);
+        if (menuDuringInventory) {
+            process.stdout.write(`E2E menú de entornos estable: ${menuDuringInventory.before} opciones quietas con el menú abierto y ${menuDuringInventory.after - menuDuringInventory.before} nuevas detrás (${menuDuringInventory.wsl} de WSL).\n`);
+        }
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
         smokeReport.focusedScenario = 'admin-real';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write('E2E shells de administrador de verdad OK.\n');
+    } else if (process.env.E2E_OPTIONAL_ENVIRONMENTS_ONLY === '1' && process.platform === 'win32') {
+        await exerciseOptionalEnvironments();
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'optional-environments';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write('E2E entornos opcionales OK.\n');
+    } else if (process.env.E2E_ADMIN_ACTIONS_ONLY === '1' && process.platform === 'win32') {
+        await exerciseAdminActions();
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = process.env.E2E_DESTRUCTIVE === '1' ? 'destructive' : 'admin-actions';
+        smokeReport.coverage.realInstallationsExecuted = true;
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write('E2E acciones de administrador de verdad OK.\n');
     } else if (staleCatalogOnly) {
         markPhase('catálogo guardado por otra build');
         await waitForBannerPanes(1, 60000);
@@ -13848,6 +15836,10 @@ try {
         process.stdout.write('E2E scripts de la Biblioteca de una vez OK.\n');
     } else if (commandMarksOnly) {
         markPhase('marcas de orden OSC 133');
+        // `command-marks` retrasa el inventario completo para que el fallo de
+        // cmd llegue antes que la lista de agentes; `components-command-marks`
+        // no, y prueba el caso normal.
+        const earlyAdvice = Number(process.env.LTERMINAL_E2E_DETECTION_DELAY_MS ?? 0) > 0;
         await waitForBannerPanes(1, 60000);
         await waitUntil(async () => (await attribute(await findWhenReady('.env-select'), 'disabled')) === null,
             90000, 'inventario completo de entornos');
@@ -13904,6 +15896,21 @@ try {
                 const failed = await nextMark(cell, before, `${shell.id}: orden fallida`);
                 if (failed.exit !== shell.code) throw new Error(`${shell.id}: código ${failed.exit}, se esperaba ${shell.code}`);
                 if (shell.advisor) {
+                    // La lista de agentes llega con el inventario detectado,
+                    // unos segundos después de arrancar. En la build 99 esta
+                    // prueba dependía de en qué lado de ese momento caía el
+                    // fallo. Con LTERMINAL_E2E_DETECTION_DELAY_MS cae siempre
+                    // antes: el aviso tiene que salir igual cuando llega la lista.
+                    const inventoryState = () => runScript("return document.querySelector('.env-select')?.dataset.inventory ?? '';");
+                    if (earlyAdvice) {
+                        if ((await inventoryState()) !== 'quick') {
+                            throw new Error(`${shell.id}: el inventario llegó antes del fallo; la prueba del aviso temprano no probaría nada`);
+                        }
+                        if ((await findAll('[data-testid="agent-chat-advice"]')).length > 0) {
+                            throw new Error(`${shell.id}: aviso del consejero antes de conocer los agentes`);
+                        }
+                    }
+                    await waitUntil(async () => (await inventoryState()) === 'detected', 90000, `${shell.id}: inventario con las IA detectadas`);
                     // Solo se ofrece si hay algún agente al que preguntar
                     // (13-11): con agentes, tiene que salir; sin ninguno, no.
                     const agents = await invokeJson('agent_chat_agents');
@@ -14008,7 +16015,7 @@ try {
             throw new Error(`La shell nueva cerró una orden de la anterior: ${JSON.stringify({ abandonedBefore, abandoned })}`);
         }
 
-        recordEvent('command-marks', { results, duration: longDone.duration, passed: true });
+        recordEvent('command-marks', { results, duration: longDone.duration, earlyAdvice, passed: true });
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
         smokeReport.focusedScenario = 'command-marks';
@@ -14218,7 +16225,12 @@ try {
         const activeTitle = () => runScript("return document.querySelector('.tab.active')?.getAttribute('title') ?? '';");
         const renameState = () => runScript(`const input = document.querySelector('[data-testid="tab-rename"]');
             return { open: Boolean(input), focused: Boolean(input) && document.activeElement === input, value: input?.value ?? '',
+                selected: Boolean(input?.value) && input.selectionStart === 0 && input.selectionEnd === input.value.length,
                 draggable: document.querySelector('.tab.active')?.getAttribute('draggable') ?? '' };`);
+        // Listo para teclear: con el foco y el nombre seleccionado. La selección
+        // llega un fotograma después del foco; con el equipo cargado, el
+        // «Suprimir» llegaba antes y no borraba nada (build 91, 5 de 6 veces).
+        const renameReady = async () => { const state = await renameState(); return state.focused && state.selected; };
         const terminalHasFocus = () => runScript("return document.activeElement?.classList.contains('xterm-helper-textarea') ?? false;");
         const openRenameFromPalette = async () => {
             await sendWindowShortcut(['', '', 'p']);
@@ -14226,7 +16238,7 @@ try {
             await request(`/session/${sessionId}/element/${input}/value`, 'POST', { text: 'rename' });
             await waitUntil(() => runScript(`return document.querySelector('[data-testid="command-palette-option"]')?.dataset.paletteId === 'app:renameTab';`), 5000, 'la paleta ofrece renombrar');
             await pressKeys('');
-            await waitUntil(async () => (await renameState()).focused, 5000, 'campo de renombrar abierto desde la paleta');
+            await waitUntil(renameReady, 5000, 'campo de renombrar abierto desde la paleta');
         };
         const expectTabTool = (condition, message) => {
             if (!condition) throw new Error(`Pestañas y salida: ${message}`);
@@ -14250,7 +16262,7 @@ try {
             }],
         });
         await request(`/session/${sessionId}/actions`, 'DELETE');
-        await waitUntil(async () => (await renameState()).focused, 5000, 'campo de renombrar con el foco tras el doble clic');
+        await waitUntil(renameReady, 5000, 'campo de renombrar con el foco tras el doble clic');
         const opened = await renameState();
         expectTabTool(opened.value === original, `el campo debe abrirse con el nombre actual, no con «${opened.value}»`);
         expectTabTool(opened.draggable === 'false', 'la pestaña no se arrastra mientras se escribe');
@@ -14299,7 +16311,7 @@ try {
         });
         await request(`/session/${sessionId}/actions`, 'DELETE');
         await clickWhenReady('[data-testid="tab-menu-rename"]');
-        await waitUntil(async () => (await renameState()).focused, 5000, 'campo de renombrar con el foco desde el menú');
+        await waitUntil(renameReady, 5000, 'campo de renombrar con el foco desde el menú');
         await pressKeys(...'Desde el menu', '\uE007');
         await waitUntil(async () => await activeTitle() === 'Desde el menu', 5000, 'nombre puesto desde el menú de la pestaña');
         await openRenameFromPalette();
@@ -17432,6 +19444,48 @@ try {
         cursor: bannerPromptSnapshot?.cursor ?? null,
         passed: true,
     });
+    // Una sola línea de prompt por orden interna (14-12, Romen): el Intro que
+    // da a la orden su fila dejaba otro prompt vacío debajo y se veían dos
+    // seguidos. La respuesta sustituye ese prompt: apagado «Dejar a la vista
+    // la línea», encima de «Banner:» va la orden atenuada y, encima, un solo
+    // prompt; encendido, la orden detrás de su prompt y justo debajo la
+    // respuesta.
+    const barePrompt = (text) => /^(PS )?[A-Za-z]:\\[^>]*>$/u.test(text ?? '');
+    const rowsAboveBanner = (snapshot) => {
+        const rows = snapshot.rows.map((row) => row.text.trim()).filter(Boolean);
+        const index = rows.findLastIndex((text) => text.startsWith('Banner:'));
+        return index < 0 ? null : rows.slice(Math.max(0, index - 3), index).reverse();
+    };
+    const offAbove = rowsAboveBanner(bannerPromptSnapshot);
+    if (!offAbove || offAbove[0] !== ':banner' || (barePrompt(offAbove[1]) && barePrompt(offAbove[2]))) {
+        await captureScreenshot('banner-prompt-doble');
+        throw new Error(`Tras :banner salen dos prompts seguidos (o falta la orden atenuada): ${JSON.stringify(offAbove)}`);
+    }
+    await sendTerminalLine(':set keep-action-command-line on');
+    await sendTerminalLine(':banner');
+    let onAbove;
+    let singlePromptCapture;
+    try {
+        await waitUntil(async () => {
+            const snapshot = await activeTerminalRowSnapshot();
+            const text = snapshot.rows.map((row) => row.text).join('\n');
+            onAbove = rowsAboveBanner(snapshot);
+            return text.includes('Banner:') && Boolean(onAbove?.[0]?.endsWith('>:banner'));
+        }, 10000, ':banner con la orden a la vista y la respuesta justo debajo');
+        singlePromptCapture = await captureScreenshot('banner-un-solo-prompt');
+    } catch (error) {
+        await captureScreenshot('banner-linea-a-la-vista-doble');
+        throw new Error(`Con «Dejar a la vista la línea», :banner no queda en una sola línea de prompt: ${JSON.stringify(onAbove)}`, { cause: error });
+    } finally {
+        await sendTerminalLine(':set keep-action-command-line off');
+    }
+    recordEvent('internal-command-single-prompt', {
+        off: offAbove,
+        on: onAbove,
+        capture: 'banner-un-solo-prompt',
+        capturePath: singlePromptCapture,
+        passed: true,
+    });
     const cursorFallback = bannerPromptSnapshot?.cursor;
     const fallbackPainted = cursorFallback
         && (cursorFallback.fallbackBackgroundColor !== 'rgba(0, 0, 0, 0)'
@@ -18772,8 +20826,18 @@ try {
     const secondSection = (await findAll(dependencySectionSelector))[1];
         await click((await findAllWithin(secondSection[elementKey], 'summary'))[0][elementKey]);
     await waitUntil(async () => Boolean(await property((await findAll(dependencySectionSelector))[1][elementKey], 'open')), 3000, 'apertura de la segunda sección');
+    // El panel cierra la otra lista en el evento `toggle`, que el navegador
+    // despacha después del clic: contar justo tras pulsar veía 2 abiertas con
+    // el equipo cargado (build 89, «Acordeón exclusivo de grupos falló: 2
+    // abiertas»). Se espera a que quede una y, si no llega, se informa igual.
+    const countOpen = async (elements) => {
+        let open = 0;
+        for (const element of elements) if (Boolean(await property(element[elementKey], 'open'))) open += 1;
+        return open;
+    };
     let openSectionCountVerified = 0;
-    for (const section of await findAll(dependencySectionSelector)) if (Boolean(await property(section[elementKey], 'open'))) openSectionCountVerified += 1;
+    await waitUntil(async () => (openSectionCountVerified = await countOpen(await findAll(dependencySectionSelector))) === 1,
+        3000, 'una sola sección abierta').catch(() => {});
     if (openSectionCountVerified !== 1) throw new Error(`Acordeón exclusivo de secciones falló: ${openSectionCountVerified} abiertas`);
 
     let openSection = null;
@@ -18788,7 +20852,8 @@ try {
         if (!secondGroup) throw new Error('No se pudo localizar el segundo grupo de Dependencias');
         await click((await findAllWithin(secondGroup[elementKey], 'summary'))[0][elementKey]);
         let openGroupCount = 0;
-        for (const group of await findAllWithin(openSection, '[data-testid="dependency-group"]')) if (Boolean(await property(group[elementKey], 'open'))) openGroupCount += 1;
+        await waitUntil(async () => (openGroupCount = await countOpen(await findAllWithin(openSection, '[data-testid="dependency-group"]'))) === 1,
+            3000, 'un solo grupo abierto').catch(() => {});
         if (openGroupCount !== 1) throw new Error(`Acordeón exclusivo de grupos falló: ${openGroupCount} abiertas`);
     }
     await captureScreenshot('listas-exclusivas');
@@ -18973,24 +21038,12 @@ try {
     // salidas de CMD que cabe entero en el viewport, evitando confundir una
     // línea legítimamente desplazada al historial con texto perdido.
     await sendTerminalLine('clear');
-    if (process.platform === 'win32') {
-        // No teclear las líneas largas mediante WebDriver: en Windows el envío
-        // de cientos de teclas puede solaparse con el eco de ConPTY y dejar
-        // parte del siguiente comando dentro del anterior. El proceso escribe
-        // las mismas líneas en stdout desde un script temporal; la prueba sigue
-        // cubriendo el reflow del buffer real de xterm sin depender del teclado.
-        const escapedLines = REFLOW_SHELL_LINES.map((line) => line.replaceAll("'", "''"));
-        await writeFile(reflowSimulationScriptPath, [
-            ...escapedLines.map((line) => `Write-Output '${line}'`),
-            '',
-        ].join('\n'), 'utf8');
-        const scriptPath = reflowSimulationScriptPath.replaceAll('"', '""');
-        await sendTerminalLine(`powershell.exe -NoLogo -NoProfile -File "${scriptPath}"`);
-    } else {
-        const scriptPath = reflowSimulationScriptPath;
-        await writeFile(scriptPath, posixPrintfLinesScript(REFLOW_SHELL_LINES), 'utf8');
-        await sendTerminalLine(`/bin/sh ${quotePosixShellArgument(scriptPath)}`);
-    }
+    // No teclear las líneas largas mediante WebDriver: en Windows el envío de
+    // cientos de teclas puede solaparse con el eco de ConPTY y dejar parte del
+    // siguiente comando dentro del anterior. La shell escribe las mismas líneas
+    // en stdout desde un archivo temporal; la prueba sigue cubriendo el reflow
+    // del buffer real de xterm sin depender del teclado.
+    await sendTerminalLine(await printLinesCommand(REFLOW_SHELL_LINES));
     await assertTerminalFragmentsIntact('salidas largas de shell antes de dividir', REFLOW_SHELL_LINES);
     await clickPaneControl('mouse-pane-transition');
     await waitUntil(
@@ -19141,18 +21194,7 @@ try {
     let reclaimOutputSummary = [];
     let reclaimTerminalTail = '';
     let reclaimOutputViewportText = '';
-    let reclaimScriptCommand;
-    if (process.platform === 'win32') {
-        await writeFile(reflowSimulationScriptPath, [
-            ...reclaimOutputLines.map((line) => `Write-Output '${line.replaceAll("'", "''")}'`),
-            '',
-        ].join('\n'), 'utf8');
-        const scriptPath = reflowSimulationScriptPath.replaceAll('"', '""');
-        reclaimScriptCommand = `powershell.exe -NoLogo -NoProfile -File "${scriptPath}"`;
-    } else {
-        await writeFile(reflowSimulationScriptPath, posixPrintfLinesScript(reclaimOutputLines), 'utf8');
-        reclaimScriptCommand = `/bin/sh ${quotePosixShellArgument(reflowSimulationScriptPath)}`;
-    }
+    const reclaimScriptCommand = await printLinesCommand(reclaimOutputLines);
     await sendTerminalLine(reclaimScriptCommand, horizontalCell);
     try {
         await waitUntil(async () => {
@@ -19735,7 +21777,9 @@ try {
             process.exitCode = 1;
         }
     }
-    await rm(progressSimulationScriptPath, { force: true }).catch(() => {});
+    for (const path of [progressSimulationScriptPath, reflowSimulationScriptPath, reflowSimulationTextPath]) {
+        await rm(path, { force: true }).catch(() => {});
+    }
     // Detener el vídeo mientras WebDriver aún puede capturar la ventana final.
     // Si se elimina primero la sesión, el último fotograma queda congelado en
     // una línea de entrada intermedia aunque la captura final ya tenga el

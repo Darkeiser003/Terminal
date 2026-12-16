@@ -2,6 +2,7 @@
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { docsCorpus, docsFolder } from './lib/docs.mjs';
 
 // Contrato documental ejecutable. No intenta demostrar el comportamiento por
 // sí solo: comprueba que la documentación sigue apuntando a los puntos de
@@ -11,13 +12,13 @@ const root = process.cwd();
 const read = (relative) => readFileSync(resolve(root, relative), 'utf8');
 const failures = [];
 const checks = [];
-const readme = read('README.md');
-// El mapa técnico vive en el README (sección «Mapa de archivos, llamadas y
-// mantenimiento»): es la única documentación publicada junto al código.
-const MAP_HEADING = '## Mapa de archivos, llamadas y mantenimiento';
-const mapStart = readme.indexOf(`${MAP_HEADING}\n`);
-const mapEnd = mapStart >= 0 ? readme.indexOf('\n## ', mapStart + MAP_HEADING.length) : -1;
-const architecture = mapStart >= 0 ? readme.slice(mapStart, mapEnd < 0 ? undefined : mapEnd) : '';
+// La documentación vive en documentacion/ (13-12): el README raíz es su
+// índice. `readme` es todo lo escrito a mano (sin la referencia generada) y el
+// mapa técnico, las páginas de documentacion/arquitectura/mapa-del-codigo.
+const readme = docsCorpus(root);
+const MAP_FOLDER = 'documentacion/arquitectura/mapa-del-codigo';
+const architecture = docsFolder(root, MAP_FOLDER);
+const mapStart = architecture ? 0 : -1;
 const readmeNormalized = readme.replace(/\s+/g, ' ');
 const hasReadme = (marker) => readmeNormalized.includes(marker.replace(/\s+/g, ' '));
 
@@ -39,15 +40,17 @@ const updateUi = read('src/App.svelte');
 const packageUpdates = read('src-tauri/src/updater/package_updates.rs');
 const e2e = read('tests/e2e/smoke.mjs');
 
-check('La documentación técnica vive en README', ['## Arquitectura', '## Contrato IPC', '## Seguridad', '## Pruebas'].every(hasReadme));
-check('README contiene el mapa técnico y lo enlaza desde la introducción',
-    mapStart >= 0 && readme.slice(0, mapStart).includes('](#mapa-de-archivos-llamadas-y-mantenimiento)'));
-check('README no enlaza documentación fuera del repositorio publicado',
+check('La documentación técnica vive en documentacion/', ['## Arquitectura', '## Contrato IPC', '## Seguridad', '## Pruebas'].every(hasReadme));
+check('El README raíz es el índice de documentacion/ y llega al mapa técnico',
+    mapStart >= 0
+    && read('README.md').includes('documentacion/README.md')
+    && read('documentacion/arquitectura/README.md').includes('mapa-del-codigo/README.md'));
+check('La documentación no enlaza nada fuera del repositorio publicado',
     !readme.includes('ARCHITECTURE.md') && !/\]\((?:\.\/)?(?:docs|docs-ia|artifacts)\//u.test(readme));
 check('El mapa mantiene diagramas de arranque, entrada y paneles',
-    ['### Diagrama de arranque y terminal', '### Diagrama de entrada, salida y reflow',
-        '### Diagrama de paneles e IPC', '### Builds, E2E y evidencia']
-        .every((heading) => architecture.includes(heading))
+    ['Diagrama de arranque y terminal', 'Diagrama de entrada, salida y reflow',
+        'Diagrama de paneles e IPC', 'Builds, E2E y evidencia']
+        .every((heading) => architecture.split('\n').some((line) => /^#{2,3} /u.test(line) && line.replace(/^#+ /u, '') === heading))
     && (architecture.match(/```mermaid/g) ?? []).length >= 4);
 const sourceFiles = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
@@ -200,15 +203,58 @@ const DETAILED_FLOWS = [
         'scripts/test-installer.mjs': ['export async function runInstallerTest'],
         'scripts/run-e2e-suite.mjs': ['summary.md', 'summary.json'],
     }],
+    // 12-12: los flujos de esta tanda, para que el diagrama no se quede viejo.
+    ['Órdenes internas y su idioma', {
+        'src/components/TerminalPane.svelte': ['async function runInternal', 'function writeInternal', 'function listShortcuts', 'async function configureUiScale'],
+        'src/App.svelte': ['async function runPaletteEntry'],
+        'src-tauri/src/app/agent_control.rs': ['pub fn classify'],
+        'src-tauri/src/terminal/internal_commands.rs': ['pub fn parse', '"uiScale"', '"keys"'],
+        'src-tauri/src/terminal/aliases.rs': ['pub fn build_help_topic_text'],
+        'src/lib/shortcuts.ts': ['SHORTCUT_DEFINITIONS'],
+        'scripts/verify-i18n.mjs': ['writeInternal'],
+    }],
+    ['Ajustes: guardado automático y aviso del perfil', {
+        'src/components/SettingsPanel.svelte': ['function enqueueSave', 'export function flushPendingSave', 'lastQueuedDraft', 'autoSaveTimer'],
+        'src/App.svelte': ['function considerProfileUpdate', 'fingerprintWhenSettled'],
+        'src/lib/appState.svelte.ts': ['preferencesQueuedSoFar()', 'async preferencesSettled()', 'preferencesSaveQueue'],
+        'src-tauri/src/app/commands.rs': ['pub fn settings_save'],
+    }],
+    ['«Actualizar todo con winget»', {
+        'src-tauri/src/packages/actions.rs': ['const WINGET_UPGRADE_ALL', '$wtRetried', '$wtDeferred', '--upgrade-available', 'Siguen sin actualizar'],
+    }],
+    ['Actualizar por origen', {
+        'src-tauri/src/packages/actions/updates.rs': ['const EVERYTHING_TEMPLATE', 'const MSSTORE_UPGRADE_ALL', 'const CHOCO_UPGRADE_ALL', 'const OFFICIAL_UPGRADE_TEMPLATE', 'const LANG_UPGRADE_TEMPLATE', 'const POSIX_LANGS', 'pub(super) fn windows_update_actions', 'pub(super) fn posix_update_actions'],
+    }],
+    ['gsudo: encontrarlo y repararlo', {
+        'src-tauri/src/platform/windows/elevation.rs': ['pub fn gsudo_path', 'pub fn gsudo_known_location', 'fn gsudo_candidates', 'fn gsudo_in_version_folder'],
+        'src-tauri/src/infrastructure/path_env.rs': ['fn known_install_location'],
+        'src-tauri/src/packages/actions.rs': ['const GSUDO_REPAIR'],
+    }],
+    ['Integración con Windows: pestañas desde fuera', {
+        'src-tauri/src/app/open_contract.rs': ['pub fn parse_cli'],
+        'src-tauri/src/app/external_open.rs': ['pub fn dispatch', 'pub fn send_to_running', 'pub fn handle', 'pub fn apply_in_window', 'fn environment_for', 'fn command_for', 'pub fn apply_startup_request', 'fn launch_elevated'],
+        'src-tauri/src/platform/windows/control_pipe.rs': ['pub fn request'],
+    }],
+    ['La guía de los agentes', {
+        'src-tauri/src/environments/agent_guide.rs': ['pub fn guide', 'pub fn chat_preamble', 'pub fn tab_preamble', 'pub fn tab_args', 'const INTEGRATION', 'fn shortcuts_section'],
+        'src-tauri/src/terminal/aliases.rs': ['pub fn build_help_topic_text'],
+        'src-tauri/src/app/agent_control.rs': ['pub fn run_cli', 'pub fn classify'],
+        'src-tauri/src/lib.rs': ['AGENT_GUIDE_ARG'],
+    }],
 ];
-const detailedStart = readme.indexOf('## Diagramas de flujo detallados');
-const detailedEnd = readme.indexOf('\n## ', detailedStart + 3);
-const detailed = detailedStart >= 0 ? readme.slice(detailedStart, detailedEnd) : '';
-check('README tiene la sección de diagramas de flujo detallados', detailedStart >= 0);
+// Un diagrama por página, en documentacion/arquitectura/diagramas (13-12).
+const detailedLines = docsFolder(root, 'documentacion/arquitectura/diagramas').split('\n');
+check('La documentación tiene los diagramas de flujo detallados', detailedLines.includes('## Diagramas de flujo detallados'));
+/** El apartado de un diagrama: de su encabezado al siguiente de nivel 1 o 2. */
+function diagramSection(heading) {
+    const start = detailedLines.findIndex((line) => /^#{2,3} /u.test(line) && line.replace(/^#+ /u, '') === heading);
+    if (start < 0) return '';
+    let end = start + 1;
+    while (end < detailedLines.length && !/^#{1,2} /u.test(detailedLines[end])) end += 1;
+    return detailedLines.slice(start, end).join('\n');
+}
 for (const [heading, files] of DETAILED_FLOWS) {
-    const at = detailed.indexOf(`### ${heading}\n`);
-    const next = detailed.indexOf('\n### ', at + 4);
-    const section = at >= 0 ? detailed.slice(at, next < 0 ? undefined : next) : '';
+    const section = diagramSection(heading);
     check(`Diagrama «${heading}» presente y en Mermaid`, section.includes('```mermaid'));
     for (const [file, symbols] of Object.entries(files)) {
         const source = read(file);

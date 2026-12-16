@@ -1,5 +1,6 @@
 {
   "all": [
+    "settings.defaultTerminalUsage",
     "agentChat.effort.ultracode",
     "deps.summaryAdb",
     "deps.summaryDocker",
@@ -31,6 +32,9 @@
     "scripts.operation.shell",
     "scripts.operation.vpn",
     "settings.aliasExample",
+    "settings.defaultTerminalWt",
+    "settings.defaultTerminalWterminal",
+    "settings.defaultTerminalWtDev",
     "settings.plugins",
     "settings.reset.banner",
     "settings.shellAssistBashTool",
@@ -76,6 +80,7 @@
     "agentChat.chatN"
   ],
   "en": [
+    "settings.defaultTerminalNo",
     "settings.general",
     "agentChat.mode.auto",
     "agentChat.mode.manual",
@@ -155,6 +160,7 @@
     "tool.gitBash"
   ],
   "it": [
+    "settings.defaultTerminalNo",
     "settings.aiTab",
     "settings.system",
     "action.subgroup.Windows completo",
@@ -217,6 +223,12 @@
     "tool.gitBash"
   ],
   "pt": [
+    "action.wslDistroUnregister",
+    "group.shellAddons",
+    "store.loc.app-scripts.name",
+    "store.entry.ollama",
+    "firstSteps.copy",
+    "firstSteps.copied",
     "settings.aiTab",
     "settings.system",
     "settings.programs",

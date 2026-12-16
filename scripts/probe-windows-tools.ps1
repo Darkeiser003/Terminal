@@ -89,6 +89,37 @@ foreach ($probe in $probes) {
             if ($candidate) { $resolved = $candidate.FullName; break }
         }
     }
+    if (-not $resolved) {
+        # 06-12: con la carpeta propia (`winget --location`) o una carpeta
+        # elegida en el instalador, MariaDB, PostgreSQL, R, OpenVPN y QEMU no
+        # están en Program Files ni en el PATH: la build los daba por no
+        # instalados. WTerminal los encuentra por la carpeta que registró su
+        # instalador (`packages::program_paths`); la sonda, igual.
+        $prefix = switch ($probe.Name) {
+            'MariaDB' { 'MariaDB ' } 'PostgreSQL' { 'PostgreSQL ' } 'R' { 'R for Windows' }
+            'OpenVPN' { 'OpenVPN' } 'QEMU' { 'QEMU' } 'MySQL' { 'MySQL Server ' } default { $null }
+        }
+        if ($prefix) {
+            if (-not $script:uninstallEntries) {
+                $script:uninstallEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue)
+            }
+            $exeName = [IO.Path]::GetFileName($probe.Exe)
+            if (-not [IO.Path]::GetExtension($exeName)) { $exeName += '.exe' }
+            $roots = @($script:uninstallEntries | Where-Object { "$($_.DisplayName)".StartsWith($prefix) } | ForEach-Object {
+                if ($_.InstallLocation) { "$($_.InstallLocation)".Trim('"') }
+                if ($_.DisplayIcon) { $icon = Split-Path ("$($_.DisplayIcon)" -split ',')[0].Trim('"'); $icon; Split-Path $icon }
+            })
+            if ($env:WTERMINAL_PROGRAMS) { $roots += Get-ChildItem -LiteralPath $env:WTERMINAL_PROGRAMS -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName }
+            foreach ($root in ($roots | Where-Object { $_ })) {
+                foreach ($candidate in @((Join-Path $root "bin\$exeName"), (Join-Path $root $exeName))) {
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $resolved = $candidate; break }
+                }
+                if ($resolved) { break }
+            }
+        }
+    }
     if (-not $resolved) { $missing.Add($probe.Name); continue }
     if ($probe.DetectOnly) { $passed.Add($probe.Name); continue }
     $output = (& $resolved @($probe.Args) 2>&1 | Out-String)

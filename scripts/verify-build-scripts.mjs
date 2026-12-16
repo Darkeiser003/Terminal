@@ -10,6 +10,8 @@ const patchedGtkHook = patchGtkHook(sampleGtkHook);
 const files = {
     linux: await readFile(resolve(root, 'linux/build.sh'), 'utf8'),
     linuxWindows: await readFile(resolve(root, 'linux/build-windows.sh'), 'utf8'),
+    devMenuPs1: await readFile(resolve(root, 'build-tools/build.ps1'), 'utf8'),
+    devMenuSh: await readFile(resolve(root, 'build-tools/build.sh'), 'utf8'),
     tauriConfig: await readFile(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'),
     cargoManifest: await readFile(resolve(root, 'src-tauri/Cargo.toml'), 'utf8'),
     windows: await readFile(resolve(root, 'windows/build.ps1'), 'utf8'),
@@ -172,6 +174,7 @@ const checks = [
     ['Windows compila las pruebas con depuración ligera y sin caché incremental', files.windows.includes("$env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'") && files.windows.includes("$env:CARGO_INCREMENTAL = '0'") && files.windows.includes('$env:CARGO_PROFILE_DEV_DEBUG = $previousDevDebug')],
     ['Windows instala 7-Zip y ffmpeg al principio si faltan', files.windows.includes('function Find-SevenZip') && files.windows.includes('7zip.7zip') && files.windows.includes('function Find-Ffmpeg') && files.windows.includes('Gyan.FFmpeg.Essentials')],
     ['El instalador NSIS lleva imágenes, idiomas y ganchos, y el desinstalador limpia el perfil salvo en actualizaciones', files.installerConfig.includes('"installerHooks": "windows/installer/hooks.nsh"') && files.installerConfig.includes('"sidebarImage"') && files.installerConfig.includes('"displayLanguageSelector": true') && files.installerHooks.includes('--wterminal-uninstall-cleanup') && files.installerHooks.includes('$UpdateMode <> 1') && files.installerHooks.includes('$DeleteAppDataCheckboxState = 1') && files.platformMod.includes('pub const UNINSTALL_CLEANUP_ARG: &str = "--wterminal-uninstall-cleanup"')],
+    ['El desinstalador solo quita del entorno las herramientas de la carpeta propia si se borra', files.installerHooks.includes('${If} $DeleteStoreCheckboxState = 1') && files.installerHooks.includes('--wterminal-uninstall-cleanup --wterminal-delete-store') && files.platformMod.includes('pub const UNINSTALL_DELETE_STORE_ARG: &str = "--wterminal-delete-store"') && files.platformMod.includes('first_run::store_deletions()')],
     ['El menú avisa si la release de release\\ es anterior al código', files.menuPs1.includes('function Show-ReleaseFreshness') && files.menuPs1.includes('release\\SHA256SUMS.txt') && files.menuPs1.includes('Recompila antes de probarla o publicarla')],
     ['Windows solo elige rust-lld con bibliotecas MSVC/SDK y lo exporta a Cargo', files.windows.includes("@('kernel32.lib', 'msvcrt.lib')") && files.windows.includes('(Get-RustLldPath) -and (Test-MSVCImportLibraries)') && files.windows.includes('$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $rustLld')],
     ['WinGet evita falsos fallos por consultas concurrentes y reintenta tras actualizar la fuente', files.winget.includes('LTERMINAL_WINGET_CONCURRENCY') && files.winget.includes('?? 1') && files.winget.includes("source', 'update")],
@@ -260,11 +263,13 @@ const checks = [
     ['Build Linux puede iniciar pruebas Windows cruzadas', files.linux.includes('--cross-windows') && files.linux.includes('build-windows.sh')],
     ['La build Linux propaga el perfil rápido a Windows cruzado', files.linux.includes('FAST_BUILD') && files.linux.includes('cross_args+=(--fast)')],
     ['Build Windows nativa copia WebView2Loader', files.windows.includes("@('WebView2Loader.dll')")],
+    ['Build Windows nativa compila y empaqueta el proxy del traspaso de consolas', files.windows.includes("Invoke-Native 'node' @('scripts/build-handoff-proxy.mjs')") && files.windows.includes("$payload += 'WTerminalHandoffProxy.dll'")],
     ['Build Windows nativa copia todos los recursos declarados', files.windows.includes('bundle.resources') && files.windows.includes('resourceCount') && files.windows.includes('Copy-Item $source $destination')],
     ['Cargo y Tauri publican el mismo binario wterminal', /\[\[bin\]\][\s\S]*?name\s*=\s*"wterminal"/.test(files.cargoManifest) && files.tauriConfig.includes('"mainBinaryName": "wterminal"')],
     ['Build Windows cruzada resuelve recursos desde src-tauri y bloquea escapes del proyecto', files.linuxWindows.includes('realpath -e -- "$TAURI_DIR/$source"') && files.linuxWindows.includes('"$PROJECT_ROOT"/*') && files.linuxWindows.includes("*'\\'*)") && files.linuxWindows.includes('cp "$resource_source" "$RELEASE_DIR/$destination"')],
     ['Build Windows cruzada permite avisos legales en la raíz declarados como ../', files.tauriConfig.includes('"../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"')],
     ['Build Windows nativa encuentra WebView2Loader de Cargo', files.windows.includes('webview2-com-sys-') && files.windows.includes('out\\\\x64') && files.windows.includes('Get-ChildItem')],
+    ['Build Windows nativa encuentra WebView2Loader con los dos formatos del build-dir de Cargo', files.windows.includes('webview2-com-sys(-[^\\\\]+|\\\\[^\\\\]+)\\\\out\\\\x64')],
     ['Windows importa el entorno MSVC completo antes de Cargo', files.windows.includes('VsDevCmd.bat') && files.windows.includes('$env:ComSpec') && files.windows.includes('/d /s /c') && files.windows.includes('&& set') && files.windows.includes("Test-Command 'cl.exe'")],
     ['Build Windows fija el directorio de trabajo y el log del smoke', files.windows.includes('-WorkingDirectory $distDir') && files.windows.includes('$env:LTERMINAL_LOG_FILE = $logPath')],
     ['Build Windows no corta la batería ante una sonda fallida', files.windows.includes('$failedProbes') && files.windows.includes('se continúa para no ocultar')],
@@ -344,6 +349,15 @@ const checks = [
     ['Windows aísla las descargas y usa un runtime LTS compatible en un temporal propio', files.windows.includes('wterminal-build-$PID-') && files.windows.includes("$nodeFallbackVersion = '22.22.2'") && files.windows.includes('node-v$nodeFallbackVersion-x64.msi') && files.windows.includes("Join-Path $script:BuildTempDir 'rustup-init.exe'") && files.windows.includes('Remove-Item -LiteralPath $script:BuildTempDir -Recurse -Force') && files.cleanerPs1.includes("'winslim-terminal-build-*'") && files.cleanerSh.includes('winslim-terminal-build-*')],
     ['Windows reconoce cargo fuera del PATH y el registro obsoleto de Rustup en WinGet antes de instalar', files.windows.includes("Join-Path $cargoHome 'bin\\cargo.exe'") && files.windows.includes('$wingetStaleRustup') && files.windows.includes('-not $wingetStaleRustup')],
     ['Linux valida que la sesión gráfica sea accesible', files.linux.includes('graphical_session_available') && files.linux.includes('xdpyinfo')],
+    // 13-12: el menú de desarrollo y la build cruzada pedían `--bin
+    // winslim-terminal`, un binario que ya no existe (se llama `wterminal`).
+    ['Cada `--bin` de los scripts es el binario que declara Cargo.toml', (() => {
+        const bin = files.cargoManifest.match(/\[\[bin\]\]\s*\nname\s*=\s*"([^"]+)"/)?.[1];
+        const used = [files.devMenuPs1, files.devMenuSh, files.linuxWindows, files.windows, files.linux]
+            .map((text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n'))
+            .flatMap((text) => [...text.matchAll(/--bin['"]?(?:,\s*['"]|\s+)([A-Za-z0-9_-]+)/g)].map((match) => match[1]));
+        return bin === 'wterminal' && used.length >= 5 && used.every((name) => name === bin);
+    })()],
     ['Linux elimina binarios cruzados antes de empaquetar', files.linux.includes('com.winslim.terminal') && files.linux.includes('stale_binary')],
     ['Linux limpia metadata cruzada del AppDir antes de empaquetar', files.linux.includes('STALE_APPDIR') && files.linux.includes('stale_appdir_file') && files.linux.includes('com.winslim.terminal.metainfo.xml')],
     ['Linux limpia metadata cruzada también durante la recuperación', files.linux.includes('APPDIR_RECOVERY/usr/share/metainfo/com.winslim.terminal.metainfo.xml')],

@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Informe de la versión de WTerminal: lo genera scripts/build-report.mjs con los datos dentro; no carga nada de fuera. -->
+<!--PENDIENTES-->
+<title>WTerminal · informe de la versión</title>
+<style>
+/* Layout: una columna de lectura. Arriba, qué es la versión y qué cubre el
+   informe; luego lo que se explica (funciones, ajustes, pruebas) y al final la
+   evidencia (fases, resultados, vídeos, diagramas, archivos). */
+:root {
+  --bg: #f3f4f5; --surface: #ffffff; --surface-alt: #eceef0; --border: #d6d9dd;
+  --text: #1c1e21; --muted: #5c6168; --accent: #48525d; --accent-soft: #e2e5e9;
+  --ok: #1d8a77; --bad: #c03b49; --warn: #9a6c12; --warn-soft: #fbf3df; --bar: #48525d;
+  --font-text: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0d0d0d; --surface: #161616; --surface-alt: #1e1e1e; --border: #333333;
+  --text: #d4d4d4; --muted: #8b8f94; --accent: #b8bec6; --accent-soft: #2a2d31;
+  --ok: #4ec9b0; --bad: #e06c75; --warn: #e5c07b; --warn-soft: #2b2416; --bar: #b8bec6; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0d0d0d; --surface: #161616; --surface-alt: #1e1e1e; --border: #333333;
+  --text: #d4d4d4; --muted: #8b8f94; --accent: #b8bec6; --accent-soft: #2a2d31;
+  --ok: #4ec9b0; --bad: #e06c75; --warn: #e5c07b; --warn-soft: #2b2416; --bar: #b8bec6; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--text); font: 15px/1.6 var(--font-text); margin: 0;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 28px 64px; display: grid; gap: 44px; }
+h1, h2, h3, h4 { text-wrap: balance; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+h1 { font-size: 30px; line-height: 1.2; }
+h2 { font-size: 22px; }
+h3 { font-size: 16.5px; }
+h4 { font-size: 14px; }
+p { margin: 0; max-width: 78ch; }
+a { color: var(--accent); }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+.muted { color: var(--muted); }
+.label { font: 600 11px/1.3 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+header.top { display: grid; gap: 14px; }
+.verdict { display: inline-flex; align-items: center; gap: 8px; font: 600 13px var(--font-mono); padding: 4px 10px; border-radius: 4px; border: 1px solid currentColor; width: fit-content; }
+.verdict.ok { color: var(--ok); } .verdict.bad { color: var(--bad); }
+.verdict::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.byline { font-size: 15px; color: var(--muted); }
+.byline a { color: var(--text); font-weight: 600; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 14px; }
+.lead { font-size: 16.5px; max-width: 80ch; }
+nav.toc { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
+nav.toc a { text-decoration: none; border-bottom: 1px solid var(--border); }
+section { display: grid; gap: 14px; min-width: 0; scroll-margin-top: 12px; }
+section > header { display: grid; gap: 6px; }
+.box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; display: grid; gap: 10px; min-width: 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 16px 18px; display: grid; gap: 10px; min-width: 0; scroll-margin-top: 12px; }
+.card h3 { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.card .doc { font: 12px var(--font-mono); white-space: nowrap; }
+.card .what { color: var(--muted); }
+ol.steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
+ol.steps li { max-width: 76ch; }
+ul.plain { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+ul.plain li { max-width: 80ch; }
+.pending { background: var(--warn-soft); color: var(--warn); border: 1px dashed var(--warn); border-radius: 4px; padding: 1px 6px; font-size: 13.5px; }
+.banner { background: var(--warn-soft); border: 1px solid var(--warn); border-radius: 6px; padding: 12px 16px; display: grid; gap: 6px; }
+.banner b { color: var(--warn); }
+.cover { border-left: 3px solid var(--accent); }
+details.more > summary { cursor: pointer; font-size: 13.5px; color: var(--accent); }
+details.more[open] > summary { margin-bottom: 8px; }
+.incl { display: grid; gap: 6px; margin: 0; padding-left: 18px; font-size: 14px; }
+.incl .muted { font-size: 13.5px; }
+.gantt { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; display: grid; gap: 6px; overflow-x: auto; }
+.grow { display: grid; grid-template-columns: 150px 1fr 92px; align-items: center; gap: 10px; min-width: 560px; font-size: 13px; }
+.grow .name { font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grow .track { position: relative; height: 14px; background: var(--surface-alt); border-radius: 3px; }
+.grow .bar { position: absolute; top: 0; bottom: 0; background: var(--bar); border-radius: 3px; min-width: 2px; }
+.grow .bar.bad { background: var(--bad); }
+.grow .dur { font-family: var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.axis { display: grid; grid-template-columns: 150px 1fr 92px; gap: 10px; min-width: 560px; }
+.axis .ticks { position: relative; height: 16px; font: 11px var(--font-mono); color: var(--muted); }
+.axis .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.suite { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.suite > summary { list-style: none; cursor: pointer; padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.suite > summary::-webkit-details-marker { display: none; }
+.suite > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.suite > summary h3::before { content: "▸ "; color: var(--muted); }
+.suite[open] > summary h3::before { content: "▾ "; }
+.suite .explain { padding: 0 16px 14px; display: grid; gap: 8px; }
+.suite .explain p { font-size: 14.5px; }
+.pill { font: 600 12px var(--font-mono); padding: 2px 8px; border-radius: 3px; background: var(--accent-soft); font-variant-numeric: tabular-nums; }
+.pill.ok { color: var(--ok); } .pill.bad { color: var(--bad); } .pill.skip { color: var(--muted); }
+.tablewrap { overflow-x: auto; border-top: 1px solid var(--border); }
+.tablebox { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font: 600 11px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: var(--surface-alt); position: sticky; top: 0; }
+td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+td.st { width: 28px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+.dot.bad { background: var(--bad); }
+.dot.skip { background: var(--muted); }
+td .sum { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+details.caps { margin-top: 6px; }
+details.caps > summary { cursor: pointer; font-size: 12.5px; color: var(--accent); }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 10px; }
+figure { margin: 0; display: grid; gap: 4px; min-width: 0; }
+.thumbs figure button.shot { padding: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-alt); cursor: zoom-in; display: block; overflow: hidden; }
+.thumbs figure button.shot:focus-visible { outline: 2px solid var(--accent); }
+.thumbs figure img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; }
+figcaption { font: 11.5px/1.35 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+figcaption b { color: var(--text); font-weight: 600; }
+button.link, button.play { font: 600 12px var(--font-mono); background: var(--accent-soft); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+button.play::before { content: "▶ "; }
+button.ts { font: 13px var(--font-mono); color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; font-variant-numeric: tabular-nums; }
+.timeline { display: grid; grid-template-columns: 72px 1fr 92px; gap: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.timeline > div { padding: 7px 12px; border-bottom: 1px solid var(--border); font-size: 13.5px; min-width: 0; }
+.timeline .d { font-family: var(--font-mono); color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.grid5 { display: grid; grid-template-columns: minmax(0, 1fr) repeat(var(--runs, 5), 38px); gap: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; font-size: 13px; }
+.grid5 > div { padding: 6px 10px; border-bottom: 1px solid var(--border); display: flex; align-items: center; min-width: 0; }
+.grid5 > div.c { justify-content: center; padding: 6px 0; }
+.grid5 .h { font: 600 11px var(--font-mono); color: var(--muted); background: var(--surface-alt); }
+.cell { width: 16px; height: 16px; border-radius: 3px; background: var(--ok); }
+.cell.bad { background: var(--bad); }
+.diagram { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 16px 18px; display: grid; gap: 10px; min-width: 0; }
+/* Entero, sin scroll interior (14-12: «ni siquiera se ven enteros»). */
+.diagram .canvas { overflow-x: auto; background: #fff; border-radius: 6px; padding: 10px; border: 1px solid var(--border); }
+.diagram .canvas img { display: block; max-width: 100%; height: auto; margin: 0 auto; cursor: zoom-in; }
+.diagram .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; align-items: baseline; }
+dialog { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 12px; max-width: min(96vw, 1400px); }
+dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
+#viewer-img { display: block; width: min(90vw, 1000px); height: auto; }
+#diagram-view .canvas { overflow: auto; max-height: 82vh; max-width: 92vw; background: #fff; border-radius: 4px; }
+#diagram-view img { display: block; max-width: none; }
+#player video { display: block; width: min(90vw, 1200px); max-height: 78vh; background: #000; border-radius: 4px; }
+#player-msg { margin-top: 8px; max-width: 90ch; }
+#player-msg:empty { display: none; }
+dialog .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-top: 8px; font: 12px var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+dialog button { font: 600 12px var(--font-mono); background: var(--accent-soft); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+.loading { color: var(--muted); font-family: var(--font-mono); }
+@media (max-width: 640px) { h1 { font-size: 24px; } .timeline { grid-template-columns: 58px 1fr 70px; } .cards { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <header class="top">
+    <span class="label">WTerminal</span>
+    <h1 id="title">Informe de la versión</h1>
+    <p class="loading" id="loading">Cargando los datos…</p>
+  </header>
+</div>
+
+<dialog id="viewer" aria-label="Captura ampliada">
+  <img id="viewer-img" alt="">
+  <div class="row"><span id="viewer-cap"></span><button type="button" data-close>Cerrar</button></div>
+</dialog>
+<dialog id="diagram-view" aria-label="Diagrama a tamaño completo">
+  <div class="canvas"><img id="diagram-img" alt=""></div>
+  <div class="row"><span id="diagram-cap"></span><button type="button" data-close>Cerrar</button></div>
+</dialog>
+<dialog id="player" aria-label="Vídeo de la prueba">
+  <video id="player-video" controls preload="metadata"></video>
+  <p id="player-msg" class="muted"></p>
+  <div class="row"><span id="player-cap"></span><button type="button" data-close>Cerrar</button></div>
+</dialog>
+
+<!--DATOS-->
+<script>
+const SUITE_NAMES = {
+  focused: 'Enfocadas', video: 'Recorrido completo con vídeo', downloads: 'Descargas',
+  'dependency-audit': 'Auditoría de Entorno y dependencias', installer: 'Instalador', components: 'Componentes (Clink, PSReadLine)',
+  distribution: 'Formas de distribución', nuevas: 'Pruebas nuevas', 'admin-actions': 'Acciones de administrador de verdad (gsudo)',
+  compilar: 'Recorrido completo dentro de «compilar»', intermitentes: 'Intermitentes',
+  'entornos-opcionales': 'Entornos que el recorrido omite (opcional)', destructiva: 'Acciones destructivas (opcional)',
+  'destructiva-tras-reinicio': 'Acciones destructivas tras el reinicio (opcional)',
+};
+const STAGE_NAMES = {
+  desinstalar: 'desinstalar', comprobar: 'comprobar', compilar: 'compilar y firmar', focused: 'enfocadas', video: 'vídeo',
+  downloads: 'descargas', 'dependency-audit': 'dependencias', installer: 'instalador', components: 'componentes',
+  distribution: 'distribución', nuevas: 'nuevas', 'admin-actions': 'administrador', instalar: 'instalar', intermitentes: 'intermitentes',
+  'entornos-opcionales': 'entornos opcionales', destructiva: 'destructiva', 'destructiva-tras-reinicio': 'tras el reinicio',
+};
+const PENDING = 'RELLENAR';
+const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const isPending = (value) => typeof value === 'string' && value.trimStart().startsWith(PENDING);
+/** Texto escrito a mano: se escapa y se admiten `código` y **negrita**. Un
+ *  campo sin rellenar se ve marcado, con lo que hay que poner. */
+function md(text) {
+  if (isPending(text)) return `<span class="pending">Por rellenar: ${esc(String(text).replace(/^\s*RELLENAR:?\s*/, ''))}</span>`;
+  return esc(text).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+}
+function dur(ms) {
+  if (ms == null) return '—';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return r ? `${m} min ${r} s` : `${m} min`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  return mm ? `${h} h ${mm} min` : `${h} h`;
+}
+function mmss(ms) {
+  if (ms == null || ms < 0) return '0:00';
+  const s = Math.round(ms / 1000), m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+const bytes = (n) => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n > 1024 ? `${(n / 1024).toFixed(0)} KB` : `${n} B`;
+const time = (iso) => iso ? iso.replace('T', ' ').slice(0, 16) : '—';
+const slug = (text) => String(text).toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+let THUMBS = {};
+let DATA = null;
+
+/** Ruta relativa al vídeo: en la carpeta de adjuntos, al lado de la página. */
+function videoPath(scenario) {
+  if (!DATA.attachmentsFolder || !scenario.video?.file) return null;
+  return [DATA.attachmentsFolder, ...scenario.folder.split('/'), scenario.video.file].map(encodeURIComponent).join('/');
+}
+const videoButton = (scenario, ms, text) => {
+  const path = videoPath(scenario);
+  if (!path) return text ?? '';
+  return `<button type="button" class="${text ? 'ts' : 'play'}" data-video="${esc(path)}" data-at="${Math.max(0, Math.floor((ms ?? 0) / 1000))}" data-cap="${esc(scenario.title)}">${text ?? 'Ver vídeo'}</button>`;
+};
+
+function figures(captures, scenario) {
+  const withVideo = Boolean(scenario.video);
+  return `<div class="thumbs">${captures.map((c) => {
+    const src = c.thumb && THUMBS[c.thumb];
+    const at = withVideo && c.videoMs != null ? `${videoButton(scenario, c.videoMs, mmss(c.videoMs))} · ` : '';
+    const img = src ? `<button type="button" class="shot" data-thumb="${esc(c.thumb)}" data-cap="${esc((withVideo && c.videoMs != null ? mmss(c.videoMs) + ' · ' : '') + (DATA.attachmentsFolder ? `${DATA.attachmentsFolder}/${scenario.folder}/capturas/${c.file}` : c.file))}"><img loading="lazy" src="${src}" alt="${esc(c.label)}"></button>` : '';
+    return `<figure>${img}<figcaption>${at}${esc(c.label)}</figcaption></figure>`;
+  }).join('')}</div>`;
+}
+
+function gantt(stages) {
+  const rows = stages.filter((s) => s.startedAt && s.durationMs != null && s.stage !== 'veredicto');
+  if (!rows.length) return '';
+  const t0 = Math.min(...rows.map((s) => Date.parse(s.startedAt)));
+  const t1 = Math.max(...rows.map((s) => Date.parse(s.startedAt) + s.durationMs));
+  const span = Math.max(1, t1 - t0);
+  const step = span > 3 * 3600e3 ? 3600e3 / 2 : span > 3600e3 ? 15 * 60e3 : 10 * 60e3;
+  let ticks = '';
+  for (let t = 0; t <= span; t += step) ticks += `<span style="left:${(t / span) * 100}%">${t === 0 ? '0' : dur(t)}</span>`;
+  return `<div class="gantt" role="img" aria-label="Duración de cada fase de la build">
+    ${rows.map((s) => {
+      const left = ((Date.parse(s.startedAt) - t0) / span) * 100;
+      const width = (s.durationMs / span) * 100;
+      return `<div class="grow"><span class="name" title="${esc(s.stage)}">${esc(STAGE_NAMES[s.stage] ?? s.stage)}</span>
+        <span class="track"><span class="bar ${s.code === 0 ? '' : 'bad'}" style="left:${left}%;width:${width}%"></span></span>
+        <span class="dur">${dur(s.durationMs)}</span></div>`;
+    }).join('')}
+    <div class="axis"><span></span><span class="ticks">${ticks}</span><span></span></div>
+  </div>`;
+}
+
+const steps = (items) => Array.isArray(items) && items.length ? `<ol class="steps">${items.map((s) => `<li>${md(s)}</li>`).join('')}</ol>` : '';
+const docLink = (doc) => {
+  if (!doc) return '';
+  const href = DATA.repository ? `${DATA.repository.replace(/\.git$/, '')}/blob/main/${doc}` : null;
+  const name = doc.replace(/^documentacion\//, '').replace(/\/README\.md$|\.md$/, '');
+  return href ? `<a class="doc" href="${esc(href)}" title="${esc(doc)}">guía › ${esc(name)}</a>` : `<span class="doc muted">${esc(doc)}</span>`;
+};
+
+/** Funciones: todas las de WTerminal, explicadas (la 1.0.0 es la primera). */
+function functionsSection(c) {
+  if (!c?.functions?.length) return '';
+  const cards = c.functions.map((f) => `<article class="card" id="f-${esc(slug(f.id))}">
+      <h3><span>${esc(f.title)}</span>${docLink(f.doc)}</h3>
+      ${f.what ? `<p class="what">${md(f.what)}</p>` : ''}
+      <p>${md(f.purpose)}</p>
+      ${Array.isArray(f.steps) && f.steps.length ? `<div><h4>Cómo se usa</h4>${steps(f.steps)}</div>` : ''}
+      ${f.includes?.length ? `<details class="more"><summary>Lo que abarca (${f.includes.length})</summary><ul class="incl">${f.includes.map((i) => `<li><b>${esc(i.title)}</b>${i.summary ? ` <span class="muted">· ${md(i.summary)}</span>` : ''}</li>`).join('')}</ul></details>` : ''}
+    </article>`).join('');
+  return `<section id="funciones"><header><h2>Funciones</h2><p class="muted">${c.first ? 'Es la primera versión: estas son todas las funciones de WTerminal, qué hace cada una y cómo se usa. Desde la siguiente, un apartado «Nuevas» contará lo que cambie.' : 'Todas las funciones de WTerminal, qué hace cada una y cómo se usa.'} Cada tarjeta enlaza a su página de la guía, con el detalle completo.</p>
+    <nav class="toc" aria-label="Funciones">${c.functions.map((f) => `<a href="#f-${esc(slug(f.id))}">${esc(f.title)}</a>`).join('')}</nav></header>
+    <div class="cards">${cards}</div></section>`;
+}
+
+function newsSection(c) {
+  if (!c || c.first || !c.news?.length) return '';
+  return `<section id="nuevas"><header><h2>Nuevas en esta versión</h2></header><div class="cards">${c.news.map((n) => `<article class="card"><h3>${md(n.title)}</h3><p>${md(n.explanation)}</p>${steps(n.steps)}</article>`).join('')}</div></section>`;
+}
+
+function settingsSection(c) {
+  const s = c?.settings;
+  if (!s) return '';
+  const tabs = s.tabs.map((t) => `<article class="card" id="a-${esc(t.id)}"><h3>${esc(t.title)}</h3>
+      <p class="what">${md(t.has)}</p><p>${md(t.explanation)}</p>
+      ${Array.isArray(t.steps) && t.steps.length ? `<div><h4>Ejemplo</h4>${steps(t.steps)}</div>` : ''}</article>`).join('');
+  const all = s.all.length ? `<details class="more"><summary>Los ${s.all.length} ajustes, con qué admite cada uno y su valor de fábrica</summary>
+      <div class="tablebox" style="max-height:70vh"><table><thead><tr><th>Ajuste</th><th>Qué admite</th><th>De fábrica</th></tr></thead><tbody>
+      ${s.all.map((a) => `<tr><td class="mono">${esc(a.key)}</td><td>${esc(a.type)}</td><td class="mono">${esc(a.default)}</td></tr>`).join('')}
+      </tbody></table></div></details>` : '';
+  return `<section id="ajustes"><header><h2>Ajustes</h2><p class="muted">Todo se cambia desde Ajustes (el engranaje o <code>:settings</code>), sin reiniciar, y se guarda solo. Cada pestaña agrupa una parte; el buscador de arriba encuentra cualquier ajuste por su nombre o su explicación.</p></header>
+    <div class="cards">${tabs}</div>${all}</section>`;
+}
+
+function pendingBanner(d) {
+  const list = d.pending ?? [];
+  if (!list.length) return '';
+  return `<div class="banner" role="note"><b>Plantilla sin terminar: ${list.length} campos por rellenar</b>
+    <p>Este informe lo genera la build con lo que puede saber sola; lo que solo puede contar una persona está marcado «Por rellenar». Se rellena en <code>${esc(d.contentFile ?? '')}</code> y se rehace la página con <code>npm run report:build -- --label ${esc(d.label)} --solo-pagina</code>. Con campos por rellenar no va a la release.</p></div>`;
+}
+
+function suiteSection(suite, explained) {
+  const ok = suite.counts.failed === 0;
+  const total = suite.counts.passed + suite.counts.failed + suite.counts.skipped;
+  const head = `<summary><h3>${esc(SUITE_NAMES[suite.name] ?? suite.name)}</h3>
+    <span class="pill ${ok ? 'ok' : 'bad'}">${suite.counts.passed}/${total} en verde</span>
+    <span class="muted mono">${dur(suite.durationMs)}</span></summary>`;
+  const explain = explained ? `<div class="explain"><p><b>Qué garantiza.</b> ${md(explained.guarantees)}</p><p><b>Cómo.</b> ${md(explained.how)}</p></div>` : '';
+  if (suite.name === 'intermitentes') {
+    const byScenario = new Map();
+    for (const s of suite.scenarios) {
+      const key = s.scenario;
+      if (!byScenario.has(key)) byScenario.set(key, { title: s.title.replace(/\s*\(\d+\/\d+\)$/, ''), runs: [] });
+      byScenario.get(key).runs[(s.repeat ?? 1) - 1] = s;
+    }
+    const failed = suite.scenarios.filter((s) => s.status !== 'passed');
+    const runs = Math.max(1, ...suite.scenarios.map((s) => s.repeat ?? 1));
+    const cols = Array.from({ length: runs }, (_, i) => i);
+    return `<details class="suite" ${ok ? '' : 'open'}>${head}${explain}
+      <div style="padding:0 16px 16px;display:grid;gap:12px">
+        <div class="grid5" style="--runs:${runs}"><div class="h">Prueba (cada columna, una repetición)</div>${cols.map((n) => `<div class="h c">${n + 1}</div>`).join('')}
+        ${[...byScenario.entries()].map(([id, row]) => `<div title="${esc(id)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(row.title)}</span></div>${cols.map((i) => {
+          const run = row.runs[i];
+          return `<div class="c"><span class="cell ${run && run.status !== 'passed' ? 'bad' : ''}" title="${esc(run ? `${dur(run.durationMs)} · ${run.summary}` : '')}"></span></div>`;
+        }).join('')}`).join('')}</div>
+        ${failed.map((s) => `<div class="box"><b>${esc(s.title)}</b><span class="sum mono">${esc(s.summary)}</span>${s.captures.length ? figures(s.captures, s) : ''}</div>`).join('')}
+      </div></details>`;
+  }
+  const rows = suite.scenarios.map((s) => {
+    const caps = s.captures.length ? `<details class="caps"><summary>${s.captures.length} capturas${s.video ? ' con su instante en el vídeo' : ''}</summary>${figures(s.captures, s)}</details>` : '';
+    const video = s.video ? `<div style="margin-top:6px">${videoButton(s, 0)}</div>` : '';
+    return `<tr><td class="st"><span class="dot ${s.status === 'passed' ? '' : 'bad'}" title="${esc(s.status)}"></span></td>
+      <td><div>${esc(s.title)}</div><div class="sum">${esc(s.summary)}</div>${video}${caps}</td>
+      <td class="num">${dur(s.durationMs)}</td></tr>`;
+  }).join('');
+  return `<details class="suite" ${ok ? '' : 'open'}>${head}${explain}<div class="tablewrap"><table>
+    <thead><tr><th></th><th>Prueba y lo que dijo</th><th style="text-align:right">Tiempo</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+function testsSection(d) {
+  const explained = new Map((d.content?.tests ?? []).map((t) => [t.id, t]));
+  const notRun = (d.content?.tests ?? []).filter((t) => t.notRun);
+  return `<section id="pruebas"><header><h2>Cómo se ha probado</h2><p class="muted">Cada suite prueba la build ya compilada y firmada, como la usaría una persona: abre WTerminal de verdad, pulsa y escribe, y comprueba lo que se ve y lo que queda en el registro. Pulsa una suite para ver cada prueba, lo que dijo, sus capturas y, si tiene, su vídeo.</p></header>
+    ${d.suites.map((s) => suiteSection(s, explained.get(s.name))).join('')}
+    ${notRun.length ? `<div class="box"><h3>Suites que no han corrido en esta build</h3><ul class="plain">${notRun.map((t) => `<li><b>${esc(SUITE_NAMES[t.id] ?? t.id)}</b>: ${md(t.guarantees)}</li>`).join('')}</ul></div>` : ''}
+  </section>`;
+}
+
+function adminSection(scenario, destructive = false) {
+  const a = scenario?.admin;
+  if (!a) return '';
+  const trips = (a.roundTrips ?? []).map((t) => `<tr><td class="mono">${esc(t.base)}</td><td>${(t.steps ?? []).map((st) => `${st.step === 'uninstall' ? 'quitar' : 'poner'} ${dur(st.durationMs)}${st.panelAfter ? ` <span class="muted">(tarjeta: ${esc(st.panelAfter.join(', '))})</span>` : ''}${st.versionOk === true ? ' · «Ver versión» ✔' : st.versionOk === false ? ' · «Ver versión» ✘' : ''}`).join('<br>')}</td></tr>`).join('');
+  const hv = a.hyperv ? `<p>Hyper-V (${esc(a.hyperv.step)}): Windows lo tenía en <b>${esc(a.hyperv.before || '—')}</b>${a.hyperv.after ? ` y después en <b>${esc(a.hyperv.after)}</b>` : ''}${a.hyperv.note ? ` (${esc(a.hyperv.note)})` : ''}${a.hyperv.checkOk ? '; «Comprobar Hyper-V» acabó con ✔' : ''}.</p>` : '';
+  const typed = (a.typed ?? []).map((t) => `<tr><td class="mono">${esc(t.shell)}</td><td>${esc(t.plain)}</td><td>${esc(t.gsudo)}</td></tr>`).join('');
+  const rows = (a.executed ?? []).map((e) => `<tr><td class="st"><span class="dot ${e.ok ? '' : 'bad'}"></span></td><td><div>${esc(e.label === e.id ? `${e.verb} (${e.id})` : e.label)}</div><div class="sum mono">${esc(e.id)}</div></td><td>${esc(e.verb)}</td><td>${e.gsudoInLog ? 'sí' : 'no'}</td><td>${e.detectionAfter ? esc(e.detectionAfter.uninstallOffered ? 'ofrece Desinstalar' : 'ofrece Instalar') : '—'}</td><td class="num">${dur(e.durationMs)}</td></tr>`).join('');
+  const excluded = (a.excluded ?? []).map((x) => `<li><b>${esc(x.label)}</b> <span class="muted mono">${esc(x.id)}</span><br><span class="muted">${esc(x.reason)}</span></li>`).join('');
+  const ssh = a.sshCheck ? `<p>Cliente SSH: la capacidad de Windows <span class="mono">OpenSSH.Client</span> está en <b>${esc(a.sshCheck.capability)}</b> y el panel ${a.sshCheck.uninstallOffered ? 'ofrece' : 'no ofrece'} «Desinstalar cliente SSH» (correcto: solo se ofrece si está instalada).</p>` : '';
+  const uac = a.uac ? `<p class="muted">UAC activo (EnableLUA ${a.uac.enableLua ? 'sí' : 'no'}), ConsentPromptBehaviorAdmin=${esc(a.uac.consentPromptBehaviorAdmin)}: eleva sin preguntar en el equipo de pruebas. El runner de las pruebas no es administrador (${esc(a.runner?.method ?? '')}: elevado=${a.runner?.elevated ? 'sí' : 'no'}); todo lo que necesita administrador pasa por gsudo.</p>` : '';
+  return `<section id="${destructive ? 'destructiva' : 'admin'}"><header><h2>${destructive ? 'Acciones destructivas (opcional)' : 'Acciones de administrador de verdad'}</h2><p class="muted">Pulsadas en «Entorno y dependencias» como lo haría una persona, con WTerminal sin elevar: cada orden sale por gsudo (se comprueba en el registro de la app) y la herramienta se vuelve a detectar después.</p></header>
+    <div class="box" style="display:grid;gap:12px">${uac}
+      ${typed ? `<div><b>gsudo tecleado en la terminal</b> <span class="muted">(<span class="mono">net session</span>: ¿somos administrador?)</span>
+      <div class="tablewrap"><table><thead><tr><th>Shell</th><th>Sin gsudo</th><th>Con gsudo</th></tr></thead><tbody>${typed}</tbody></table></div></div>` : ''}
+      ${trips ? `<div><b>Quitar y volver a poner</b><div class="tablewrap"><table><thead><tr><th>Herramienta</th><th>Pasos</th></tr></thead><tbody>${trips}</tbody></table></div></div>` : ''}${hv}
+      ${ssh}
+      <div class="tablewrap"><table><thead><tr><th></th><th>Acción</th><th>Verbo</th><th>gsudo</th><th>Detección después</th><th style="text-align:right">Tiempo</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${(a.excluded ?? []).length === 0 ? '' : `<details class="caps"><summary>${(a.excluded ?? []).length} acciones de administrador que no se pulsan, con el motivo</summary><ul class="plain" style="margin-top:8px">${excluded}</ul></details>`}
+    </div></section>`;
+}
+
+function optionalSection(scenario) {
+  const list = scenario?.optional ?? [];
+  if (!list.length) return '';
+  return `<section id="opcionales"><header><h2>Entornos que el recorrido omite (opcional)</h2><p class="muted">El recorrido completo se salta los entornos que piden UAC, un servicio externo o una sesión de IA; esta suite los abre uno a uno, sin escribir credenciales. De los asistentes de IA no se guarda ni su texto ni su pantalla.</p></header>
+    <div class="tablebox"><table><thead><tr><th></th><th>Entorno</th><th>Qué se mira</th><th>Coste</th><th style="text-align:right">Tiempo</th></tr></thead><tbody>
+    ${list.map((o) => `<tr><td class="st"><span class="dot ${o.ok ? '' : 'bad'}"></span></td><td class="mono">${esc(o.id)}</td><td class="sum">${esc(o.why)}${o.seen ? ` · vio «${esc(o.seen)}»` : ''}${o.error ? ` · ${esc(o.error)}` : ''}</td><td class="sum">${esc(o.cost)}</td><td class="num">${dur(o.durationMs)}</td></tr>`).join('')}
+    </tbody></table></div></section>`;
+}
+
+function videoSection(scenario, title) {
+  const v = scenario.video;
+  const marks = [
+    ...v.phases.map((p) => ({ at: Math.max(0, p.startMs), text: `<b>Fase:</b> ${esc(p.name)}`, d: dur(p.durationMs) })),
+    ...scenario.captures.filter((c) => c.videoMs != null).map((c) => ({ at: c.videoMs, text: `Captura: ${esc(c.label)}`, d: '' })),
+  ].sort((a, b) => a.at - b.at);
+  return `<div class="box"><div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline;justify-content:space-between"><h3>${esc(title)}</h3>${videoButton(scenario, 0)}</div>
+    <div class="meta"><span>${esc(v.file)}</span><span>${dur(v.durationMs)}</span><span>${v.frames} fotogramas a ${Number(v.fps).toFixed(1)} fps</span><span>${v.size ? `${v.size.width}×${v.size.height}` : ''}</span><span>${v.bytes ? bytes(v.bytes) : ''}</span></div>
+    <div class="meta"><span>Tramos en negro: ${v.blackIntervals + v.blankIntervals}</span><span>Huecos de fotogramas: ${v.gaps}</span><span>Secuencia continua: ${v.contiguous ? 'sí' : 'no'}</span><span>Cobertura completa: ${v.coverageComplete ? 'sí' : 'no'}</span>${v.pauses.length ? `<span>Pausas: ${v.pauses.map((p) => esc(p.reason)).join('; ')}</span>` : ''}</div>
+    <details class="caps"><summary>${marks.length} marcas de tiempo (fases y capturas): pulsa una para ver el vídeo desde ahí</summary>
+      <div class="timeline" style="margin-top:10px">${marks.map((m) => `<div>${videoButton(scenario, m.at, mmss(m.at))}</div><div>${m.text}</div><div class="d">${m.d}</div>`).join('')}</div>
+    </details>
+  </div>`;
+}
+
+/** A su tamaño, sin estirar los estrechos; uno muy apaisado (más de 3 veces
+ *  más ancho que alto) no se encoge hasta no leerse: va al 60 % y se desplaza
+ *  de lado dentro de su recuadro. */
+function diagramSize(item) {
+  if (!item.width || !item.height) return '';
+  const wide = item.width / item.height > 3 && item.width > 1400;
+  const style = wide ? `width:${Math.round(item.width * 0.6)}px;max-width:none` : `width:min(100%, ${item.width}px)`;
+  return ` width="${item.width}" height="${item.height}" style="${style}"`;
+}
+
+/** Los diagramas Mermaid de la documentación, enteros y con su explicación. */
+function diagramsSection(g) {
+  if (!g) return '';
+  const head = g.status === 'skipped'
+    ? `<p class="muted">Sin dibujar: ${esc(g.reason ?? '')}</p>`
+    : `<p class="muted">Cómo funciona WTerminal por dentro, dibujado desde la documentación al hacer el informe (Mermaid ${esc(g.version)}: ${g.ok} de ${g.total} se dibujan${g.failed.length ? '' : ', ninguno con errores'}). Pulsa un diagrama para verlo a tamaño completo.</p>`;
+  const failed = g.failed.length ? `<div class="box"><h3>No se dibujan</h3><ul class="plain">${g.failed.map((f) => `<li><code>${esc(f.where)}</code>: <span class="mono">${esc(f.error)}</span></li>`).join('')}</ul></div>` : '';
+  const groups = new Map();
+  for (const item of g.items) {
+    const area = (item.doc ?? item.where).split('/').slice(1, 2)[0] ?? 'otros';
+    if (!groups.has(area)) groups.set(area, []);
+    groups.get(area).push(item);
+  }
+  const AREA = { arquitectura: 'Arquitectura', flujos: 'Flujos de punta a punta', uso: 'Guía de uso' };
+  const drawn = [...groups.entries()].map(([area, items]) => `<h3>${esc(AREA[area] ?? area)}</h3>${items.map((item) => {
+    const title = [item.page, item.section].filter(Boolean).join(' › ') || item.where;
+    return `<figure class="diagram"><div class="head"><h4>${esc(title)}</h4>${docLink(item.doc)}</div>
+      ${item.intro ? `<p class="muted">${md(item.intro.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'))}</p>` : ''}
+      <div class="canvas"><img loading="lazy" data-diagram="${esc(title)}" alt="${esc(title)}"${diagramSize(item)} src="data:image/svg+xml;base64,${item.svg}"></div></figure>`;
+  }).join('')}`).join('');
+  return `<section id="diagramas"><header><h2>Diagramas</h2>${head}</header>${failed}${drawn}</section>`;
+}
+
+function releaseSection(d) {
+  const p = d.platform ?? { name: 'Windows x64', product: 'WTerminal' };
+  return `<section id="release"><header><h2>Archivos de la versión</h2><p class="muted">Lo que compiló esta build para ${esc(p.name)}, en <code>release/</code>. <code>SHA256SUMS.txt</code> lleva el hash de cada archivo, el zip de este informe incluido, y va firmado dos veces: con Ed25519 (<code>.sig</code>, la que comprueba el actualizador de la app) y con OpenSSH (<code>.sshsig</code>). En una release con Windows y Linux, cada sistema trae el zip de su informe con su nombre, y el <code>SHA256SUMS.txt</code> de la release es uno común a los dos.</p></header>
+    <div class="tablebox"><table><thead><tr><th>Archivo</th><th style="text-align:right">Tamaño</th><th>SHA-256</th></tr></thead><tbody>
+    ${d.release.map((r) => `<tr><td class="mono">${esc(r.file)}</td><td class="num">${bytes(r.bytes)}</td><td class="mono sum">${esc(r.sha256 ?? '—')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="box"><h3>Comprobar un archivo descargado</h3><ol class="steps">
+      <li>En PowerShell, en la carpeta de la descarga: <code>Get-FileHash .\\${esc(d.release.find((r) => /setup\.exe$/.test(r.file))?.file ?? 'archivo')}</code></li>
+      <li>El hash tiene que ser el de su línea en <code>SHA256SUMS.txt</code> (en Linux: <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>).</li>
+      <li>La firma SSH se comprueba con <code>ssh-keygen -Y verify -n lterminal-release -f &lt;firmantes&gt; -I &lt;identidad&gt; -s SHA256SUMS.txt.sshsig &lt; SHA256SUMS.txt</code>.</li>
+    </ol></div></section>`;
+}
+
+function render(d) {
+  const c = d.content ?? null;
+  const all = d.suites.flatMap((s) => s.scenarios);
+  const verdictOk = d.suites.every((s) => s.counts.failed === 0) && d.buildStages.filter((s) => s.stage === 'veredicto').at(-1)?.code === 0;
+  const stages = [
+    ...d.pipeline.filter((s) => s.stage === 'desinstalar'),
+    ...d.buildStages,
+    ...d.pipeline.filter((s) => s.stage === 'instalar'),
+  ];
+  const start = [...d.buildStages, ...d.pipeline].map((s) => s.startedAt).filter(Boolean).sort().at(0);
+  const end = [...d.buildStages, ...d.pipeline].map((s) => s.endedAt).filter(Boolean).sort().at(-1);
+  const total = start && end ? Date.parse(end) - Date.parse(start) : null;
+  const video = d.suites.find((s) => s.name === 'video')?.scenarios[0];
+  const shells = video?.shells ?? [];
+  const inter = d.suites.find((s) => s.name === 'intermitentes');
+  const p = d.platform ?? { name: 'Windows x64', product: 'WTerminal' };
+  document.getElementById('title').textContent = `${p.product} ${d.version ?? ''}`;
+  const who = (person) => `<a href="${esc(person.url)}">@${esc(person.login)}</a>`;
+  const authors = d.authors ?? { author: { login: 'Darkeiser003', url: 'https://github.com/Darkeiser003' }, coauthors: [] };
+  const byline = `Por ${who(authors.author)}${authors.coauthors.length ? ` con ${authors.coauthors.map(who).join(', ')}` : ''}`;
+  const testsRun = `${all.filter((s) => s.status === 'passed').length} de ${all.length} pruebas E2E en verde en ${d.suites.length} suites${inter ? `, las intermitentes ${Math.max(...inter.scenarios.map((s) => s.repeat ?? 1))} veces cada una` : ''}`;
+  const toc = [['funciones', 'Funciones'], ...(c && !c.first && c.news?.length ? [['nuevas', 'Nuevas']] : []), ['ajustes', 'Ajustes'], ['pruebas', 'Cómo se ha probado'], ['fases', 'Fases'], ['video', 'Vídeos'], ['diagramas', 'Diagramas'], ['release', 'Archivos']];
+  document.getElementById('app').innerHTML = `
+  <header class="top">
+    <span class="label">${esc(p.product)} ${esc(d.version ?? '')} · ${esc(p.name)} · build ${esc(d.label)}</span>
+    <h1>${esc(p.product)} ${esc(d.version ?? '')}${c?.first ? ' · primera versión' : ''}</h1>
+    <p class="byline">${byline}</p>
+    <span class="verdict ${verdictOk ? 'ok' : 'bad'}">${verdictOk ? 'VERDE: todas las suites pasan' : 'CON FALLOS'}</span>
+    <div class="meta"><span>${testsRun}</span><span>Build del ${time(start)} al ${time(end)} (${dur(total)})</span></div>
+    ${pendingBanner(d)}
+    ${c ? `<p class="lead">${md(c.summary)}</p>` : ''}
+    ${c ? `<div class="box cover"><h3>Qué cubre este informe</h3><p>${md(c.coverage)}</p></div>` : ''}
+    <nav class="toc" aria-label="Apartados">${toc.map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</nav>
+  </header>
+  ${functionsSection(c)}
+  ${newsSection(c)}
+  ${settingsSection(c)}
+  ${c?.notes?.length ? `<section id="notas"><header><h2>Notas del autor</h2></header><div class="box"><ul class="plain">${c.notes.map((t) => `<li>${md(t)}</li>`).join('')}</ul></div></section>` : ''}
+  ${testsSection(d)}
+  ${adminSection(d.suites.find((s) => s.name === 'admin-actions')?.scenarios[0])}
+  ${adminSection(d.suites.find((s) => s.name === 'destructiva')?.scenarios[0], true)}
+  ${optionalSection(d.suites.find((s) => s.name === 'entornos-opcionales')?.scenarios[0])}
+  ${shells.length ? `<section id="entornos"><header><h2>Entornos probados en el recorrido completo</h2><p class="muted">Cada entorno del selector se abre, se le manda una orden y se espera su respuesta. Los omitidos lo están por diseño (piden UAC, un servicio externo o una sesión de IA) y los abre la suite de entornos opcionales.</p></header>
+    <div class="tablebox"><table><thead><tr><th></th><th>Entorno</th><th>Tipo</th><th style="text-align:right">Listo en</th><th style="text-align:right">Arranque</th></tr></thead><tbody>
+    ${shells.map((s) => `<tr><td class="st"><span class="dot ${s.passed ? '' : 'bad'}"></span></td><td class="mono">${esc(s.id)}</td><td>${s.kind === 'repl' ? `REPL${s.language ? ` · ${esc(s.language)}` : ''}` : 'shell'}</td><td class="num">${s.readinessMs} ms</td><td class="num">${dur(s.durationMs)}</td></tr>`).join('')}
+    ${(video?.skipped ?? []).map((s) => `<tr><td class="st"><span class="dot skip"></span></td><td class="mono">${esc(s.id)}</td><td colspan="3" class="sum">Omitido: ${esc(s.reason)}</td></tr>`).join('')}
+    </tbody></table></div></section>` : ''}
+  <section id="fases"><header><h2>Fases y tiempos</h2><p class="muted">${d.pipeline.length ? 'Cada barra es una etapa de la validación, en orden y a escala. Antes de «comprobar» se desinstala la versión anterior; al terminar se instala la nueva y, con todo verde, se pasan las intermitentes.' : 'Cada barra es una etapa de la validación (<code>windows/build-stages.ps1</code>), en orden y a escala.'}</p></header>${gantt(stages)}</section>
+  <section id="video"><header><h2>Vídeos y marcas de tiempo</h2><p class="muted">${d.attachmentsZip ? `Los vídeos van en la carpeta <code>${esc(d.attachmentsFolder)}/</code>, al lado de este informe, los dos dentro de <code>${esc(d.attachmentsZip)}</code>. Extrae el zip entero (en Windows: clic derecho › Extraer todo) y abre el informe desde la carpeta extraída: «Ver vídeo» lo abre y cada marca salta a su instante. Abierto desde dentro del zip sin extraer, los vídeos no se encuentran.` : 'Los vídeos están en la carpeta de la build.'}</p></header>
+    <div style="display:grid;gap:14px">${d.suites.flatMap((s) => s.scenarios.filter((x) => x.video).map((x) => videoSection(x, `${SUITE_NAMES[s.name] ?? s.name} · ${x.title}`))).join('')}</div></section>
+  ${diagramsSection(d.diagrams)}
+  ${c?.next?.length ? `<section id="siguiente"><header><h2>Lo siguiente</h2></header><div class="box"><ul class="plain">${c.next.map((t) => `<li>${md(t)}</li>`).join('')}</ul></div></section>` : ''}
+  ${releaseSection(d)}
+  <p class="muted" style="font-size:13px">Informe generado el ${time(d.generatedAt)}${d.contentFile ? ` · contenido explicado: <code>${esc(d.contentFile)}</code>` : ''}.</p>
+  `;
+}
+
+const viewer = document.getElementById('viewer');
+const diagramView = document.getElementById('diagram-view');
+const player = document.getElementById('player');
+const playerVideo = document.getElementById('player-video');
+const playerMsg = document.getElementById('player-msg');
+function openVideo(path, seconds, caption) {
+  playerMsg.textContent = '';
+  document.getElementById('player-cap').textContent = `${caption} · ${mmss(seconds * 1000)}`;
+  const target = new URL(path, location.href).href;
+  const seek = () => { try { playerVideo.currentTime = seconds; } catch { /* aún sin datos */ } };
+  // Un vídeo nuevo se pide ya en su instante (`#t=`); si es el mismo, se salta.
+  if ((playerVideo.currentSrc || playerVideo.src).split('#')[0] !== target) {
+    playerVideo.src = `${target}#t=${seconds}`;
+    playerVideo.addEventListener('loadedmetadata', seek, { once: true });
+  } else {
+    seek();
+  }
+  player.showModal();
+  playerVideo.play().catch(() => {});
+}
+playerVideo.addEventListener('error', () => {
+  playerMsg.textContent = `No se encuentra el vídeo (${decodeURIComponent(playerVideo.getAttribute('src') ?? '')}). Extrae ${DATA?.attachmentsZip ?? 'el zip del informe'} entero y abre el informe desde la carpeta extraída, con ${DATA?.attachmentsFolder ?? 'Adjuntos'}/ a su lado.`;
+});
+document.addEventListener('click', (event) => {
+  const shot = event.target.closest('button[data-thumb]');
+  if (shot) {
+    document.getElementById('viewer-img').src = THUMBS[shot.dataset.thumb] ?? '';
+    document.getElementById('viewer-cap').textContent = shot.dataset.cap ?? '';
+    viewer.showModal();
+    return;
+  }
+  const play = event.target.closest('button[data-video]');
+  if (play) {
+    openVideo(play.dataset.video, Number(play.dataset.at) || 0, play.dataset.cap ?? '');
+    return;
+  }
+  const diagram = event.target.closest('img[data-diagram]');
+  if (diagram) {
+    document.getElementById('diagram-img').src = diagram.src;
+    document.getElementById('diagram-cap').textContent = diagram.dataset.diagram;
+    diagramView.showModal();
+    return;
+  }
+  const close = event.target.closest('button[data-close]');
+  if (close) close.closest('dialog').close();
+});
+for (const dialog of [viewer, diagramView, player]) {
+  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+}
+player.addEventListener('close', () => playerVideo.pause());
+
+(() => {
+  try {
+    DATA = JSON.parse(document.getElementById('report-data').textContent);
+    try { THUMBS = JSON.parse(document.getElementById('report-thumbs').textContent); } catch { THUMBS = {}; }
+    render(DATA);
+  } catch (error) {
+    document.getElementById('loading').textContent = `No se pudieron leer los datos del informe: ${error.message}`;
+  }
+})();
+</script>
+</body>
+</html>

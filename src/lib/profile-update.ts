@@ -17,6 +17,31 @@ export function preferencesFingerprint(preferences: Partial<Preferences> | null 
     return JSON.stringify(Object.keys(copy).sort().map((key) => [key, copy[key]]));
 }
 
+/** La huella de los ajustes en cuanto acaben los guardados que ya estaban en
+ *  marcha (`pending`), sin esperar a los que se encolen después. Al cerrar
+ *  Ajustes con un cambio, su guardado automático sigue en vuelo; si se vuelve
+ *  a abrir enseguida, la huella «de antes» salía sin ese cambio y, al deshacer
+ *  algo en la nueva sesión, no se ofrecía guardar en el perfil (build 120,
+ *  intermitentes, 08-12). `read` se registra ya en la cola: corre antes que
+ *  cualquier guardado posterior. */
+export function fingerprintWhenSettled(pending: Promise<unknown>, read: () => string): Promise<string> {
+    return pending.then(read, read);
+}
+
+/** Qué ajustes cambian de una huella a otra (para el registro: por qué se
+ *  ofreció o no guardar en el perfil). */
+export function fingerprintDiff(before: string, after: string): string[] {
+    try {
+        const a = new Map<string, unknown>(JSON.parse(before || '[]'));
+        const b = new Map<string, unknown>(JSON.parse(after || '[]'));
+        return [...new Set([...a.keys(), ...b.keys()])]
+            .filter((key) => JSON.stringify(a.get(key)) !== JSON.stringify(b.get(key)))
+            .sort();
+    } catch {
+        return [];
+    }
+}
+
 /** El perfil que se ofrece actualizar: el guardado más reciente. */
 export function latestProfile(profiles: readonly ProfileEntry[]): ProfileEntry | null {
     let latest: ProfileEntry | null = null;

@@ -23,7 +23,8 @@ const gitRetries = Math.max(1, Number(process.env.LTERMINAL_GIT_LINK_CHECK_RETRI
 // ayudantes ni preguntas, Git falla al instante y el enlace cuenta como roto.
 const gitNoPromptArgs = ['-c', 'credential.helper=', '-c', 'core.askPass='];
 const gitNoPromptEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' };
-const sourceRoots = ['README.md', 'package.json', 'src-tauri', 'scripts', 'linux', 'windows'];
+// documentacion/ incluida (13-12): sus enlaces externos también se publican.
+const sourceRoots = ['README.md', 'documentacion', 'package.json', 'src-tauri', 'scripts', 'linux', 'windows'];
 const ignoredDirectories = new Set(['target', 'node_modules', 'dist', '.git', 'vendor', 'gen']);
 // El verificador de registros tiene sus propios reintentos y modo warn; si se
 // escanea como documentación volveríamos a consultar las mismas diez URLs y
@@ -38,7 +39,12 @@ const ignoredFiles = new Set(['Cargo.lock', 'verify-install-sources.mjs', 'test-
 // él (UND_ERR_CONNECT_TIMEOUT) mientras PowerShell sí, y paraba la release.
 // www.7-zip.org es igual: solo sale en dos mensajes de error de
 // `windows/build.ps1`, y desde el 02-11 no resuelve ni con 1.1.1.1 ni con 8.8.8.8.
-const nonBlockingHosts = new Set(['codeweavers.com', 'www.codeweavers.com', 'ffmpeg.org', 'www.7-zip.org']);
+// download.racket-lang.org es la vía de reserva de la acción de Racket (solo si
+// WinGet falla), protegida por TLS y por el SHA-256 que publica Racket. El
+// 13-12, desde la VM, racket-lang.org (y solo ese dominio) respondía con un
+// certificado ajeno («core1.netops.test», autofirmado): la red intercepta ese
+// dominio. La instalación fallaría en esa red, nunca instalaría otra cosa.
+const nonBlockingHosts = new Set(['codeweavers.com', 'www.codeweavers.com', 'ffmpeg.org', 'www.7-zip.org', 'download.racket-lang.org']);
 const execFileAsync = promisify(execFile);
 const urlPattern = /https?:\/\/[^\s<>"'`\\]+/g;
 const trailingPunctuation = /[),.;:!?\]}]+$/;

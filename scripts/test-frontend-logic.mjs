@@ -65,6 +65,7 @@ const ltoolsSelection = await importTypeScript('src/lib/ltools-selection.ts');
 }
 
 // Marcas OSC 133: qué es una orden, cómo terminó y dónde está su salida.
+const terminalPaneInternalEnter = /if \(!shellPrintsPrompt\) \{\s*commandTracker\?\.appEnter\(\);\s*void api\.sendInput\(tabId, '\\r'\);/;
 {
     const marks = await importTypeScript('src/lib/command-marks.ts');
     let row = 0;
@@ -95,6 +96,9 @@ const ltoolsSelection = await importTypeScript('src/lib/ltools-selection.ts');
     const failed = runCommand({ code: 3, withC: true });
     assert.equal(failed.exitCode, 3);
     assert.deepEqual(marks.outputRange(failed, () => false), [4, 5], 'con C la salida empieza en su marca');
+    assert.equal(marks.failureLine(failed), failed.input, 'la marca de fallo va en la fila de lo escrito');
+    assert.equal(marks.failureLine({ ...failed, input: null }), failed.prompt, 'sin B, en la del prompt');
+    assert.equal(marks.failureLine({ ...failed, input: { line: -1 } }), failed.prompt, 'sin la fila de B en el búfer, en la del prompt');
     assert.equal(runCommand({ code: 3, blank: true, output: 0 }), null, 'Intro en blanco no repite el fallo anterior');
     const silent = runCommand({ output: 0 });
     assert.equal(silent.exitCode, null, 'cmd no da código de salida');
@@ -135,6 +139,72 @@ const ltoolsSelection = await importTypeScript('src/lib/ltools-selection.ts');
     tracker.submitted(false);
     row += 1;
     assert.equal(tracker.mark('D;0', 0)?.command, undefined, 'lo tecleado no hereda la orden de la app');
+    // Una orden interna (`:set …`) la ejecuta la app; los Intros con los que
+    // pide un prompt nuevo no son órdenes de la shell aunque Clink mande C y
+    // D (build 92: contaba con código vacío y tapaba la orden fallida).
+    tracker.mark('A', 0);
+    tracker.mark('B', 2);
+    tracker.appEnter();
+    tracker.mark('C', 0);
+    row += 1;
+    assert.equal(tracker.mark('D', 0), null, 'el prompt que pide una orden interna no cuenta como orden');
+    tracker.mark('A', 0);
+    tracker.mark('B', 2);
+    tracker.appEnter();
+    row += 2;
+    assert.equal(tracker.mark('D', 0), null, 'ni el que la deja debajo de su salida');
+    tracker.mark('A', 0);
+    tracker.mark('B', 2);
+    tracker.submitted(false);
+    row += 2;
+    assert.equal(tracker.mark('D;0', 0)?.exitCode, 0, 'la orden siguiente sí cuenta');
+    // Build 93 con Clink y la máquina cargada: el Intro de la orden siguiente
+    // llega antes que los dos prompts que pidió la orden interna. Es del
+    // último prompt, y la D de los otros dos no la cierra.
+    tracker.mark('A', 0);
+    tracker.mark('B', 2);
+    tracker.appEnter();
+    tracker.appEnter();
+    assert.equal(tracker.atPrompt, true, 'lo que se teclea va al prompt que viene');
+    tracker.submitted(false);
+    row += 1;
+    assert.equal(tracker.mark('D', 0), null, 'la D del primer Intro de la app no cierra la orden tecleada');
+    tracker.mark('A', 0);
+    tracker.mark('B', 2);
+    row += 1;
+    assert.equal(tracker.mark('D', 0), null, 'ni la del segundo');
+    tracker.mark('A', 0);
+    const userPrompt = created.at(-1);
+    tracker.mark('B', 2);
+    assert.equal(tracker.atPrompt, false, 'el Intro adelantado ya es de este prompt');
+    row += 3;
+    clock += 700;
+    const raced = tracker.mark('D', 0);
+    assert.equal(raced?.prompt, userPrompt, 'la orden tecleada se cierra con su propia D, tras su salida');
+    assert.deepEqual(marks.outputRange(raced, () => false), [raced.input.line + 1, raced.end.line - 1]);
+    // Una shell sin marcas (un REPL) nunca pinta ese prompt; y uno que no
+    // llega en 5 s deja de esperarse.
+    tracker.mark('A', 0);
+    tracker.mark('B', 2);
+    tracker.appEnter();
+    clock += 6000;
+    tracker.submitted(false);
+    row += 1;
+    assert.equal(tracker.mark('D;1', 0)?.exitCode, 1, 'un Intro de la app que no pintó prompt deja de contar');
+    const source = await readFile('src/components/TerminalPane.svelte', 'utf8');
+    assert(terminalPaneInternalEnter.test(source), 'el Intro final de una orden interna se avisa al rastreador');
+    assert(/commandTracker\?\.appEnter\(\);\s*await api\.sendInput\(tabId, '\\r'\);/.test(source),
+        'y el que crea el prompt vacío antes de su salida');
+    assert.equal([...source.matchAll(/commandTracker\?\.appEnter\(\);\s*await api\.sendInput\(tabId, (`ayuda|topic \? 'ayuda)/g)].length, 3,
+        'y los `ayuda` de :help, :alias y los créditos');
+    {
+        const replTracker = new marks.CommandTracker(() => ({ line: 0 }), () => clock);
+        replTracker.appEnter();
+        replTracker.mark('A', 0);
+        replTracker.mark('B', 2);
+        replTracker.submitted(false);
+        assert.notEqual(replTracker.mark('D;0', 0), null, 'sin marcas vistas, un Intro de la app no espera ningún prompt');
+    }
     tracker.mark('A', 0);
     tracker.mark('B', 2);
     tracker.submitted(false);
@@ -210,6 +280,18 @@ assert.equal(terminalScroll.normalizeWheelDelta(3, 1, 18, 600), 54, 'la rueda en
 assert.equal(terminalScroll.normalizeWheelDelta(1, 2, 18, 600), 600, 'la rueda en páginas se convierte según el ancho visible');
 assert.equal(terminalScroll.normalizeWheelDelta(-2, 1, Number.NaN, 600), -32, 'una altura de línea no disponible usa el respaldo');
 assert.equal(terminalScroll.normalizeWheelDelta(Number.NaN, 0, 18, 600), 0, 'no propaga deltas no finitos');
+{
+    // Build 116: escribiendo, con la vista justo en el borde del cursor, al
+    // crecer la rejilla 1189 → 1450 px (máximo nuevo) era un salto de 37 celdas.
+    const after = terminalScroll.horizontalScrollAfterResize;
+    const editing = { userScrolled: false, editing: true, previousScrollLeft: 1189, wasAtEnd: true };
+    assert.equal(after(editing, 1450), 1189, 'escribiendo no se salta al extremo: se queda y manda el cursor');
+    assert.equal(after(editing, 900), 900, 'escribiendo, si el máximo baja, se acota');
+    assert.equal(after({ ...editing, userScrolled: true }, 1450), 1450, 'la barra que el usuario dejó al final sigue al final');
+    assert.equal(after({ ...editing, userScrolled: true, wasAtEnd: false, previousScrollLeft: 300 }, 1450), 300, 'la barra que el usuario movió se queda donde la dejó');
+    assert.equal(after({ ...editing, editing: false }, 1450), 0, 'sin edición ni gesto, la vista vuelve al principio');
+    assert.equal(after({ ...editing, previousScrollLeft: Number.NaN }, Number.NaN), 0, 'no propaga valores no finitos');
+}
 assert.equal(terminalPrompt.interactiveReplPromptIsVisible('~>                         09/14/2026 01:46 PM', 'nu'), true,
     'Nushell está listo aunque su prompt derecho aparezca tras el cursor');
 assert.equal(terminalPrompt.interactiveReplPromptIsVisible('/home/romen/proyecto>  hora derecha', 'nu'), true,
@@ -255,6 +337,47 @@ for (const [environment, prompt, input] of [
     assert.equal(terminalPrompt.interactiveReplInputLine(prompt, environment), input,
         `${environment}: el espejo omite el prompt y conserva la línea editable`);
 }
+for (const [environment, language] of [
+    ['lang:tcl', 'tcl'],
+    ['wsl:Ubuntu:lang:tcl', 'tcl'],
+    ['wsl:Ubuntu-24.04:lang:common-lisp-sbcl', 'common-lisp-sbcl'],
+    ['plugin:lang:mi-repl', 'mi-repl'],
+    ['wsl:Ubuntu:zsh', 'wsl:Ubuntu:zsh'],
+    ['cmd', 'cmd'],
+]) {
+    assert.equal(terminalPrompt.replLanguageId(environment), language,
+        `${environment}: el lenguaje del REPL se saca también de los ids de WSL y plugins`);
+}
+// Build 96: dentro de WSL tclsh, SBCL, Maxima y SWI-Prolog ya mostraban su
+// prompt, pero el id `wsl:<distro>:lang:*` no casaba y la entrada seguía bloqueada.
+for (const [environment, prompt, input] of [
+    ['wsl:Ubuntu:lang:tcl', '%', ''],
+    ['wsl:Ubuntu:lang:maxima', '(%i1)', ''],
+    ['wsl:Ubuntu:lang:common-lisp-sbcl', '*', ''],
+    ['wsl:Ubuntu:lang:swi-prolog', '?-', ''],
+]) {
+    assert.equal(terminalPrompt.interactiveReplPromptIsVisible(prompt, environment), true,
+        `${environment}: el prompt del REPL de WSL se reconoce como el nativo`);
+    assert.equal(terminalPrompt.interactiveReplInputLine(prompt, environment), input,
+        `${environment}: el espejo del REPL de WSL omite su prompt`);
+}
+assert.equal(terminalPrompt.interactiveReplPromptIsVisible('*', 'wsl:Ubuntu:lang:python'), false,
+    'un asterisco aislado tampoco es prompt de otro REPL dentro de WSL');
+// zsh sin .zshrc (`%m%# `): su prompt termina en `%`.
+for (const [environment, prompt, visible] of [
+    ['wsl:Ubuntu:zsh', 'WINSLIM11-PC%', true],
+    ['wsl:Ubuntu:zsh', 'WINSLIM11-PC% ls -la', true],
+    ['zsh', 'romen@portatil ~ %', true],
+    ['zsh', 'romen@portatil /etc %', true],
+    ['wsl:Ubuntu:zsh', 'Descargando 100%', false],
+    ['wsl:Ubuntu:zsh', '45%', false],
+    ['wsl:Ubuntu:zsh', '%', false],
+    ['wsl:Ubuntu:fish', 'WINSLIM11-PC%', false],
+    ['wsl:Ubuntu', 'WINSLIM11-PC%', false],
+]) {
+    assert.equal(terminalPrompt.interactiveReplPromptIsVisible(prompt, environment), visible,
+        `${environment}: «${prompt}» ${visible ? 'es' : 'no es'} el prompt de zsh`);
+}
 assert.equal(terminalPrompt.interactiveReplPromptIsVisible('%', 'fish'), false,
     'un porcentaje aislado no se confunde con un prompt de shell');
 assert.equal(terminalPrompt.interactiveReplPromptIsVisible('memory D', 'fish'), false,
@@ -274,6 +397,28 @@ const columnRows = [
     { columns: 35, isWrapped: true },
     { columns: 22, isWrapped: false },
 ];
+// Historial con presupuesto de memoria (28-11: «Out of Memory» de WebView2 con
+// la rejilla en 16384 columnas y 5000 líneas): las rejillas de siempre
+// conservan lo pedido; las enormes, menos, nunca por debajo del mínimo.
+{
+    const { scrollbackForColumns: lines, SCROLLBACK_CELL_BUDGET: budget, MIN_WIDE_SCROLLBACK: min } = terminalColumns;
+    assert.equal(lines(10000, 80), 10000, 'una ventana normal conserva el historial de fábrica');
+    assert.equal(lines(10000, 1024), 10000, 'la reserva de 1024 columnas también');
+    assert.equal(lines(10000, 2048), 10000, 'y hasta 2048 columnas');
+    assert.equal(lines(10000, 4096), Math.floor(budget / 4096), 'con la reserva de entrada de 4096, lo que cabe');
+    assert.equal(lines(10000, 16384), Math.floor(budget / 16384), 'a 16384 columnas, lo que cabe en el presupuesto');
+    assert(lines(10000, 16384) * 16384 <= budget, 'nunca más celdas que el presupuesto');
+    assert.equal(lines(10000, 10_000_000), min, 'con una rejilla absurda queda el mínimo');
+    assert.equal(lines(100, 16384), 100, 'menos de lo que cabe se respeta');
+    assert.equal(lines(0, 1024), 0, 'sin historial no se inventa uno');
+    const pane = await readFile('src/components/TerminalPane.svelte', 'utf8');
+    assert(pane.includes('scrollbackForColumns(app.preferences?.terminalScrollback ?? 10000, gridCols)'),
+        'la rejilla fija el historial antes de cambiar de ancho');
+    assert(pane.indexOf('term.options.scrollback = scrollback;') < pane.indexOf('resizeGrid(gridCols, rows);'),
+        'el historial se recorta antes de redimensionar, no después');
+    assert(pane.includes('term.options.scrollback = scrollbackForColumns(preferences.terminalScrollback, term.cols)'),
+        'la preferencia del historial respeta el presupuesto');
+}
 // Bloques de salida: una línea partida sigue sumando, los espacios finales no.
 {
     const { EMPTY_OUTPUT_LINE: empty, measureOutputChunk: measure } = terminalColumns;
@@ -825,6 +970,29 @@ assert(app.includes('"terminal.terminalOnlyGuideNoShortcut"'),
         { id: 'lang:python', label: 'Python · REPL', group: 'Lenguajes · intérprete interactivo', available: true, repl: true, kind: 'repl', language: 'python' },
         { id: 'docker:off', label: 'Docker', group: 'Docker · contenedores e imágenes', available: false, note: 'El demonio no responde', kind: 'sh' },
     ];
+
+    // Lista abierta: lo ya pintado no se mueve cuando llega otra tanda del
+    // inventario (build 106: el clic en NSudo abrió «WSL: Ubuntu · fish»).
+    {
+        const ids = (items) => items.map((item) => item.id);
+        const shown = ['cmd', 'pwsh', 'nsudo:powershell', 'lang:python'];
+        const arrived = [
+            { id: 'cmd' }, { id: 'pwsh' }, { id: 'wsl:Ubuntu' }, { id: 'wsl:Ubuntu:fish' },
+            { id: 'nsudo:powershell' }, { id: 'lang:python' }, { id: 'lang:ruby' },
+        ];
+        assert.deepEqual(ids(palette.keepShownOrder(arrived, (item) => item.id, shown)),
+            ['cmd', 'pwsh', 'nsudo:powershell', 'lang:python', 'wsl:Ubuntu', 'wsl:Ubuntu:fish', 'lang:ruby'],
+            'lo que llega con la lista abierta va al final, sin mover lo que ya se veía');
+        assert.deepEqual(ids(palette.keepShownOrder([{ id: 'pwsh' }, { id: 'cmd' }, { id: 'lang:python' }], (item) => item.id, shown)),
+            ['cmd', 'pwsh', 'lang:python'],
+            'lo ya pintado conserva su orden aunque el backend lo reordene, y lo que desaparece se quita');
+        assert.deepEqual(ids(palette.keepShownOrder(arrived, (item) => item.id, null)), ids(arrived),
+            'con la lista cerrada (sin orden guardado) manda el orden del backend');
+        const toolbar = await readFile('src/components/Toolbar.svelte', 'utf8');
+        assert.match(toolbar, /keepShownOrder\(app\.environments/u, 'el selector de la barra conserva el orden de lo ya pintado');
+        assert.match(toolbar, /shownIds = envMenuOpen \? app\.environments\.map/u, 'el selector guarda el orden al abrirse');
+        assert.match(paletteComponent, /keepShownOrder\(ranked,/u, 'la paleta conserva el orden de lo ya pintado para la búsqueda actual');
+    }
     const context = {
         t,
         preferences,
@@ -859,6 +1027,13 @@ assert(app.includes('"terminal.terminalOnlyGuideNoShortcut"'),
         ['shortcutCommandPalette', 'shortcutPaneLeft', 'shortcutPaneRight', 'shortcutPaneUp', 'shortcutPaneDown', 'shortcutGoToTab'],
         'todo atajo que dispara una acción tiene su entrada en la paleta (la navegación espacial, ir a la pestaña N y la propia paleta no)',
     );
+    // La pista de cada acción (`:ui-scale +`, `:panel deps`…) es una orden que
+    // el usuario puede teclear: el parser Rust tiene que conocerla. La de
+    // `:ui-scale` no existía hasta el 12-12 y la shell la recibía como suya.
+    for (const definition of palette.PALETTE_APP_ACTIONS.filter((item) => item.command?.startsWith(':'))) {
+        const verb = definition.command.slice(1).split(' ')[0];
+        assert(internalParser.includes(`"${verb}"`), `la paleta enseña ${definition.command}, pero el parser Rust no reconoce :${verb}`);
+    }
     for (const command of palette.PALETTE_INTERNAL_COMMANDS) {
         assert(command.descriptionKey in es, `falta ${command.descriptionKey}`);
         const verb = command.line.slice(1).split(' ')[0];
@@ -1097,6 +1272,40 @@ assert.equal(ansiTheme.brightWhite, '#eeeeec');
 assert.equal(themeModule.terminalTheme({ ...patch, terminalAnsiColors: [] }, presets).red, undefined);
 const fonts = [{ id: 'mono', label: 'Mono', css: 'Consolas, monospace' }];
 assert.equal(themeModule.terminalFont({ terminalFontFamily: 'mono', terminalFontCustom: 'Mi Fuente' }, fonts), "'Mi Fuente', Consolas, monospace");
+// 04-12 (Romen: «todos los temas deben ser 100 % personalizables»): elegir
+// un tema rellena también el fondo de lo activo, que antes salía fijo del
+// tema; el resaltado de búsqueda sale del acento y del fondo de la terminal.
+{
+    const contrastPatch = themeModule.themePreferencePatch('contrast', { customThemes: [], themeRecolorAll: false }, presets);
+    assert.equal(contrastPatch.accentSoftColor, '#ffd400', 'el tema rellena el fondo de lo activo, que luego se edita');
+    const search = themeModule.searchDecorations({ accentColor: '#ff0000', terminalBackground: '#000000' });
+    assert.equal(search.activeMatchBorder, '#ff0000', 'la búsqueda resalta con el acento del usuario');
+    assert(/^#[0-9a-f]{6}$/u.test(search.matchBackground) && search.matchBackground !== '#665c1e',
+        'el fondo del resultado es un #rrggbb sacado del acento, no el amarillo fijo');
+    assert.equal(themeModule.searchDecorations({ accentColor: 'roto', terminalBackground: '' }).activeMatchBorder, '#b8bec6',
+        'un color roto cae al de fábrica');
+    const themeSource = await readFile('src/lib/theme.ts', 'utf8');
+    for (const name of ['--accent-soft', '--danger', '--warning', '--success', '--favorite', '--online']) {
+        assert(new RegExp(`setProperty\\('${name}', hexOr\\(preferences\\.`, 'u').test(themeSource), `${name} lo manda una preferencia`);
+    }
+    // Ningún componente pinta con un color fijo: todo pasa por las variables
+    // del tema. Se admiten las sombras y velos negros (no dependen del tema)
+    // y los valores de respaldo de `var(--x, #…)`.
+    const { readdir } = await import('node:fs/promises');
+    const styled = ['src/App.svelte', ...(await readdir('src/components')).filter((name) => name.endsWith('.svelte')).map((name) => `src/components/${name}`)];
+    const fixed = [];
+    for (const file of styled) {
+        const source = await readFile(file, 'utf8');
+        const style = source.slice(source.indexOf('<style'));
+        if (!source.includes('<style')) continue;
+        for (const line of style.split('\n')) {
+            const clean = line.replace(/var\(--[\w-]+,\s*#[0-9a-fA-F]{3,8}\)/gu, '');
+            const blackShade = /rgba?\(\s*0\s*,\s*0\s*,\s*0\s*[,)]|rgb\(0 0 0 \/ \d+%\)/u;
+            if (/#[0-9a-fA-F]{3,8}\b/u.test(clean) || (/rgba?\(/u.test(clean) && !blackShade.test(clean))) fixed.push(`${file}: ${line.trim()}`);
+        }
+    }
+    assert.deepEqual(fixed, [], `colores fijos en los estilos (usa las variables del tema):\n${fixed.join('\n')}`);
+}
 const preferencesRs = await readFile('src-tauri/src/config/preferences.rs', 'utf8');
 assert(preferencesRs.includes('pub const NEUTRAL_THEME_ID: &str = "winslim";')
     && preferencesRs.includes('const FULL_PALETTE_THEMES: [&str; 1] = ["contrast"];'),
@@ -1896,6 +2105,57 @@ assert.equal(terminalLinks.linkRejectionMessageKey('disabled'), null, 'con los e
         ];
         assert(profileUpdate.latestProfile(profiles)?.name === 'nuevo.ps1' && profileUpdate.latestProfile([]) === null,
             'se ofrece el perfil guardado más reciente');
+        // Build 120 (intermitentes): Ajustes se cerró con un cambio aún
+        // guardándose y se volvió a abrir; la foto «de antes» tiene que llevar
+        // ese cambio, pero no el que se guarde después de abrir.
+        {
+            let saved = 'casilla-apagada';
+            let finishPending;
+            const pending = new Promise((resolve) => { finishPending = resolve; }).then(() => { saved = 'casilla-encendida'; });
+            const settled = profileUpdate.fingerprintWhenSettled(pending, () => saved);
+            const later = pending.then(() => { saved = 'cambio-de-la-sesion-nueva'; });
+            finishPending();
+            assert.equal(await settled, 'casilla-encendida', 'la foto al abrir espera al guardado en vuelo y no al de después');
+            await later;
+            assert.equal(await profileUpdate.fingerprintWhenSettled(Promise.reject(new Error('falló')), () => 'igual'), 'igual',
+                'un guardado que falló no deja sin foto');
+        }
+        // Build 121: con Ajustes cargando (y un guardado en vuelo), la prueba
+        // desmarcó una casilla a los 80 ms de abrir; al terminar la carga el
+        // borrador se rehízo con lo leído y el clic se perdió.
+        {
+            const settingsDraft = await importTypeScript('src/lib/settings-draft.ts');
+            const fresh = { suggestMissingTools: true, themeId: 'ocean', fontSize: 13 };
+            const atStart = { suggestMissingTools: true, themeId: 'cyan', fontSize: 13 };
+            const now = { suggestMissingTools: false, themeId: 'cyan', fontSize: 13 };
+            const merged = settingsDraft.draftAfterLoad(fresh, atStart, now);
+            assert.deepEqual(merged, { draft: { suggestMissingTools: false, themeId: 'ocean', fontSize: 13 }, edited: true },
+                'lo tocado mientras carga se pone encima de lo recién leído, y lo demás viene de lo leído');
+            assert.deepEqual(settingsDraft.draftAfterLoad(fresh, atStart, { ...atStart }), { draft: fresh, edited: false },
+                'sin tocar nada, el borrador es lo recién leído');
+            assert.deepEqual(settingsDraft.draftAfterLoad(fresh, null, null), { draft: fresh, edited: false },
+                'la primera vez no hay borrador anterior');
+            assert.deepEqual(settingsDraft.changedFields({ a: [1], b: 'x' }, { a: [1], b: 'y' }), { b: 'y' },
+                'los campos con valores compuestos se comparan por contenido');
+            // Build 122: la sesión anterior marcó la casilla y Ajustes se volvió
+            // a abrir antes de que su guardado automático saliera; cargar lo
+            // cancelaba y el cambio se perdía.
+            const notSent = settingsDraft.draftAfterLoad({ suggestMissingTools: false, fontSize: 13 },
+                { suggestMissingTools: true, fontSize: 13 }, { suggestMissingTools: true, fontSize: 13 }, { suggestMissingTools: true });
+            assert.deepEqual(notSent, { draft: { suggestMissingTools: true, fontSize: 13 }, edited: true },
+                'lo que la sesión anterior no llegó a guardar se vuelve a poner y se guarda');
+            assert.deepEqual(settingsDraft.draftAfterLoad({ suggestMissingTools: true }, { suggestMissingTools: true },
+                { suggestMissingTools: true }, { suggestMissingTools: true }).edited, false,
+            'si ya llegó al backend, volver a ponerlo no pide otro guardado');
+            assert.deepEqual(settingsDraft.draftAfterLoad({ suggestMissingTools: false }, { suggestMissingTools: true },
+                { suggestMissingTools: false }, { suggestMissingTools: true }).draft, { suggestMissingTools: false },
+            'lo tocado mientras carga manda sobre lo que quedó sin guardar');
+        }
+        assert.deepEqual(profileUpdate.fingerprintDiff(
+            profileUpdate.preferencesFingerprint({ themeId: 'cyan', suggestMissingTools: true, viewportCols: 80 }),
+            profileUpdate.preferencesFingerprint({ themeId: 'cyan', suggestMissingTools: false, viewportCols: 120 }),
+        ), ['suggestMissingTools'], 'el registro dice qué ajustes cambiaron, sin lo que escribe la app sola');
+        assert.deepEqual(profileUpdate.fingerprintDiff('', 'no es json'), [], 'una huella rota no rompe el registro');
         assert(profileUpdate.shouldOfferProfileUpdate(before, after, profiles, true)
             && !profileUpdate.shouldOfferProfileUpdate(before, before, profiles, true)
             && !profileUpdate.shouldOfferProfileUpdate(before, after, [], true)
@@ -1911,6 +2171,46 @@ assert.equal(terminalLinks.linkRejectionMessageKey('disabled'), null, 'con los e
         assert(firstSteps.shouldAutoShowFirstSteps(true, false) && firstSteps.shouldAutoShowFirstSteps(undefined, false)
             && !firstSteps.shouldAutoShowFirstSteps(false, false) && !firstSteps.shouldAutoShowFirstSteps(true, true),
             'la guía sale sola hasta apagarla, y nunca en E2E');
+        assert(firstSteps.shouldAutoShowFirstSteps(undefined, true, true) && !firstSteps.shouldAutoShowFirstSteps(false, true, true),
+            'en la E2E del primer arranque sale sola, salvo que ya esté apagada');
+        // 04-12: dos guías. El texto de fábrica de cada paso es el del
+        // catálogo español, y cada atajo que nombran existe en los ajustes.
+        {
+            const spanishCatalog = JSON.parse(await readFile('src-tauri/locales/es.json', 'utf8'));
+            const defaultSettings = await readFile('src-tauri/default_settings.toml', 'utf8');
+            for (const guide of ['basic', 'advanced']) {
+                for (const step of firstSteps.guideSteps(guide)) {
+                    for (const field of ['title', 'text']) {
+                        const key = firstSteps.stepKey(guide, step.id, field);
+                        assert.equal(spanishCatalog[key], step[field], `${key}: el texto de fábrica es el del catálogo español`);
+                    }
+                    for (const name of firstSteps.shortcutPlaceholders(step.text)) {
+                        assert(new RegExp(`^${name} = `, 'mu').test(defaultSettings), `${guide}/${step.id}: {${name}} no es un atajo de los ajustes`);
+                    }
+                    if (step.action) assert(step.action.labelKey in spanishCatalog, `${guide}/${step.id}: falta ${step.action.labelKey}`);
+                }
+            }
+            assert(firstSteps.guideSteps('basic').length >= 10 && firstSteps.guideSteps('advanced').length >= 15,
+                'la básica tiene al menos 10 pasos y la avanzada al menos 15');
+            assert(firstSteps.guideSteps('advanced').some((step) => step.action?.panel === 'deps')
+                && firstSteps.guideSteps('advanced').some((step) => step.action?.panel === 'scripts')
+                && firstSteps.guideSteps('advanced').some((step) => step.commands?.includes(':set list')),
+                'la avanzada ofrece abrir Dependencias y la Biblioteca y enseña :set list');
+            const filled = firstSteps.fillShortcuts('{shortcutNewTab} · {shortcutRenameTab} · {otro}',
+                { shortcutNewTab: 'ctrl+shift+t', shortcutRenameTab: '' }, (raw) => raw.toUpperCase(), 'sin atajo');
+            assert.equal(filled, 'CTRL+SHIFT+T · sin atajo · {otro}', 'los atajos se rellenan con los del usuario y uno vacío dice «sin atajo»');
+            assert(appShell.includes("case 'openAdvancedGuide':") && appShell.includes('settings?.showSection(section)'),
+                'la paleta abre la guía avanzada y sus botones abren Ajustes en la pestaña de la que hablan');
+        }
+        // 04-12: dentro de `{#if settingsMounted}` la guía del primer arranque
+        // no salía hasta abrir Ajustes. Va montada siempre.
+        {
+            const mount = appShell.indexOf('<FirstSteps bind:active={firstStepsActive} />');
+            const settingsBlock = appShell.indexOf('{#if settingsMounted}');
+            const settingsEnd = appShell.indexOf('{/if}', settingsBlock);
+            assert(mount > 0 && settingsBlock > 0 && !(mount > settingsBlock && mount < settingsEnd),
+                'la guía de primeros pasos no depende de que se haya abierto Ajustes');
+        }
         assert(new Set(firstSteps.FIRST_STEPS.map((step) => step.id)).size === firstSteps.FIRST_STEPS.length,
             'cada paso de la guía tiene un id propio');
         const es = JSON.parse(await readFile('src-tauri/locales/es.json', 'utf8'));
@@ -2072,4 +2372,94 @@ console.log(`Lógica frontend verificada: idioma, identidad y ${configuredShortc
     assert.deepEqual(busy.watchPanes(running, 'a', 4), ['a', 'b', 'c']);
     assert.deepEqual(busy.watchPanes(running, 'a', 2), ['a', 'b']);
     assert.deepEqual(busy.watchPanes(running, 'x', 4), ['b', 'c', 'a']);
+}
+
+// 05-12, tras la build 110: con Ant quitado desde el panel, su tarjeta pasaba
+// a «Instalar» pero seguía ofreciendo «Ver versión instalada». La versión la
+// ofrece el backend con `requires`: se va con la herramienta y vuelve con ella.
+{
+    const deps = await importTypeScript('src/lib/dependency-check.ts');
+    const action = (id, verb, requiresCmd = null, extra = {}) => ({
+        id, label: id, verb, requiresCmd, installed: null, detectionStatus: null, ...extra,
+    });
+    const install = action('choco-ant', null, null, { installed: true });
+    const update = action('choco-ant-update', 'Actualizar', 'ant');
+    const uninstall = action('choco-ant-uninstall', 'Desinstalar', 'ant');
+    const version = action('choco-ant-version', 'Versión', 'ant');
+    const other = action('choco-maven-version', 'Versión', 'mvn');
+    const family = new Set([install.id, update.id, uninstall.id, version.id]);
+
+    assert(deps.isInstallAction(install) && !deps.isInstallAction(update), 'Instalar es la acción sin verbo o con «Instalar»');
+    assert(deps.isDiagnosticAction(version), '«Ver versión» es un diagnóstico');
+    assert(!deps.keepsWhenAbsent(version), 'la versión de Ant pide ant: no se queda si Ant falta');
+    assert(deps.keepsWhenAbsent(action('wsl-list', 'Listar')), 'la lista de WSL no depende de nada y se queda');
+    assert(deps.keepsWhenAbsent(action('compat-crossover-check', 'Comprobar')), 'la comprobación de CrossOver se queda');
+
+    // Quitar Ant: el backend solo devuelve su «Instalar».
+    const afterUninstall = deps.mergeConfirmedCheck(
+        [install, update, uninstall, version, other], family, [{ ...install, installed: false }], true);
+    assert.deepEqual(afterUninstall.map((item) => item.id), ['choco-ant', 'choco-maven-version'],
+        'tras quitar Ant solo queda su «Instalar» (y lo de otras herramientas, sin tocar)');
+    assert.equal(afterUninstall[0].installed, false);
+
+    // Volver a ponerlo: la misma comprobación trae otra vez «Ver versión».
+    const afterInstall = deps.mergeConfirmedCheck(afterUninstall, family, [install, update, uninstall, version], true);
+    assert.deepEqual(afterInstall.map((item) => item.id).sort(),
+        ['choco-ant', 'choco-ant-uninstall', 'choco-ant-update', 'choco-ant-version', 'choco-maven-version'],
+        'al volver a poner Ant vuelven Actualizar, Desinstalar y Ver versión');
+
+    // Un diagnóstico sin `requires` sigue aunque no vuelva, marcado como ausente.
+    const list = action('wsl-list', 'Listar');
+    const wslInstall = action('wsl-install', null);
+    const kept = deps.mergeConfirmedCheck([wslInstall, list], new Set([wslInstall.id, list.id]), [wslInstall], false);
+    assert.deepEqual(kept.map((item) => [item.id, item.installed]), [['wsl-install', null], ['wsl-list', false]],
+        'la lista de WSL se conserva y queda como ausente');
+
+    // Sin `addNew` no entra nada que no estuviera ya en la lista.
+    const noNew = deps.mergeConfirmedCheck([{ ...install, installed: false }], family, [install, version], false);
+    assert.deepEqual(noNew.map((item) => item.id), ['choco-ant']);
+}
+
+// Integración con Windows (11-12): asociaciones de scripts, terminal
+// predeterminada y las órdenes de «Ejecutar» y «Abrir con WTerminal».
+{
+    const integration = await importTypeScript('src/lib/windows-integration.ts');
+    assert.equal(integration.associationItem('.PY', 'run'), 'assoc.py.run', 'el elemento es el de `wterminal integration set`');
+    assert.equal(integration.associationItem('mysh', 'default'), 'assoc.mysh.default');
+    assert.deepEqual([...integration.ASSOCIATION_VERBS], ['run', 'open', 'default']);
+    const row = { ext: 'py', run: true, open: false, defaultRun: false, progId: 'Python.File', defaultAvailable: false };
+    assert.equal(integration.associationChecked(row, 'run'), true);
+    assert.equal(integration.associationChecked(row, 'open'), false);
+    assert.equal(integration.associationLocked(row, 'default'), true, 'con otra app en «Abrir con › Siempre» el doble clic no se enciende');
+    assert.equal(integration.associationLocked({ ...row, defaultRun: true }, 'default'), false, 'pero se puede apagar si ya estaba');
+    assert.equal(integration.associationLocked(row, 'run'), false, 'los verbos del menú siempre se pueden cambiar');
+    assert.deepEqual(integration.defaultTerminalLabel('windows-terminal'), ['settings.defaultTerminalWt', 'Windows Terminal']);
+    assert.deepEqual(integration.defaultTerminalLabel('desconocida'), ['settings.defaultTerminalOther', 'otra terminal']);
+    const parsed = integration.parseRunCommands('mysh=mysh {file}\n# nota\n.PY = uv run {file}\nmal\n=x\nä=1\n\n');
+    assert.deepEqual(parsed.valid, [{ ext: 'mysh', template: 'mysh {file}' }, { ext: 'py', template: 'uv run {file}' }],
+        'las mismas reglas que open_contract::parse_run_overrides');
+    assert.deepEqual(parsed.invalid, ['mal', '=x', 'ä=1']);
+    assert.equal(integration.templatePreview('nvim {file}', "C:\\a b\\it's.py"), "nvim 'C:\\a b\\it''s.py'");
+    assert.equal(integration.templatePreview('edit', 'C:\\x.py'), "edit 'C:\\x.py'");
+    assert.equal(integration.templatePreview('   ', 'C:\\x.py'), '');
+
+    const api = await readFile('src/lib/api.ts', 'utf8');
+    const app = await readFile('src/App.svelte', 'utf8');
+    const settings = await readFile('src/components/SettingsPanel.svelte', 'utf8');
+    const component = await readFile('src/components/WindowsIntegrationSettings.svelte', 'utf8');
+    const defaults = await readFile('src-tauri/default_settings.toml', 'utf8');
+    assert(api.includes("listen<ExternalOpenEvent>('external-open'") && api.includes("'windows_integration_item_set'"),
+        'el puente lleva el evento external-open y el IPC de cada elemento');
+    assert(app.includes('api.onExternalOpen((event) => void app.adoptTab(event.tabId, true))'),
+        'una pestaña abierta desde fuera entra en la lista y se activa');
+    assert(settings.includes('<WindowsIntegrationSettings status={windowsIntegration} {draft}'),
+        'Ajustes enseña la integración con Windows');
+    for (const testid of ['settings-integration-admin-menu', 'settings-integration-search', 'settings-integration-assoc-']) {
+        assert(component.includes(testid), `${testid}: lo que toca el registro lleva «integration» (la prueba de todas las casillas no lo toca)`);
+    }
+    assert(component.includes('data-testid="settings-external-control"') && !component.includes('bind:checked={extras'),
+        'externalControl es una preferencia; el registro se cambia con su IPC y se lee de vuelta');
+    assert(/^externalControl = true$/mu.test(defaults) && /^externalOpenTarget = "tab"$/mu.test(defaults)
+        && /^associationEditor = ""$/mu.test(defaults) && /^scriptRunCommands = "mysh=mysh \{file\}"$/mu.test(defaults),
+        'valores de fábrica de abrir desde fuera y de las asociaciones');
 }

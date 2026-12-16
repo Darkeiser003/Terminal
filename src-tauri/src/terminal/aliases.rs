@@ -672,6 +672,25 @@ impl HelpTopic {
         }
     }
 
+    /// El nombre de la sección en inglés, para la cabecera en los demás
+    /// idiomas: es también lo que acepta `from_argument`.
+    pub const fn english_label(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Packages => "packages",
+            Self::Session => "session",
+            Self::Internal => "internal commands",
+            Self::Aliases => "aliases",
+            Self::Library => "library",
+            Self::Menus => "menus",
+            Self::Plugins => "plugins",
+            Self::Support => "support",
+            Self::Credits => "credits",
+            Self::DarkeiserCredit => "Darkeiser003 credit",
+            Self::ChristianCredit => "Christianlg97 credit",
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "general",
@@ -915,9 +934,18 @@ pub fn build_help_topic_text(
         )
     ));
     if topic != HelpTopic::General && (topic != HelpTopic::ChristianCredit || cfg!(windows)) {
-        lines.push(format!(
-            "{HELP_SECTION_COLOR}Sección: {}{HELP_RESET}",
+        let name = if t.language == "es" {
             topic.label()
+        } else {
+            topic.english_label()
+        };
+        lines.push(format!(
+            "{HELP_SECTION_COLOR}{}{HELP_RESET}",
+            t.tp(
+                "help.sectionLabel",
+                &[("name", name.to_string())],
+                "Sección: {name}"
+            )
         ));
     }
     lines.push(String::new());
@@ -929,22 +957,22 @@ pub fn build_help_topic_text(
         render_session(&mut lines, t, options);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Internal {
-        render_internal(&mut lines, options.app_name);
+        render_internal(&mut lines, t, options.app_name);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Aliases {
-        render_aliases(&mut lines, options);
+        render_aliases(&mut lines, t, options);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Library {
-        render_library(&mut lines, options);
+        render_library(&mut lines, t, options);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Menus {
-        render_menus(&mut lines);
+        render_menus(&mut lines, t);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Plugins {
-        render_plugins(&mut lines);
+        render_plugins(&mut lines, t);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Support {
-        render_support(&mut lines, options);
+        render_support(&mut lines, t, options);
     }
     if topic == HelpTopic::General || topic == HelpTopic::Credits {
         render_credits(&mut lines, t, cfg!(windows));
@@ -955,11 +983,34 @@ pub fn build_help_topic_text(
     if topic == HelpTopic::ChristianCredit && cfg!(windows) {
         render_credit(&mut lines, t, CreditKind::Christian);
     }
-    lines.push(format!("{HELP_SECTION_COLOR}Uso de esta ayuda{HELP_RESET}"));
+    lines.push(format!(
+        "{HELP_SECTION_COLOR}{}{HELP_RESET}",
+        t.t("help.usage.title", "Uso de esta ayuda")
+    ));
     lines.push(String::new());
-    lines.push(help_row("ayuda", "ayuda completa"));
-    lines.push(help_row("ayuda <seccion>", "solo esa sección"));
-    lines.push("    secciones: paquetes, sesion, internos, alias, biblioteca, menus, plugins, soporte, creditos".to_string());
+    lines.push(help_row(
+        syntax(t, "ayuda", "help"),
+        &t.t("help.usage.full", "ayuda completa"),
+    ));
+    lines.push(help_row(
+        syntax(t, "ayuda <seccion>", "help <section>"),
+        &t.t("help.usage.only", "solo esa sección"),
+    ));
+    // Las secciones que entiende el argumento: valen en español y en inglés
+    // (`HelpTopic::from_argument`).
+    let sections = syntax(
+        t,
+        "paquetes, sesion, internos, alias, biblioteca, menus, plugins, soporte, creditos",
+        "packages, session, internal, aliases, library, menus, plugins, support, credits",
+    );
+    lines.push(format!(
+        "    {}",
+        t.tp(
+            "help.usage.sections",
+            &[("list", sections.to_string())],
+            "secciones: {list}"
+        )
+    ));
 
     // Ninguna fila se envuelve artificialmente: las descripciones conservan
     // su línea lógica completa y el terminal decide su desplazamiento
@@ -1077,187 +1128,430 @@ fn render_session(lines: &mut Vec<String>, t: &Translator, options: &HelpOptions
     lines.push(String::new());
 }
 
-fn render_internal(lines: &mut Vec<String>, app_name: &str) {
-    section(lines, &format!("Comandos internos de {app_name}"));
-    lines.push("    Empiezan por :; los procesa la aplicación y no se envían a cmd, PowerShell, bash ni a un REPL.".to_string());
-    lines.push("    Sirven para consultar o cambiar la interfaz, preferencias, paneles, entorno y rejilla.".to_string());
-    lines.push(help_row(
-        ":help [sección]",
-        "Muestra la ayuda completa o una sección concreta.",
-    ));
-    lines.push(help_row(
-        ":config / :settings",
-        "Abre Ajustes de la aplicación.",
-    ));
-    lines.push(help_row(
-        ":reload",
-        "Actualiza el inventario de entornos, shells y herramientas.",
-    ));
-    lines.push(help_row(
-        ":shell [list|current|<nombre>]",
-        "Enumera, muestra o cambia la shell/entorno de la pestaña actual sin tocar las demás.",
-    ));
-    lines.push(help_row(
-        ":repl <nombre>",
-        "Abre una pestaña con el REPL detectado indicado.",
-    ));
-    lines.push(help_row(
-        ":alias",
-        "Muestra la sección de alias y su vocabulario estable.",
-    ));
-    lines.push(help_row(
-        ":banner hide|show|toggle <elemento>",
-        "Activa u oculta información del banner; también admite preset compact, full y list.",
-    ));
-    lines.push(help_row(
-        ":quick-actions on|off|toggle|list",
-        "Muestra u oculta el submenú de acciones rápidas de la Biblioteca.",
-    ));
-    lines.push(help_row(
-        ":ltools",
-        "Abre la Biblioteca para descubrir y configurar acciones de LTools.",
-    ));
-    lines.push(help_row(
-        ":panel <settings|deps|projects|scripts|explorer|close>",
-        "Abre, cierra o enumera los paneles principales sin usar el ratón.",
-    ));
-    lines.push(help_row(
-        ":theme [list|<id>]",
-        "Enumera o aplica un tema de interfaz.",
-    ));
-    lines.push(help_row(
-        ":font [list|<id>]",
-        "Enumera o aplica una fuente de terminal.",
-    ));
-    lines.push(help_row(
-        ":language [list|<id>]",
-        "Enumera o cambia el idioma de la interfaz.",
-    ));
-    lines.push(help_row(
-        ":terminal [list|<parámetro> <valor>]",
-        "Muestra o cambia fuente, tamaño, cursor, colores, scrollback, densidad y otros parámetros de xterm.",
-    ));
-    lines.push(help_row(
-        ":set [list [texto]|<ajuste> [valor]]",
-        "Lista, muestra o cambia cualquier ajuste por su nombre (on/off, números, textos), con la misma validación que Ajustes.",
-    ));
-    lines.push(help_row(
-        ":chat",
-        "Muestra u oculta el chat lateral con los agentes de IA (preguntar sin entrar en su CLI).",
-    ));
-    lines.push(help_row(
-        ":chat pin|unpin <help|id>",
-        "Fija o desfija un chat arriba del historial del chat; help es el chat de ayuda.",
-    ));
-    lines.push(help_row(
-        ":panes [1|2|3|4|cycle]",
-        "Muestra o cambia directamente el número de terminales visibles en la rejilla.",
-    ));
-    lines.push(help_row(
-        ":explorer-here",
-        "Abre el gestor de archivos del sistema en la ruta actual de esta terminal (Windows y Linux).",
-    ));
-    lines.push("    Alias equivalentes: :open para :panel; :env para :shell; :term para :terminal; :ajuste/:pref para :set; :layout/:grid para :panes; :open-here/:explorerhere para :explorer-here.".to_string());
-    lines.push("    Ejemplos: :shell powershell · :panel settings · :theme ocean · :terminal font-size 14 · :set actionCommandsAtOnce on · :panes 2".to_string());
-    lines.push(
-        "    Si una línea no empieza por : (y no es un crédito reconocido), se deja intacta para que la interprete la shell."
-            .to_string(),
+/// La sintaxis de una orden lleva palabras (`<nombre>`, `[sección]`): en
+/// español como siempre y en inglés en el resto, que es lo que entienden los
+/// argumentos (`help packages`, `:keys tab`). No va al catálogo: en muchos
+/// idiomas sería una copia del inglés.
+fn syntax<'a>(t: &Translator, spanish: &'a str, english: &'a str) -> &'a str {
+    if t.language == "es" {
+        spanish
+    } else {
+        english
+    }
+}
+
+fn render_internal(lines: &mut Vec<String>, t: &Translator, app_name: &str) {
+    section(
+        lines,
+        &t.tp(
+            "help.int.title",
+            &[("app", app_name.to_string())],
+            "Comandos internos de {app}",
+        ),
     );
+    lines.push(format!(
+        "    {}",
+        t.t(
+            "help.int.intro1",
+            "Empiezan por :; los procesa la aplicación y no se envían a cmd, PowerShell, bash ni a un REPL."
+        )
+    ));
+    lines.push(format!(
+        "    {}",
+        t.t(
+            "help.int.intro2",
+            "Sirven para consultar o cambiar la interfaz, preferencias, paneles, entorno y rejilla."
+        )
+    ));
+    let rows: Vec<(&str, String)> = vec![
+        (
+            syntax(t, ":help [sección]", ":help [section]"),
+            t.t("help.int.help", "Muestra la ayuda completa o una sección concreta."),
+        ),
+        (
+            ":config / :settings",
+            t.t("help.int.config", "Abre Ajustes de la aplicación."),
+        ),
+        (
+            ":reload",
+            t.t(
+                "help.int.reload",
+                "Actualiza el inventario de entornos, shells y herramientas.",
+            ),
+        ),
+        (
+            syntax(t, ":shell [list|current|<nombre>]", ":shell [list|current|<name>]"),
+            t.t(
+                "help.int.shell",
+                "Enumera, muestra o cambia la shell/entorno de la pestaña actual sin tocar las demás.",
+            ),
+        ),
+        (
+            syntax(t, ":repl <nombre>", ":repl <name>"),
+            t.t("help.int.repl", "Abre una pestaña con el REPL detectado indicado."),
+        ),
+        (
+            ":alias",
+            t.t("help.int.alias", "Muestra la sección de alias y su vocabulario estable."),
+        ),
+        (
+            syntax(
+                t,
+                ":banner hide|show|toggle <elemento>",
+                ":banner hide|show|toggle <item>",
+            ),
+            t.t(
+                "help.int.banner",
+                "Activa u oculta información del banner; también admite preset compact, full y list.",
+            ),
+        ),
+        (
+            ":quick-actions on|off|toggle|list",
+            t.t(
+                "help.int.quickActions",
+                "Orden heredada: las acciones fijadas se gestionan ahora desde el catálogo de LTools.",
+            ),
+        ),
+        (
+            ":ltools",
+            t.t(
+                "help.int.ltools",
+                "Abre la Biblioteca para descubrir y configurar acciones de LTools.",
+            ),
+        ),
+        (
+            ":panel <settings|deps|projects|scripts|explorer|close>",
+            t.t(
+                "help.int.panel",
+                "Abre, cierra o enumera los paneles principales sin usar el ratón.",
+            ),
+        ),
+        (
+            ":theme [list|<id>]",
+            t.t("help.int.theme", "Enumera o aplica un tema de interfaz."),
+        ),
+        (
+            ":font [list|<id>]",
+            t.t("help.int.font", "Enumera o aplica una fuente de terminal."),
+        ),
+        (
+            ":language [list|<id>]",
+            t.t("help.int.language", "Enumera o cambia el idioma de la interfaz."),
+        ),
+        (
+            syntax(
+                t,
+                ":terminal [list|<parámetro> <valor>]",
+                ":terminal [list|<parameter> <value>]",
+            ),
+            t.t(
+                "help.int.terminal",
+                "Muestra o cambia fuente, tamaño, cursor, colores, scrollback, densidad y otros parámetros de xterm.",
+            ),
+        ),
+        (
+            syntax(
+                t,
+                ":set [list [texto]|<ajuste> [valor]]",
+                ":set [list [text]|<setting> [value]]",
+            ),
+            t.t(
+                "help.int.set",
+                "Lista, muestra o cambia cualquier ajuste por su nombre (on/off, números, textos), con la misma validación que Ajustes.",
+            ),
+        ),
+        (
+            ":ui-scale [+|-|<80-500>|reset]",
+            t.t(
+                "help.int.uiScale",
+                "Muestra o cambia el tamaño de toda la interfaz, lo mismo que sus atajos.",
+            ),
+        ),
+        (
+            syntax(t, ":keys [texto]", ":keys [text]"),
+            t.t(
+                "help.int.keys",
+                "Lista los atajos de teclado con su tecla actual; con un texto, solo los que coinciden.",
+            ),
+        ),
+        (
+            ":chat",
+            t.t(
+                "help.int.chat",
+                "Muestra u oculta el chat lateral con los agentes de IA (preguntar sin entrar en su CLI).",
+            ),
+        ),
+        (
+            ":chat pin|unpin <help|id>",
+            t.t(
+                "help.int.chatPin",
+                "Fija o desfija un chat arriba del historial del chat; help es el chat de ayuda.",
+            ),
+        ),
+        (
+            ":panes [1|2|3|4|cycle]",
+            t.t(
+                "help.int.panes",
+                "Muestra o cambia directamente el número de terminales visibles en la rejilla.",
+            ),
+        ),
+        (
+            ":explorer-here",
+            t.t(
+                "help.int.explorerHere",
+                "Abre el gestor de archivos del sistema en la ruta actual de esta terminal (Windows y Linux).",
+            ),
+        ),
+    ];
+    for (command, description) in &rows {
+        lines.push(help_row(command, description));
+    }
+    lines.push(format!(
+        "    {}",
+        t.tp(
+            "help.int.equivalents",
+            &[(
+                "list",
+                ":open → :panel; :env → :shell; :term → :terminal; :ajuste/:pref → :set; :layout/:grid → :panes; :zoom/:scale → :ui-scale; :shortcuts/:atajos → :keys; :open-here/:explorerhere → :explorer-here"
+                    .to_string()
+            )],
+            "Alias equivalentes: {list}."
+        )
+    ));
+    lines.push(format!(
+        "    {}",
+        t.tp(
+            "help.int.examples",
+            &[(
+                "list",
+                ":shell powershell · :panel settings · :theme ocean · :terminal font-size 14 · :set actionCommandsAtOnce on · :panes 2 · :ui-scale 125 · :keys"
+                    .to_string()
+            )],
+            "Ejemplos: {list}"
+        )
+    ));
+    lines.push(format!(
+        "    {}",
+        t.t(
+            "help.int.passthrough",
+            "Si una línea no empieza por : (y no es un crédito reconocido), se deja intacta para que la interprete la shell."
+        )
+    ));
     lines.push(String::new());
 }
 
-fn render_aliases(lines: &mut Vec<String>, options: &HelpOptions<'_>) {
-    section(lines, "Alias y comandos compartidos");
-    lines.push("    Estos nombres se conservan entre Linux, Windows, Git Bash, WSL, PowerShell y Fish; cambia solo el comando real.".to_string());
+fn render_aliases(lines: &mut Vec<String>, t: &Translator, options: &HelpOptions<'_>) {
+    section(
+        lines,
+        &t.t("help.alias.title", "Alias y comandos compartidos"),
+    );
+    lines.push(format!(
+        "    {}",
+        t.t(
+            "help.alias.intro",
+            "Estos nombres se conservan entre Linux, Windows, Git Bash, WSL, PowerShell y Fish; cambia solo el comando real."
+        )
+    ));
     lines.push(help_row(
         &CANONICAL_ALIAS_NAMES.join(", "),
-        "vocabulario canónico disponible en esta shell",
+        &t.t(
+            "help.alias.canonical",
+            "vocabulario canónico disponible en esta shell",
+        ),
     ));
     lines.push(help_row(
         "edit",
-        "Abre el editor configurado o nano como alternativa.",
+        &t.t(
+            "help.alias.edit",
+            "Abre el editor configurado o nano como alternativa.",
+        ),
     ));
     lines.push(help_row(
         "ip",
-        "Muestra la configuración de red del entorno.",
+        &t.t(
+            "help.alias.ip",
+            "Muestra la configuración de red del entorno.",
+        ),
     ));
     lines.push(help_row(
         "ll / ls",
-        "Lista archivos; ll incluye ocultos y detalles.",
+        &t.t(
+            "help.alias.ls",
+            "Lista archivos; ll incluye ocultos y detalles.",
+        ),
     ));
-    lines.push(help_row("pwd", "Muestra la carpeta de trabajo actual."));
+    lines.push(help_row(
+        "pwd",
+        &t.t("help.alias.pwd", "Muestra la carpeta de trabajo actual."),
+    ));
     lines.push(help_row(
         "install ...",
-        "Alias de paquetes; usa help paquetes.",
+        &t.t(
+            "help.alias.install",
+            "Alias de paquetes; usa help paquetes.",
+        ),
     ));
     if options.script_names.is_empty() {
         lines.push(help_row(
-            "scripts Biblioteca",
-            "No hay scripts ejecutables registrados en esta sesión.",
+            &t.t("help.alias.scriptsLabel", "scripts Biblioteca"),
+            &t.t(
+                "help.alias.noScripts",
+                "No hay scripts ejecutables registrados en esta sesión.",
+            ),
         ));
     } else {
         lines.push(help_row(
             &options.script_names.join(", "),
-            "Scripts de la Biblioteca registrados en esta sesión.",
+            &t.t(
+                "help.alias.scripts",
+                "Scripts de la Biblioteca registrados en esta sesión.",
+            ),
         ));
     }
-    lines.push(
-        "    clear, cls, sysinfo, ayuda y help son comandos reservados de la aplicación."
-            .to_string(),
-    );
+    lines.push(format!(
+        "    {}",
+        t.t(
+            "help.alias.reserved",
+            "clear, cls, sysinfo, ayuda y help son comandos reservados de la aplicación."
+        )
+    ));
     lines.push(String::new());
 }
 
-fn render_library(lines: &mut Vec<String>, options: &HelpOptions<'_>) {
-    section(lines, "Biblioteca");
-    lines.push("    Escanea scripts y archivos según los filtros activos, profundidad y carpeta seleccionada.".to_string());
-    lines.push("    Favoritos conserva accesos; Ruta actual muestra el contenido del directorio de la pestaña.".to_string());
-    lines.push("    Un script se puede ejecutar sin argumentos para abrir su propio menú, o con parámetros extra.".to_string());
-    lines.push("    Las acciones rápidas incluyen SSH, red, servicios, Docker, Kubernetes y ADB cuando la herramienta existe.".to_string());
-    if options.script_names.is_empty() {
-        lines.push("    Scripts registrados en esta sesión: (ninguno detectado).".to_string());
+fn render_library(lines: &mut Vec<String>, t: &Translator, options: &HelpOptions<'_>) {
+    section(lines, &t.t("toolbar.scripts", "Biblioteca"));
+    for line in [
+        t.t(
+            "help.lib.scan",
+            "Escanea scripts y archivos según los filtros activos, profundidad y carpeta seleccionada.",
+        ),
+        t.t(
+            "help.lib.favorites",
+            "Favoritos conserva accesos; Ruta actual muestra el contenido del directorio de la pestaña.",
+        ),
+        t.t(
+            "help.lib.run",
+            "Un script se puede ejecutar sin argumentos para abrir su propio menú, o con parámetros extra.",
+        ),
+        t.t(
+            "help.lib.quick",
+            "Las acciones rápidas incluyen SSH, red, servicios, Docker, Kubernetes y ADB cuando la herramienta existe.",
+        ),
+    ] {
+        lines.push(format!("    {line}"));
+    }
+    let names = if options.script_names.is_empty() {
+        t.t("help.lib.none", "(ninguno detectado).")
     } else {
-        lines.push(format!(
-            "    Scripts registrados en esta sesión: {}",
-            options.script_names.join(", ")
-        ));
+        options.script_names.join(", ")
+    };
+    lines.push(format!(
+        "    {}",
+        t.tp(
+            "help.lib.registered",
+            &[("names", names)],
+            "Scripts registrados en esta sesión: {names}"
+        )
+    ));
+    lines.push(String::new());
+}
+
+fn render_menus(lines: &mut Vec<String>, t: &Translator) {
+    section(
+        lines,
+        &t.t("help.menus.title", "Menús y funciones de la aplicación"),
+    );
+    for line in [
+        t.t(
+            "help.menus.projects",
+            "Proyectos: repositorios locales, GitHub y herramientas del proyecto.",
+        ),
+        t.t(
+            "help.menus.library",
+            "Biblioteca: filtros de archivos, favoritos, ejecución de scripts y acciones de LTools.",
+        ),
+        t.t(
+            "help.menus.deps",
+            "Entorno y dependencias: shells, intérpretes, lenguajes, frameworks, paquetes, editores y visores.",
+        ),
+        t.t(
+            "help.menus.settings",
+            "Ajustes: apariencia, terminal, comportamiento, exportación/importación, plugins e integración del sistema.",
+        ),
+        t.t(
+            "help.menus.palette",
+            "Paleta de comandos: todas las acciones, entornos, temas y órdenes internas, con búsqueda (:keys enseña su atajo).",
+        ),
+        t.t(
+            "help.menus.logs",
+            "Registros: tiempos de arranque, procesos, llamadas, operaciones y errores, en logs/main.log de la carpeta de datos.",
+        ),
+        t.t(
+            "help.menus.mode",
+            "Las secciones respetan la preferencia de apertura y el modo de un menú abierto a la vez.",
+        ),
+    ] {
+        lines.push(format!("    {line}"));
     }
     lines.push(String::new());
 }
 
-fn render_menus(lines: &mut Vec<String>) {
-    section(lines, "Menús y funciones de la aplicación");
-    lines.push(
-        "    Proyectos: repositorios locales, GitHub y herramientas del proyecto.".to_string(),
-    );
-    lines.push("    Biblioteca: filtros de archivos, favoritos, ejecución de scripts y operaciones rápidas.".to_string());
-    lines.push("    Entorno y dependencias: shells, intérpretes, lenguajes, frameworks, paquetes, editores y visores.".to_string());
-    lines.push("    Ajustes: apariencia, terminal, comportamiento, exportación/importación, plugins e integración del sistema.".to_string());
-    lines.push(
-        "    Logs: registros con tiempos de arranque, procesos, llamadas, operaciones y errores."
-            .to_string(),
-    );
-    lines.push("    Las secciones respetan la preferencia de apertura y el modo de un menú abierto a la vez.".to_string());
-    lines.push(String::new());
-}
-
-fn render_plugins(lines: &mut Vec<String>) {
+fn render_plugins(lines: &mut Vec<String>, t: &Translator) {
     section(lines, "Plugins");
-    lines.push("    Se instalan desde Ajustes -> Plugins -> Instalar plugin.json.".to_string());
-    lines.push("    Son declarativos: añaden REPLs y tecnologías detectables, no cargan DLL, JavaScript nativo, Rust ni comandos arbitrarios.".to_string());
-    lines.push("    El manifest usa schemaVersion, id, name, version, description y technologies con windowsExe/unixExe.".to_string());
-    lines.push("    Se pueden activar, desactivar y retirar; los retirados quedan respaldados y los manifests inválidos se conservan para corregirlos.".to_string());
-    lines.push("    El formato se valida al instalar plugin.json; los límites están en la sección Plugins de la documentación del proyecto.".to_string());
+    for line in [
+        t.t(
+            "help.plugins.install",
+            "Se instalan desde Ajustes -> Plugins -> Instalar plugin.json.",
+        ),
+        t.t(
+            "help.plugins.declarative",
+            "Son declarativos: añaden REPLs y tecnologías detectables, no cargan DLL, JavaScript nativo, Rust ni comandos arbitrarios.",
+        ),
+        t.t(
+            "help.plugins.manifest",
+            "El manifest usa schemaVersion, id, name, version, description y technologies con windowsExe/unixExe.",
+        ),
+        t.t(
+            "help.plugins.lifecycle",
+            "Se pueden activar, desactivar y retirar; los retirados quedan respaldados y los manifests inválidos se conservan para corregirlos.",
+        ),
+        t.t(
+            "help.plugins.validate",
+            "El formato se valida al instalar plugin.json; los límites están en la sección Plugins de la documentación del proyecto.",
+        ),
+    ] {
+        lines.push(format!("    {line}"));
+    }
     lines.push(String::new());
 }
 
-fn render_support(lines: &mut Vec<String>, options: &HelpOptions<'_>) {
-    section(lines, "Soporte y límites");
-    lines.push("    Plataformas principales: Linux/LTerminal y Windows/WTerminal.".to_string());
-    lines.push("    Shells: Bash, Zsh, Fish, PowerShell y CMD; además WSL, Git Bash, contenedores, Android y REPLs detectados.".to_string());
-    lines.push("    Gestores: pacman, apt, dnf, zypper, apk, Homebrew, winget, Chocolatey y Scoop según disponibilidad.".to_string());
-    lines.push("    Los intérpretes, frameworks y herramientas solo aparecen como instalables si su plataforma y gestor los soportan.".to_string());
-    lines.push(format!("    Entorno activo: {}.", options.env_label));
+fn render_support(lines: &mut Vec<String>, t: &Translator, options: &HelpOptions<'_>) {
+    section(lines, &t.t("help.support.title", "Soporte y límites"));
+    for line in [
+        t.t(
+            "help.support.platforms",
+            "Plataformas principales: Linux/LTerminal y Windows/WTerminal.",
+        ),
+        t.t(
+            "help.support.shells",
+            "Shells: Bash, Zsh, Fish, PowerShell y CMD; además WSL, Git Bash, contenedores, Android y REPLs detectados.",
+        ),
+        t.t(
+            "help.support.managers",
+            "Gestores: pacman, apt, dnf, zypper, apk, Homebrew, winget, Chocolatey y Scoop según disponibilidad.",
+        ),
+        t.t(
+            "help.support.installable",
+            "Los intérpretes, frameworks y herramientas solo aparecen como instalables si su plataforma y gestor los soportan.",
+        ),
+        t.tp(
+            "help.support.active",
+            &[("env", options.env_label.to_string())],
+            "Entorno activo: {env}.",
+        ),
+    ] {
+        lines.push(format!("    {line}"));
+    }
     lines.push(String::new());
 }
 
@@ -1272,9 +1566,13 @@ fn render_credits(lines: &mut Vec<String>, t: &Translator, windows: bool) {
     if windows {
         render_credit(lines, t, CreditKind::Christian);
     }
-    lines.push(
-        "    Linux se presenta como LTerminal; Windows se presenta como WTerminal.".to_string(),
-    );
+    lines.push(format!(
+        "    {}",
+        t.t(
+            "help.credits.names",
+            "Linux se presenta como LTerminal; Windows se presenta como WTerminal."
+        )
+    ));
     lines.push(String::new());
 }
 
@@ -2975,5 +3273,48 @@ mod tests {
         assert!(texto.contains("\x1b[1;93m> Paquetes\x1b[0m"));
         assert!(texto.contains("\x1b[1;92minstall <paquete>"));
         assert!(texto.contains("\r\n\r\n"));
+    }
+
+    #[test]
+    fn la_ayuda_sale_en_el_idioma_de_la_interfaz_con_las_ordenes_nuevas() {
+        // Hasta el 12-12 las secciones de órdenes internas, alias, Biblioteca,
+        // menús, plugins y soporte salían en español en cualquier idioma.
+        let opciones = HelpOptions {
+            app_name: "App",
+            env_label: "bash",
+            manager_label: None,
+            has_nsudo: false,
+            script_names: &[],
+        };
+        let ingles = build_help_text(&Translator::new("en"), &opciones);
+        for needed in [
+            "App internal commands",
+            ":ui-scale [+|-|<80-500>|reset]",
+            ":keys [text]",
+            ":shell [list|current|<name>]",
+            "Using this help",
+            "help <section>",
+            "packages, session, internal",
+            "Shared aliases and commands",
+            "Support and limits",
+        ] {
+            assert!(ingles.contains(needed), "falta «{needed}»");
+        }
+        for spanish in [
+            "Comandos internos",
+            "Muestra la ayuda completa",
+            "Uso de esta ayuda",
+            "secciones:",
+            "Alias equivalentes",
+            "Soporte y límites",
+            "Linux se presenta",
+        ] {
+            assert!(!ingles.contains(spanish), "sigue en español: «{spanish}»");
+        }
+        let espanol = build_help_text(&Translator::default(), &opciones);
+        assert!(espanol.contains(":keys [texto]") && espanol.contains("Uso de esta ayuda"));
+        assert!(espanol.contains(":zoom/:scale → :ui-scale"));
+        let seccion = build_help_topic_text(&Translator::new("de"), &opciones, HelpTopic::Internal);
+        assert!(seccion.contains("Abschnitt: internal commands"));
     }
 }

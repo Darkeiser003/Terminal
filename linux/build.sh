@@ -3,7 +3,8 @@
 # Build de LTerminal (Tauri 2 + Rust) para Linux.
 #
 # Produce UNA sola cosa: el AppImage. Sin .deb, sin .rpm, sin carpeta
-# desempaquetada y sin accesos directos; la descripción mantenida está en README.md.
+# desempaquetada y sin accesos directos; la descripción mantenida está en
+# documentacion/desarrollo/compilacion-y-distribucion/.
 #
 # Requisitos: Node.js >= 22.12, el toolchain de Rust y las bibliotecas de
 # desarrollo de WebKitGTK. Los nombres de los paquetes cambian según la

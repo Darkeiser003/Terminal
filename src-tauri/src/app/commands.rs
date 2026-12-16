@@ -404,6 +404,7 @@ pub fn settings_save(
     log_debug!("Preferencias escritas; regenerando banners y ayuda");
     state.tabs.refresh_all_banner_files();
     state.tabs.refresh_all_help_files();
+    schedule_auto_profile();
     log_debug!("Preferencias guardadas");
     Ok(payload_for(preferences::sanitize_preferences(
         &Value::Object(saved),
@@ -579,19 +580,6 @@ pub fn profile_import_argument() -> Option<PathBuf> {
     None
 }
 
-/// Ruta que Windows entrega al verbo «Abrir con WTerminal». Se usa solo
-/// para elegir la carpeta inicial de la pestaña; el archivo nunca se ejecuta
-/// de forma silenciosa.
-pub fn open_path_argument() -> Option<PathBuf> {
-    let mut args = std::env::args_os().skip(1);
-    while let Some(argument) = args.next() {
-        if argument == "--open-path" {
-            return args.next().map(PathBuf::from);
-        }
-    }
-    None
-}
-
 /// Exporta preferencias saneadas como perfil JSON o como script reproducible.
 /// Los scripts informan explícitamente de lo que incluyen y excluyen: no se
 /// convierten en instaladores silenciosos ni transportan credenciales.
@@ -666,8 +654,10 @@ pub(crate) fn profiles_in(dir: &Path) -> Vec<ProfileEntry> {
                 .ok()
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |elapsed| elapsed.as_millis() as u64);
+            let name = entry.file_name().to_string_lossy().into_owned();
             ProfileEntry {
-                name: entry.file_name().to_string_lossy().into_owned(),
+                auto: name.eq_ignore_ascii_case(&auto_profile_name()),
+                name,
                 path: entry.path().to_string_lossy().into_owned(),
                 modified_ms,
             }
@@ -683,6 +673,8 @@ pub struct ProfileEntry {
     pub name: String,
     pub path: String,
     pub modified_ms: u64,
+    /// El perfil automático ([`auto_profile_name`]), no uno del usuario.
+    pub auto: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -696,8 +688,9 @@ pub struct ProfileStatus {
     pub customized: bool,
 }
 
-/// Lo que la app escribe sola (README, «Ajustes que no se editan desde la
-/// interfaz»): no cuenta como un ajuste propio que merezca un perfil.
+/// Lo que la app escribe sola (documentacion/uso/configuracion/
+/// ajustes-que-no-se-editan-desde-la-interfaz.md): no cuenta como un ajuste
+/// propio que merezca un perfil.
 const SELF_WRITTEN_PREFERENCES: [&str; 3] = ["viewportCols", "viewportRows", "fileManagerId"];
 
 /// Si hay algún ajuste distinto del de fábrica, sin contar los que escribe
@@ -773,6 +766,66 @@ pub fn profile_save_now() -> ProfileTransferResult {
         );
     }
     result
+}
+
+/// El perfil que WTerminal mantiene solo con los ajustes de cada momento
+/// (16-12, Romen: «que cada vez que cambies tus ajustes los mantenga en un
+/// perfil de forma automática… y la app siempre tiene una copia con su config
+/// más reciente»): uno solo, con nombre fijo, en la carpeta de los perfiles.
+/// Los que guarda el usuario quedan aparte y el aviso de «guardar en el
+/// perfil» no lo cuenta (`ProfileEntry::auto`).
+pub fn auto_profile_name() -> String {
+    let extension = if cfg!(windows) { "ps1" } else { "sh" };
+    format!(
+        "{}-Perfil-automatico.{extension}",
+        crate::identity::current().name
+    )
+}
+
+/// Generación del último cambio: el perfil se escribe 3 s después del último,
+/// no una vez por cada uno.
+static AUTO_PROFILE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Tras guardar ajustes: si `profileAutoSave` está encendido y hay algo
+/// propio que guardar, reescribe el perfil automático (en segundo plano).
+pub fn schedule_auto_profile() {
+    use std::sync::atomic::Ordering;
+    if cfg!(test) || !preferences::current().profile_auto_save {
+        return;
+    }
+    let generation = AUTO_PROFILE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = std::thread::Builder::new()
+        .name("auto-profile".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            if AUTO_PROFILE_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let current = preferences::current();
+            if !current.profile_auto_save
+                || !(customized_preferences(&current)
+                    || !crate::config::plugins::export_bundle().is_empty())
+            {
+                return;
+            }
+            let dir = profiles_dir_for(&current);
+            if std::fs::create_dir_all(&dir).is_err() {
+                return;
+            }
+            let target = dir.join(auto_profile_name());
+            let result = profile_export(target.to_string_lossy().into_owned());
+            if result.ok {
+                log_debug!(
+                    "Perfil automático al día",
+                    serde_json::json!({ "path": target.to_string_lossy() })
+                );
+            } else {
+                log_warn!(
+                    "No se pudo escribir el perfil automático",
+                    serde_json::json!({ "error": result.error })
+                );
+            }
+        });
 }
 
 /// «Guardar en el perfil actual» del aviso de ajustes cambiados (21-11):
@@ -860,6 +913,15 @@ pub struct AppInfo {
     /// Corren las pruebas E2E: los avisos que ofrecen instalar algo no salen
     /// (moverían la terminal que miden).
     pub e2e_testing: bool,
+    /// La E2E del primer arranque (`LTERMINAL_E2E_FIRST_STEPS=1`, 04-12): la
+    /// guía de primeros pasos sale sola como en un primer arranque real, que
+    /// en las demás E2E no sale.
+    pub e2e_first_steps: bool,
+    /// Solo en E2E (`LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS`, hasta 5 s): cada
+    /// guardado de preferencias espera eso antes de mandarse, para probar lo
+    /// que pasa con uno en vuelo al cerrar y volver a abrir Ajustes (build
+    /// 120). Fuera de las E2E, siempre 0.
+    pub e2e_settings_save_delay_ms: u64,
     /// Se pueden guardar claves de API de las IA: DPAPI en Windows, el
     /// llavero del escritorio en Linux si hay `secret-tool` (17-11).
     pub ai_keys_supported: bool,
@@ -921,8 +983,26 @@ pub fn app_info(app: AppHandle) -> AppInfo {
             std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
         ),
         e2e_testing: std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
+        e2e_first_steps: std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1")
+            && std::env::var("LTERMINAL_E2E_FIRST_STEPS").as_deref() == Ok("1"),
+        e2e_settings_save_delay_ms: e2e_settings_save_delay_ms(
+            std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
+            std::env::var("LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS")
+                .ok()
+                .as_deref(),
+        ),
         ai_keys_supported: crate::environments::ai_keys::supported(),
     }
+}
+
+/// El retraso de los guardados de preferencias que solo existe en E2E.
+fn e2e_settings_save_delay_ms(testing: bool, value: Option<&str>) -> u64 {
+    if !testing {
+        return 0;
+    }
+    value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(0, |ms| ms.min(5_000))
 }
 
 /// `log:renderer-error`: los errores del frontend acaban en el mismo archivo
@@ -991,6 +1071,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn el_perfil_automatico_se_distingue_de_los_del_usuario() {
+        let dir = tempfile::tempdir().unwrap();
+        let auto = auto_profile_name();
+        assert!(auto.contains("-Perfil-automatico."));
+        std::fs::write(dir.path().join(&auto), "# auto").unwrap();
+        std::fs::write(dir.path().join("WTerminal-Perfil-2026-12-16.ps1"), "# mío").unwrap();
+        let listed = profiles_in(dir.path());
+        assert!(
+            valid_profile_path(&dir.path().join(&auto)),
+            "es un perfil válido más"
+        );
+        assert_eq!(
+            listed.iter().filter(|profile| profile.auto).count(),
+            1,
+            "{listed:?}"
+        );
+        assert!(listed
+            .iter()
+            .any(|profile| !profile.auto && profile.name.ends_with("2026-12-16.ps1")));
+    }
+
+    #[test]
     fn solo_se_reescribe_un_perfil_de_su_carpeta() {
         let dir = tempfile::tempdir().unwrap();
         let perfil = dir.path().join("WTerminal-Perfil-2026-11-21.ps1");
@@ -1043,6 +1145,17 @@ mod tests {
             let extracted = embedded_profile(path, script.into_bytes()).expect("perfil extraído");
             assert_eq!(String::from_utf8(extracted).unwrap(), document);
         }
+    }
+
+    /// Build 120: el retraso de los guardados de preferencias solo existe en
+    /// E2E, y con tope.
+    #[test]
+    fn el_retraso_de_guardar_ajustes_solo_existe_en_e2e() {
+        assert_eq!(e2e_settings_save_delay_ms(false, Some("1200")), 0);
+        assert_eq!(e2e_settings_save_delay_ms(true, Some("1200")), 1200);
+        assert_eq!(e2e_settings_save_delay_ms(true, Some(" 90000 ")), 5000);
+        assert_eq!(e2e_settings_save_delay_ms(true, Some("rápido")), 0);
+        assert_eq!(e2e_settings_save_delay_ms(true, None), 0);
     }
 
     #[test]

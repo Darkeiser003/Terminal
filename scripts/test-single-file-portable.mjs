@@ -22,6 +22,7 @@ try {
         'wterminal.exe': Buffer.from('MZ imagen PE de prueba'),
         'conpty.dll': Buffer.from('conpty'),
         'OpenConsole.exe': Buffer.from('openconsole'),
+        'WTerminalHandoffProxy.dll': Buffer.from('proxy del traspaso'),
         'MicrosoftEdgeWebView2Setup.exe': Buffer.alloc(300_000, 7),
         'THIRD-PARTY-NOTICES.txt': Buffer.from('avisos'),
         'WebView2Loader.dll': Buffer.from('no se embebe'),

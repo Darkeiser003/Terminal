@@ -4,7 +4,9 @@ import path from 'node:path';
 const root = process.cwd();
 // docs-ia/ son notas de los asistentes (traspasos, auditorías): están en
 // .gitignore y no se publican, así que no se validan como documentación.
-const ignored = new Set(['node_modules', 'dist', 'release', 'target', '.git', 'artifacts', 'docs-ia']);
+// `.claude` es lo local de Claude Code (ignorado por git); sus worktrees son
+// otra copia entera del repositorio (11-12).
+const ignored = new Set(['node_modules', 'dist', 'release', 'target', '.git', '.claude', 'artifacts', 'docs-ia']);
 // Carpetas que existen en local pero no en un clon de GitHub: un Markdown
 // publicado no puede enlazarlas.
 const unpublished = ['docs-ia/', 'artifacts/', 'release/', 'dist/'];

@@ -25,7 +25,7 @@ use crate::state::AppState;
 /// Tope de la cadena de argumentos que el usuario escribe para un script.
 const MAX_SCRIPT_ARGS_CHARS: usize = 8192;
 
-fn launch_context(env: &Environment) -> LaunchContext {
+pub(crate) fn launch_context(env: &Environment) -> LaunchContext {
     LaunchContext {
         transport: Some(env.transport),
         host_root: env.host_root.clone(),
@@ -640,7 +640,10 @@ fn environment_for_kinds(state: &AppState, kinds: &[ShellKind]) -> Option<Enviro
 /// WSL sobre Git Bash (Msys): así Git Bash no es el por defecto en Windows y el
 /// usuario trabaja en la distro que usa de verdad. Wine queda excluido: su
 /// aislamiento de filesystem lo hace inadecuado como opción por defecto.
-fn preferred_script_environment(state: &AppState, kinds: &[ShellKind]) -> Option<Environment> {
+pub(crate) fn preferred_script_environment(
+    state: &AppState,
+    kinds: &[ShellKind],
+) -> Option<Environment> {
     let envs = state.environments();
 
     let preference = preferences::current().default_script_environment_id;

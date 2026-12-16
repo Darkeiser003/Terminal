@@ -234,9 +234,63 @@ pub fn find_git_bash() -> Option<PathBuf> {
     candidates.extend(which("bash.exe"));
     candidates.extend(which("bash"));
 
-    candidates.into_iter().find(|candidate| {
+    let known = candidates.into_iter().find(|candidate| {
         candidate.to_str().map(is_git_bash_path).unwrap_or(false) && candidate.exists()
-    })
+    });
+    if known.is_some() {
+        return known;
+    }
+    // Git for Windows fuera de sus sitios de siempre (04-12): el catálogo lo
+    // instala en la carpeta propia (`<programas>\Git.Git`), y sin esto la VM
+    // con Git instalado así no ofrecía Git Bash. Se busca junto al `git.exe`
+    // del PATH y en la carpeta de programas de WTerminal.
+    let mut roots: Vec<PathBuf> = crate::process::extra_environment()
+        .into_iter()
+        .filter(|(key, _)| key == "WTERMINAL_PROGRAMS")
+        .map(|(_, value)| PathBuf::from(value).join("Git.Git"))
+        .collect();
+    if let Some(programs) = std::env::var_os("WTERMINAL_PROGRAMS") {
+        roots.push(PathBuf::from(programs).join("Git.Git"));
+    }
+    let exists = |path: &Path| path.exists();
+    if let Some(git) = which("git.exe") {
+        roots.extend(git_for_windows_root(&git, &exists));
+    }
+    roots
+        .into_iter()
+        .find_map(|root| git_bash_in_root(&root, &exists))
+}
+
+/// La carpeta de Git for Windows a la que pertenece un `git.exe`
+/// (`<raíz>\cmd`, `<raíz>\bin`, `<raíz>\mingw64\bin` o `<raíz>\ucrt64\bin`,
+/// que es donde lo deja Git for Windows 2.56), solo si lo es de verdad: tiene
+/// `git-bash.exe` o `cmd\git.exe`. El `git.exe` de MSYS2 (`msys64\usr\bin` o
+/// `msys64\ucrt64\bin`) no cuenta: su bash no es Git Bash.
+pub fn git_for_windows_root(git_exe: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let dir = git_exe.parent()?;
+    let dir_name = dir.file_name()?.to_string_lossy().to_lowercase();
+    let parent = dir.parent()?;
+    let parent_name = parent
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let root = match (dir_name.as_str(), parent_name.as_str()) {
+        ("bin", "mingw64" | "mingw32" | "ucrt64" | "clang64" | "clangarm64") => parent.parent()?,
+        ("cmd" | "bin", _) => parent,
+        _ => return None,
+    };
+    (exists(&root.join("git-bash.exe")) || exists(&root.join("cmd").join("git.exe")))
+        .then(|| root.to_path_buf())
+}
+
+/// El bash de una carpeta de Git for Windows, si está.
+pub fn git_bash_in_root(root: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    [
+        root.join("bin").join("bash.exe"),
+        root.join("usr").join("bin").join("bash.exe"),
+    ]
+    .into_iter()
+    .find(|candidate| exists(candidate))
 }
 
 fn detect_windows_shells() -> Vec<Environment> {
@@ -432,7 +486,26 @@ fn detect_windows_shells() -> Vec<Environment> {
         envs.push(env);
     }
 
+    // Nushell (04-12): el grupo «Shells» de Dependencias lo instala también en
+    // Windows, pero solo se ofrecía como entorno en Linux. Igual que allí, en
+    // el modo seguro de REPL: su sintaxis es propia y no se le inyectan alias.
+    if let Some(nu) = which("nu.exe") {
+        envs.push(nushell_environment(&nu.to_string_lossy()));
+    }
+
     envs
+}
+
+/// El entorno de Nushell en Windows: como el de Linux (`detect_unix_shells`),
+/// pero con su nombre completo en el selector.
+fn nushell_environment(exe: &str) -> Environment {
+    let mut env = Environment::new("nu", "Nushell", ShellKind::Repl, exe, &[]);
+    env.shell = Some("nu".to_string());
+    env.repl = true;
+    env.no_auto_select = true;
+    env.note =
+        Some("Shell con sintaxis propia; no se inyectan alias POSIX automáticamente.".to_string());
+    env
 }
 
 fn detect_unix_shells() -> Vec<Environment> {
@@ -920,6 +993,16 @@ fn detect_environments_with(quick: bool, include_wsl: bool) -> Inventory {
     }
     envs.extend(docker.envs);
     envs.extend(android.envs);
+    // El selector pinta los entornos con `{#each}` por id: un id repetido
+    // tumba el componente entero y deja el menú sin ninguna shell. Se queda
+    // el primero y se avisa en el registro.
+    let duplicates = dedup_environment_ids(&mut envs);
+    if !duplicates.is_empty() {
+        log_warn!(
+            "Entornos con id repetido; se conserva el primero",
+            serde_json::json!({ "ids": duplicates })
+        );
+    }
 
     log_info!(
         "Sondas de entornos completadas",
@@ -1030,6 +1113,22 @@ fn dotnet_sdk_list_has_entries(output: &[u8]) -> bool {
         .any(|line| !line.trim().is_empty())
 }
 
+/// Quita los entornos cuyo id ya apareció antes (se queda el primero, que es
+/// el de la fuente más específica) y devuelve los ids repetidos.
+fn dedup_environment_ids(envs: &mut Vec<Environment>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates = Vec::new();
+    envs.retain(|env| {
+        if seen.insert(env.id.clone()) {
+            true
+        } else {
+            duplicates.push(env.id.clone());
+            false
+        }
+    });
+    duplicates
+}
+
 /// Entorno por defecto al arrancar: cmd.exe en Windows (igual que el .hta
 /// original), o la shell activa del usuario (`$SHELL`) en Linux/Mac.
 pub fn default_env_id(envs: &[Environment]) -> Option<String> {
@@ -1061,6 +1160,20 @@ mod tests {
 
     fn fake(id: &str) -> Environment {
         Environment::new(id, id, ShellKind::Bash, "/bin/sh", &[])
+    }
+
+    #[test]
+    fn un_id_repetido_se_quita_y_se_conserva_el_primero() {
+        let mut envs = vec![
+            fake("cmd"),
+            fake("wsl:Ubuntu:lang:clisp"),
+            fake("wsl:Ubuntu:lang:clisp"),
+        ];
+        envs[1].label = "primero".into();
+        let duplicates = dedup_environment_ids(&mut envs);
+        assert_eq!(duplicates, vec!["wsl:Ubuntu:lang:clisp".to_string()]);
+        assert_eq!(envs.len(), 2);
+        assert_eq!(envs[1].label, "primero");
     }
 
     #[test]
@@ -1130,6 +1243,58 @@ mod tests {
         assert!(!is_git_bash_path("C:\\Windows\\System32\\bash.exe"));
         assert!(!is_git_bash_path("C:\\Tools\\bash.exe"));
         assert!(!is_git_bash_path(""));
+    }
+
+    #[test]
+    fn nushell_en_windows_se_abre_en_modo_seguro_de_repl() {
+        let env = nushell_environment(r"C:\Users\U\AppData\Local\Programs\nu\bin\nu.exe");
+        assert_eq!(env.id, "nu");
+        assert_eq!(env.kind, ShellKind::Repl);
+        assert!(env.repl && env.no_auto_select);
+        assert_eq!(env.shell.as_deref(), Some("nu"));
+        assert!(env.args.is_empty());
+    }
+
+    #[test]
+    fn git_bash_tambien_en_la_carpeta_propia_o_junto_al_git_del_path() {
+        // Lo que instala el catálogo en la carpeta propia (la VM del 04-12:
+        // Git instalado, sin Git Bash en el selector).
+        let store = PathBuf::from(r"C:\U\AppData\Local\WTerminal\entornos\programas\Git.Git");
+        let files = [
+            store.join("cmd").join("git.exe"),
+            store.join("bin").join("bash.exe"),
+            store.join("git-bash.exe"),
+        ];
+        let exists = |path: &Path| files.iter().any(|file| file == path);
+        for git in [
+            store.join("cmd").join("git.exe"),
+            store.join("bin").join("git.exe"),
+            store.join("mingw64").join("bin").join("git.exe"),
+            // Git for Windows 2.56 (el de la VM) pone el PATH en `ucrt64\bin`.
+            store.join("ucrt64").join("bin").join("git.exe"),
+        ] {
+            assert_eq!(
+                git_for_windows_root(&git, &exists),
+                Some(store.clone()),
+                "{git:?}"
+            );
+        }
+        assert_eq!(
+            git_bash_in_root(&store, &exists),
+            Some(store.join("bin").join("bash.exe"))
+        );
+        // El git de MSYS2 no es Git for Windows: su bash no se ofrece como Git Bash.
+        for msys_git in [
+            r"C:\msys64\usr\bin\git.exe",
+            r"C:\msys64\ucrt64\bin\git.exe",
+        ] {
+            assert_eq!(
+                git_for_windows_root(Path::new(msys_git), &|_: &Path| false),
+                None
+            );
+        }
+        // Una carpeta sin bash no da nada.
+        assert_eq!(git_bash_in_root(Path::new(r"C:\Vacia"), &exists), None);
     }
 
     #[test]

@@ -456,6 +456,10 @@ pub struct Preferences {
     pub show_system_banner: bool,
     /// Si `clear`/`cls` debe volver a imprimir el fastfetch de la pestaña.
     pub clear_reprint_banner: bool,
+    /// El banner en las consolas que Windows traspasa a WTerminal (cmd,
+    /// PowerShell, bash, WSL…): lo imprime la propia shell con
+    /// `wterminal banner --if-adopted` (`platform/handoff_banner.rs`).
+    pub handoff_banner: bool,
     /// Identificadores del banner que no se muestran, separados por comas.
     /// Vacío representa el perfil completo cuando se solicita explícitamente;
     /// los valores de fábrica usan el preset esencial definido en TOML.
@@ -547,6 +551,17 @@ pub struct Preferences {
     pub terminal_cursor_color: String,
     pub terminal_background: String,
     pub terminal_foreground: String,
+    /// El fondo de lo activo (pestaña, botón o tema elegidos): el acento
+    /// suave del tema, editable como los demás (04-12: el amarillo de «Alto
+    /// contraste» no se podía quitar).
+    pub accent_soft_color: String,
+    /// Colores de estado de toda la interfaz (04-12, todo personalizable):
+    /// error, aviso, correcto, favoritos y «disponible».
+    pub ui_danger_color: String,
+    pub ui_warning_color: String,
+    pub ui_success_color: String,
+    pub ui_favorite_color: String,
+    pub ui_online_color: String,
     /// Aplicar el tema a toda la interfaz (fondos, superficies y texto) y no
     /// solo al acento. Desactivado de fábrica: los temas comparten la base
     /// negra de «Cian técnico».
@@ -689,6 +704,9 @@ pub struct Preferences {
     /// Code y Codex como instrucciones de arranque; Gemini y Qwen como primer
     /// mensaje. Encendido.
     pub agent_tab_guide: bool,
+    /// El idioma de la guía para las IA: `en` (de fábrica), `es` o `auto`
+    /// (13-12). La respuesta va siempre en el idioma del usuario.
+    pub agent_guide_language: String,
     /// Las IA que WTerminal lanza pueden manejarlo con `wterminal --ctl`
     /// (14-11); lo que cambie el equipo o los ajustes pide permiso. Encendido.
     pub agent_control: bool,
@@ -705,6 +723,21 @@ pub struct Preferences {
     /// Sugerir importar el repositorio de GitHub de la carpeta de una pestaña
     /// cuando no está en Proyectos.
     pub suggest_repository_import: bool,
+    /// Otros programas (el Explorador, el sistema, `wterminal open`) pueden
+    /// abrir pestañas en la ventana abierta por su tubería de control
+    /// (`app/external_open.rs`, 11-12). Apagado, cada petición abre su propia
+    /// ventana. Encendido.
+    pub external_control: bool,
+    /// Dónde cae lo que se abre desde fuera sin decir ventana: `tab` (pestaña
+    /// nueva en la ventana abierta) o `window` (ventana nueva).
+    pub external_open_target: String,
+    /// La orden del verbo «Abrir con WTerminal» de los scripts, con `{file}`
+    /// (`nvim {file}`, `edit {file}`). Vacía: solo la pestaña en su carpeta.
+    pub association_editor: String,
+    /// Cómo ejecuta «Ejecutar en WTerminal» las extensiones que WTerminal no
+    /// sabe ejecutar o que se quieren de otra forma: una línea por extensión,
+    /// `ext=orden {file}`.
+    pub script_run_commands: String,
     /// Modo de bajo consumo: la precarga de Dependencias y la comprobación de
     /// actualizaciones se aplazan y las sondas van de una en una.
     pub low_power_mode: bool,
@@ -723,6 +756,9 @@ pub struct Preferences {
     /// Al cambiar ajustes habiendo ya un perfil portable, ofrecer guardarlos
     /// en él o en uno nuevo (21-11).
     pub offer_profile_update: bool,
+    /// Mantener un perfil automático con los ajustes de cada momento, sin
+    /// preguntar (16-12; `app::commands::schedule_auto_profile`).
+    pub profile_auto_save: bool,
     /// Cuándo usar la sesión de `gh` para las consultas de Explorar GitHub:
     /// `always`, `onExhausted` (al agotar las 60 públicas por hora) o `never`.
     pub github_session_mode: String,
@@ -828,7 +864,22 @@ impl Default for Preferences {
 fn default_preferences() -> Preferences {
     let preferences: Preferences = toml::from_str(DEFAULT_SETTINGS)
         .expect("src-tauri/default_settings.toml debe contener todas las preferencias válidas");
-    preferences
+    // Los atajos, en su forma guardada (`canonical_shortcut`): el TOML los
+    // escribe como se leen («Ctrl+Shift+P») y sanear los de fábrica los
+    // cambiaba, así que guardar Ajustes sin tocar nada «cambiaba» todos los
+    // atajos (suite `nuevas`, build 91).
+    let Ok(Value::Object(mut fields)) = serde_json::to_value(&preferences) else {
+        return preferences;
+    };
+    for (key, value) in fields.iter_mut() {
+        if !key.starts_with("shortcut") {
+            continue;
+        }
+        if let Some(canonical) = value.as_str().and_then(canonical_shortcut) {
+            *value = Value::String(canonical);
+        }
+    }
+    serde_json::from_value(Value::Object(fields)).unwrap_or(preferences)
 }
 
 // ---- Validadores ----
@@ -869,16 +920,29 @@ fn safe_environment_id(value: Option<&Value>) -> String {
 /// que guarda el botón «×» de Ajustes, y sin esto un atajo con valor de
 /// fábrica volvía a aparecer al guardar. Una clave ausente, que no sea texto o
 /// que no forme un atajo válido sí recibe `fallback`.
+///
+/// El de fábrica sale con la misma forma que uno guardado (`ctrl+shift+p`):
+/// `default_settings.toml` los escribe como se leen («Ctrl+Shift+P») y, al
+/// guardar cualquier cosa desde Ajustes, todos los atajos «cambiaban» sin
+/// tocarlos; `settings_get` no devolvía lo mismo antes y después (suite
+/// `nuevas`, build 91).
 fn safe_shortcut(value: Option<&Value>, fallback: &str) -> String {
+    let fallback = || canonical_shortcut(fallback).unwrap_or_default();
     let Some(text) = value.and_then(Value::as_str) else {
-        return fallback.to_string();
+        return fallback();
     };
     if text.trim().is_empty() {
         return String::new();
     }
+    canonical_shortcut(text).unwrap_or_else(fallback)
+}
+
+/// Un atajo en su forma guardada (modificadores en orden y todo en
+/// minúsculas), o `None` si no es un atajo válido.
+fn canonical_shortcut(text: &str) -> Option<String> {
     let parts: Vec<&str> = text.split('+').map(str::trim).collect();
     if parts.len() < 2 || parts.len() > 4 || parts.iter().any(|part| part.is_empty()) {
-        return fallback.to_string();
+        return None;
     }
     let key = parts[parts.len() - 1];
     let modifiers = &parts[..parts.len() - 1];
@@ -956,9 +1020,9 @@ fn safe_shortcut(value: Option<&Value>, fallback: &str) -> String {
             other => other,
         };
         canonical.push(canonical_key.to_string());
-        canonical.join("+")
+        Some(canonical.join("+"))
     } else {
-        fallback.to_string()
+        None
     }
 }
 
@@ -1020,6 +1084,14 @@ fn one_of(value: Option<&Value>, allowed: &[&str], fallback: &str) -> String {
     }
 }
 
+/// Los colores de estado de fábrica (los de `app.css`), iguales en todos los
+/// temas: los temas no los definen y el usuario los cambia en Apariencia.
+pub const STATUS_DANGER: &str = "#e06c75";
+pub const STATUS_WARNING: &str = "#e5c07b";
+pub const STATUS_SUCCESS: &str = "#4ec9b0";
+pub const STATUS_FAVORITE: &str = "#f2c94c";
+pub const STATUS_ONLINE: &str = "#54d6b0";
+
 fn safe_hex_color(value: Option<&Value>, fallback: &str) -> String {
     match value.and_then(Value::as_str) {
         Some(text)
@@ -1054,6 +1126,33 @@ fn line_text(value: Option<&Value>, limit: usize, fallback: &str) -> String {
 
 fn bool_or_default(value: Option<&Value>, fallback: bool) -> bool {
     value.and_then(Value::as_bool).unwrap_or(fallback)
+}
+
+/// Dónde cae lo que se abre desde fuera (`externalOpenTarget`).
+const EXTERNAL_OPEN_TARGETS: [&str; 2] = ["tab", "window"];
+/// Los idiomas de la guía para las IA (`agentGuideLanguage`).
+const AGENT_GUIDE_LANGUAGES: [&str; 3] = ["en", "es", "auto"];
+
+/// `scriptRunCommands`: solo las líneas `ext=orden` que se entienden
+/// (`open_contract::parse_run_overrides`), como mucho 32, cada una sin
+/// caracteres de control y con su tope. Vacío vale.
+fn run_commands_text(value: Option<&Value>, fallback: &str) -> String {
+    let Some(text) = value.and_then(Value::as_str) else {
+        return fallback.to_string();
+    };
+    crate::app::open_contract::parse_run_overrides(text)
+        .into_iter()
+        .take(32)
+        .map(|(ext, template)| {
+            let template: String = template
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(400)
+                .collect();
+            format!("{ext}={}", template.trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `categoría=carpeta` por línea, solo con categorías conocidas y carpetas
@@ -1146,10 +1245,14 @@ fn sanitize_banner_hidden_items(value: Option<&Value>, fallback: &str) -> String
     let Some(text) = value.and_then(Value::as_str) else {
         return fallback.to_string();
     };
-    let mut seen = std::collections::HashSet::new();
-    text.split(',')
-        .map(str::trim)
-        .filter(|item| BANNER_ITEMS.contains(item) && seen.insert(*item))
+    // En el orden del banner, sin repetidos ni desconocidos: es un conjunto, y
+    // en el orden de los clics ocultar y volver a mostrar «Equipo» lo dejaba
+    // al final y el ajuste ya no era el de antes (build 92, nuevas).
+    let hidden: Vec<&str> = text.split(',').map(str::trim).collect();
+    BANNER_ITEMS
+        .iter()
+        .copied()
+        .filter(|item| hidden.contains(item))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -1345,22 +1448,22 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
     .all(|(key, wasd)| safe_shortcut(get(key), "").to_ascii_lowercase() == *wasd);
     let legacy_pane_shortcuts = legacy_pane_shortcuts || wasd_pane_shortcuts;
     let shortcut_pane_left = if legacy_pane_shortcuts || mnemonic_pane_shortcuts {
-        defaults.shortcut_pane_left.clone()
+        canonical_shortcut(&defaults.shortcut_pane_left).unwrap_or_default()
     } else {
         safe_shortcut(get("shortcutPaneLeft"), &defaults.shortcut_pane_left)
     };
     let shortcut_pane_right = if legacy_pane_shortcuts || mnemonic_pane_shortcuts {
-        defaults.shortcut_pane_right.clone()
+        canonical_shortcut(&defaults.shortcut_pane_right).unwrap_or_default()
     } else {
         safe_shortcut(get("shortcutPaneRight"), &defaults.shortcut_pane_right)
     };
     let shortcut_pane_up = if legacy_pane_shortcuts || mnemonic_pane_shortcuts {
-        defaults.shortcut_pane_up.clone()
+        canonical_shortcut(&defaults.shortcut_pane_up).unwrap_or_default()
     } else {
         safe_shortcut(get("shortcutPaneUp"), &defaults.shortcut_pane_up)
     };
     let shortcut_pane_down = if legacy_pane_shortcuts || mnemonic_pane_shortcuts {
-        defaults.shortcut_pane_down.clone()
+        canonical_shortcut(&defaults.shortcut_pane_down).unwrap_or_default()
     } else {
         safe_shortcut(get("shortcutPaneDown"), &defaults.shortcut_pane_down)
     };
@@ -1387,6 +1490,7 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             get("clearReprintBanner"),
             defaults.clear_reprint_banner,
         ),
+        handoff_banner: bool_or_default(get("handoffBanner"), defaults.handoff_banner),
         banner_hidden_items: sanitize_banner_hidden_items(
             get("bannerHiddenItems"),
             &defaults.banner_hidden_items,
@@ -1603,6 +1707,12 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             get("terminalForeground"),
             &palette.terminal_foreground,
         ),
+        accent_soft_color: safe_hex_color(get("accentSoftColor"), &palette.accent_soft),
+        ui_danger_color: safe_hex_color(get("uiDangerColor"), STATUS_DANGER),
+        ui_warning_color: safe_hex_color(get("uiWarningColor"), STATUS_WARNING),
+        ui_success_color: safe_hex_color(get("uiSuccessColor"), STATUS_SUCCESS),
+        ui_favorite_color: safe_hex_color(get("uiFavoriteColor"), STATUS_FAVORITE),
+        ui_online_color: safe_hex_color(get("uiOnlineColor"), STATUS_ONLINE),
         theme_id,
         theme_recolor_all,
         custom_themes,
@@ -1811,6 +1921,11 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
         agent_chat_can_edit: bool_or_default(get("agentChatCanEdit"), defaults.agent_chat_can_edit),
         agent_chat_guide: bool_or_default(get("agentChatGuide"), defaults.agent_chat_guide),
         agent_tab_guide: bool_or_default(get("agentTabGuide"), defaults.agent_tab_guide),
+        agent_guide_language: one_of(
+            get("agentGuideLanguage"),
+            &AGENT_GUIDE_LANGUAGES,
+            &defaults.agent_guide_language,
+        ),
         agent_control: bool_or_default(get("agentControl"), defaults.agent_control),
         agent_chat_allow_bypass: bool_or_default(
             get("agentChatAllowBypass"),
@@ -1828,6 +1943,17 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
         suggest_repository_import: bool_or_default(
             get("suggestRepositoryImport"),
             defaults.suggest_repository_import,
+        ),
+        external_control: bool_or_default(get("externalControl"), defaults.external_control),
+        external_open_target: one_of(
+            get("externalOpenTarget"),
+            &EXTERNAL_OPEN_TARGETS,
+            &defaults.external_open_target,
+        ),
+        association_editor: line_text(get("associationEditor"), 400, &defaults.association_editor),
+        script_run_commands: run_commands_text(
+            get("scriptRunCommands"),
+            &defaults.script_run_commands,
         ),
         low_power_mode: bool_or_default(get("lowPowerMode"), defaults.low_power_mode),
         probe_low_priority: bool_or_default(get("probeLowPriority"), defaults.probe_low_priority),
@@ -1850,6 +1976,7 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             get("offerProfileUpdate"),
             defaults.offer_profile_update,
         ),
+        profile_auto_save: bool_or_default(get("profileAutoSave"), defaults.profile_auto_save),
         github_session_mode: one_of(
             get("githubSessionMode"),
             &GITHUB_SESSION_MODES,
@@ -2096,7 +2223,50 @@ mod tests {
         let prefs = sanitize_preferences(&json!({
             "bannerHiddenItems": "gpu, cpu, gpu, inventado,storage"
         }));
-        assert_eq!(prefs.banner_hidden_items, "gpu,cpu,storage");
+        assert_eq!(prefs.banner_hidden_items, "cpu,gpu,storage");
+    }
+
+    #[test]
+    fn ocultar_y_volver_a_mostrar_un_elemento_del_banner_deja_el_ajuste_igual() {
+        let defaults = default_preferences();
+        let shown = sanitize_preferences(&json!({
+            "bannerHiddenItems": defaults.banner_hidden_items.replace("host,", "")
+        }));
+        let hidden_again = sanitize_preferences(&json!({
+            "bannerHiddenItems": format!("{},host", shown.banner_hidden_items)
+        }));
+        assert_eq!(
+            hidden_again.banner_hidden_items,
+            defaults.banner_hidden_items
+        );
+    }
+
+    #[test]
+    fn todos_los_colores_del_tema_se_pueden_cambiar() {
+        // 04-12: el fondo de lo activo de «Alto contraste» (amarillo oscuro)
+        // venía del tema y no había forma de quitarlo.
+        let contrast = sanitize_preferences(&json!({ "themeId": "contrast" }));
+        assert_eq!(contrast.accent_soft_color, "#4a3b00");
+        let custom = sanitize_preferences(&json!({
+            "themeId": "contrast",
+            "accentSoftColor": "#123456",
+            "uiDangerColor": "#ABCDEF",
+            "uiWarningColor": "#010203",
+            "uiSuccessColor": "#0a0b0c",
+            "uiFavoriteColor": "#111111",
+            "uiOnlineColor": "#222222"
+        }));
+        assert_eq!(custom.accent_soft_color, "#123456");
+        assert_eq!(custom.ui_danger_color, "#abcdef");
+        assert_eq!(custom.ui_warning_color, "#010203");
+        assert_eq!(custom.ui_success_color, "#0a0b0c");
+        assert_eq!(custom.ui_favorite_color, "#111111");
+        assert_eq!(custom.ui_online_color, "#222222");
+        let defaults = default_preferences();
+        assert_eq!(defaults.ui_danger_color, STATUS_DANGER);
+        assert_eq!(defaults.ui_online_color, STATUS_ONLINE);
+        let broken = sanitize_preferences(&json!({ "uiWarningColor": "amarillo" }));
+        assert_eq!(broken.ui_warning_color, STATUS_WARNING);
     }
 
     #[test]
@@ -2381,6 +2551,37 @@ mod tests {
         // La guía en las pestañas de las IA y el control, encendidos (14-11).
         assert!(defaults.agent_tab_guide && defaults.agent_control);
         assert!(!sanitize_preferences(&json!({ "agentControl": false })).agent_control);
+    }
+
+    #[test]
+    fn abrir_desde_fuera_y_las_asociaciones_se_sanean() {
+        let defaults = default_preferences();
+        assert!(defaults.external_control);
+        assert_eq!(defaults.external_open_target, "tab");
+        assert_eq!(defaults.association_editor, "");
+        assert_eq!(defaults.script_run_commands, "mysh=mysh {file}");
+        let prefs = sanitize_preferences(&json!({
+            "externalControl": false,
+            "externalOpenTarget": "pantalla",
+            "associationEditor": "nvim {file}\u{7}",
+            "scriptRunCommands": "PY = uv run {file}\nmal\n.mysh=mysh --x {file}\u{1b}",
+        }));
+        assert!(!prefs.external_control);
+        assert_eq!(
+            prefs.external_open_target, "tab",
+            "lo desconocido vuelve al de fábrica"
+        );
+        assert_eq!(prefs.association_editor, "nvim {file}");
+        assert_eq!(
+            prefs.script_run_commands,
+            "py=uv run {file}\nmysh=mysh --x {file}"
+        );
+        let prefs = sanitize_preferences(&json!({
+            "externalOpenTarget": "window",
+            "scriptRunCommands": "",
+        }));
+        assert_eq!(prefs.external_open_target, "window");
+        assert_eq!(prefs.script_run_commands, "", "vaciarlo vale");
         // La guía para los agentes, encendida de fábrica (14-11).
         assert!(defaults.agent_chat_guide);
         assert!(!sanitize_preferences(&json!({ "agentChatGuide": false })).agent_chat_guide);
@@ -2472,13 +2673,15 @@ mod tests {
 
     #[test]
     fn la_paleta_de_comandos_tiene_atajo_de_fabrica_editable() {
+        // El TOML lo escribe como se lee; la preferencia, en su forma guardada.
+        assert!(DEFAULT_SETTINGS.contains(r#"shortcutCommandPalette = "Ctrl+Shift+P""#));
         assert_eq!(
             Preferences::default().shortcut_command_palette,
-            "Ctrl+Shift+P"
+            "ctrl+shift+p"
         );
         let parsed: Value =
             serde_json::from_str(&serde_json::to_string(&Preferences::default()).unwrap()).unwrap();
-        assert_eq!(parsed["shortcutCommandPalette"], json!("Ctrl+Shift+P"));
+        assert_eq!(parsed["shortcutCommandPalette"], json!("ctrl+shift+p"));
         assert_eq!(
             sanitize_preferences(&json!({ "shortcutCommandPalette": " alt + SHIFT + k " }))
                 .shortcut_command_palette,
@@ -2489,13 +2692,36 @@ mod tests {
         assert_eq!(
             sanitize_preferences(&json!({ "shortcutCommandPalette": "p" }))
                 .shortcut_command_palette,
-            "Ctrl+Shift+P"
+            "ctrl+shift+p"
         );
         // Vaciarlo con «×» sí la deja sin atajo: es una decisión explícita.
         assert_eq!(
             sanitize_preferences(&json!({ "shortcutCommandPalette": "" })).shortcut_command_palette,
             ""
         );
+    }
+
+    #[test]
+    fn guardar_sin_tocar_nada_no_cambia_ninguna_preferencia() {
+        // Suite `nuevas`, build 91: tras guardar desde Ajustes, settings_get
+        // devolvía todos los atajos de fábrica cambiados («Ctrl+Shift+P» →
+        // «ctrl+shift+p»). Lo que sale de sanear tiene que volver igual.
+        for profile in [
+            json!({}),
+            serde_json::to_value(Preferences::default()).unwrap(),
+        ] {
+            let first = serde_json::to_value(sanitize_preferences(&profile)).unwrap();
+            let second = serde_json::to_value(sanitize_preferences(&first)).unwrap();
+            let Value::Object(first) = first else {
+                unreachable!()
+            };
+            let changed: Vec<_> = first
+                .iter()
+                .filter(|(key, value)| second.get(key.as_str()) != Some(value))
+                .map(|(key, value)| format!("{key}: {value} → {}", second[key.as_str()]))
+                .collect();
+            assert!(changed.is_empty(), "{changed:#?}");
+        }
     }
 
     #[test]
@@ -2513,15 +2739,25 @@ mod tests {
         assert_eq!(prefs.shortcut_new_tab, "");
         assert_eq!(prefs.shortcut_search_terminal, "", "solo espacios = vacío");
         assert_eq!(prefs.shortcut_toggle_terminal_only, "");
+        let factory = |value: &str| canonical_shortcut(value).unwrap();
         assert_eq!(
             prefs.shortcut_toggle_explorer,
-            defaults.shortcut_toggle_explorer
+            factory(&defaults.shortcut_toggle_explorer)
         );
-        assert_eq!(prefs.shortcut_cycle_panes, defaults.shortcut_cycle_panes);
-        assert_eq!(prefs.shortcut_next_tab, defaults.shortcut_next_tab);
-        assert_eq!(prefs.shortcut_previous_tab, defaults.shortcut_previous_tab);
+        assert_eq!(
+            prefs.shortcut_cycle_panes,
+            factory(&defaults.shortcut_cycle_panes)
+        );
+        assert_eq!(
+            prefs.shortcut_next_tab,
+            factory(&defaults.shortcut_next_tab)
+        );
+        assert_eq!(
+            prefs.shortcut_previous_tab,
+            factory(&defaults.shortcut_previous_tab)
+        );
         // Una clave ausente (perfil antiguo) recibe el de fábrica.
-        assert_eq!(prefs.shortcut_command_palette, "Ctrl+Shift+P");
+        assert_eq!(prefs.shortcut_command_palette, "ctrl+shift+p");
 
         // `settings:save` sanea, guarda el JSON y lo vuelve a sanear al
         // releerlo: el vacío tiene que sobrevivir a esa ida y vuelta.
@@ -2573,10 +2809,10 @@ mod tests {
             "shortcutPaneUp": "Alt+ArrowUp",
             "shortcutPaneDown": "Alt+ArrowDown"
         }));
-        assert_eq!(migrated.shortcut_pane_left, "Ctrl+Alt+ArrowLeft");
-        assert_eq!(migrated.shortcut_pane_right, "Ctrl+Alt+ArrowRight");
-        assert_eq!(migrated.shortcut_pane_up, "Ctrl+Alt+ArrowUp");
-        assert_eq!(migrated.shortcut_pane_down, "Ctrl+Alt+ArrowDown");
+        assert_eq!(migrated.shortcut_pane_left, "ctrl+alt+arrowleft");
+        assert_eq!(migrated.shortcut_pane_right, "ctrl+alt+arrowright");
+        assert_eq!(migrated.shortcut_pane_up, "ctrl+alt+arrowup");
+        assert_eq!(migrated.shortcut_pane_down, "ctrl+alt+arrowdown");
 
         let restored = sanitize_preferences(&json!({
             "shortcutPaneLeft": "Ctrl+Alt+H",
@@ -2584,10 +2820,10 @@ mod tests {
             "shortcutPaneUp": "Ctrl+Alt+K",
             "shortcutPaneDown": "Ctrl+Alt+J"
         }));
-        assert_eq!(restored.shortcut_pane_left, "Ctrl+Alt+ArrowLeft");
-        assert_eq!(restored.shortcut_pane_right, "Ctrl+Alt+ArrowRight");
-        assert_eq!(restored.shortcut_pane_up, "Ctrl+Alt+ArrowUp");
-        assert_eq!(restored.shortcut_pane_down, "Ctrl+Alt+ArrowDown");
+        assert_eq!(restored.shortcut_pane_left, "ctrl+alt+arrowleft");
+        assert_eq!(restored.shortcut_pane_right, "ctrl+alt+arrowright");
+        assert_eq!(restored.shortcut_pane_up, "ctrl+alt+arrowup");
+        assert_eq!(restored.shortcut_pane_down, "ctrl+alt+arrowdown");
 
         // 22-11: el W/A/S/D de fábrica anterior también pasa al nuevo.
         let wasd = sanitize_preferences(&json!({
@@ -2596,8 +2832,8 @@ mod tests {
             "shortcutPaneUp": "Ctrl+W",
             "shortcutPaneDown": "Ctrl+S"
         }));
-        assert_eq!(wasd.shortcut_pane_left, "Ctrl+Alt+ArrowLeft");
-        assert_eq!(wasd.shortcut_pane_down, "Ctrl+Alt+ArrowDown");
+        assert_eq!(wasd.shortcut_pane_left, "ctrl+alt+arrowleft");
+        assert_eq!(wasd.shortcut_pane_down, "ctrl+alt+arrowdown");
         // Uno parcial es personal y se respeta.
         let partial_wasd = sanitize_preferences(&json!({
             "shortcutPaneLeft": "Ctrl+A",

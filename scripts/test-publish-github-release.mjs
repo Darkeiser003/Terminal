@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { storedZip } from './lib/zip-entry.mjs';
 
 // Prueba `publish-github-release.mjs` con un `gh` falso que guarda en un JSON
 // el estado de la release: nada sale a la red ni a GitHub.
@@ -63,12 +64,18 @@ async function release(dir, files) {
         await writeFile(join(dir, name), contents);
         lines.push(`${createHash('sha256').update(contents).digest('hex')}  ${name}`);
     }
-    await writeFile(join(dir, 'SHA256SUMS.txt'), `${lines.join('\n')}\n`);
+    await writeFile(join(dir, 'SHA256SUMS.txt'), `# Cubre: prueba\n${lines.join('\n')}\n`);
     await writeFile(join(dir, 'SHA256SUMS.txt.sig'), 'firma');
     await writeFile(join(dir, 'SHA256SUMS.txt.sshsig'), 'firma ssh');
 }
 
 const readState = async () => JSON.parse(await readFile(state, 'utf8'));
+const report = (pending) => storedZip({ 'Informe.html': `<meta name="wterminal-report-pending" content="${pending}">`, 'Adjuntos/video.webm': 'v' });
+const FILLED = report(0);
+const REPORTS = {
+    'WTerminal-9.9.9-informe-windows-x64.zip': FILLED,
+    'LTerminal-9.9.9-informe-linux-x86_64.zip': FILLED,
+};
 
 try {
     const dir = join(root, 'v9.9.9');
@@ -77,6 +84,7 @@ try {
         'WTerminal-9.9.9-Portable.exe': 'portable',
         'WTerminal-Unpacked-9.9.9.zip': 'zip',
         'LTerminal-9.9.9-x86_64.AppImage': 'appimage',
+        ...REPORTS,
     });
 
     // --dry-run: todo comprobado y ni una llamada a gh.
@@ -86,18 +94,20 @@ try {
     assert.match(dry.output, /gh release create v9\.9\.9 --repo x\/y --verify-tag --draft/u);
     assert.equal((await readState()).calls.length, 0, '--dry-run no llama a gh');
 
-    // Lo normal: borrador nuevo con los 7 archivos, comprobados en GitHub.
+    // Lo normal: borrador nuevo con los 9 archivos, comprobados en GitHub.
     await ghState();
     const ok = await run('--dir', dir, '--tag', 'v9.9.9');
     assert.equal(ok.code, 0, ok.output);
     let s = await readState();
     assert.equal(s.release.isDraft, true, 'se queda en borrador');
     assert.deepEqual(s.release.assets.map((asset) => asset.name).sort(), [
+        'LTerminal-9.9.9-informe-linux-x86_64.zip',
         'LTerminal-9.9.9-x86_64.AppImage',
         'SHA256SUMS.txt',
         'SHA256SUMS.txt.sig',
         'SHA256SUMS.txt.sshsig',
         'WTerminal-9.9.9-Portable.exe',
+        'WTerminal-9.9.9-informe-windows-x64.zip',
         'WTerminal-9.9.9-x64-setup.exe',
         'WTerminal-Unpacked-9.9.9.zip',
     ]);
@@ -106,7 +116,7 @@ try {
     // Una release que ya tiene adjuntos no se toca.
     const again = await run('--dir', dir, '--tag', 'v9.9.9');
     assert.notEqual(again.code, 0);
-    assert.match(again.output, /ya tiene 7 adjuntos/u);
+    assert.match(again.output, /ya tiene 9 adjuntos/u);
     s = await readState();
     assert.equal(s.calls.filter((call) => call[1] === 'upload').length, 1, 'no se vuelve a subir nada');
 
@@ -144,12 +154,25 @@ try {
         'WTerminal-9.9.9-x64-setup.exe': 'instalador',
         'WTerminal-9.9.9-Portable.exe': 'portable',
         'WTerminal-Unpacked-9.9.9.zip': 'zip',
+        'WTerminal-9.9.9-informe-windows-x64.zip': FILLED,
     });
     assert.notEqual((await run('--dir', windows, '--tag', 'v9.9.9', '--dry-run')).code, 0, 'de serie van los dos sistemas');
     assert.equal((await run('--dir', windows, '--tag', 'v9.9.9', '--dry-run', '--platforms', 'windows')).code, 0);
 
+    // El informe: obligatorio y rellenado; --no-report lo deja pasar sin él.
+    const bare = join(root, 'sin-informe');
+    await release(bare, { 'WTerminal-9.9.9-x64-setup.exe': 'i', 'WTerminal-9.9.9-Portable.exe': 'p', 'WTerminal-Unpacked-9.9.9.zip': 'z' });
+    assert.match((await run('--dir', bare, '--tag', 'v9.9.9', '--dry-run', '--platforms', 'windows')).output, /informe-windows-x64\.zip/u);
+    assert.equal((await run('--dir', bare, '--tag', 'v9.9.9', '--dry-run', '--platforms', 'windows', '--no-report')).code, 0);
+    const draft = join(root, 'plantilla');
+    await release(draft, {
+        'WTerminal-9.9.9-x64-setup.exe': 'i', 'WTerminal-9.9.9-Portable.exe': 'p', 'WTerminal-Unpacked-9.9.9.zip': 'z',
+        'WTerminal-9.9.9-informe-windows-x64.zip': report(5),
+    });
+    assert.match((await run('--dir', draft, '--tag', 'v9.9.9', '--dry-run', '--platforms', 'windows')).output, /5 campos por rellenar/u);
+
     assert(!existsSync(join(dir, 'notas.md')), 'las notas no quedan en la carpeta que se sube');
-    console.log('Publicación en GitHub verificada: dry-run, borrador, adjuntos comprobados, sin reemplazar, --publish, sesión, etiqueta, versión, hashes, extras, NO-PUBLICAR y solo Windows.');
+    console.log('Publicación en GitHub verificada: dry-run, borrador, adjuntos comprobados, informes rellenados, sin reemplazar, --publish, sesión, etiqueta, versión, hashes, extras, NO-PUBLICAR y solo Windows.');
 } finally {
     await rm(root, { recursive: true, force: true });
 }

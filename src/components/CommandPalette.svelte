@@ -19,13 +19,14 @@
     // opción activa se anuncia con `aria-activedescendant`, así el foco nunca
     // sale del campo y escribir sigue filtrando mientras se navega.
 
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
 
     import * as api from '../lib/api';
     import { app } from '../lib/appState.svelte';
     import {
         PALETTE_GROUPS,
         buildPaletteEntries,
+        keepShownOrder,
         nextPaletteIndex,
         paletteResults,
         type PaletteEntry,
@@ -104,7 +105,7 @@
     const groupOrder = new Map(PALETTE_GROUPS.map((group, index) => [group.id, index]));
     /** Sin búsqueda se agrupa en el orden de `PALETTE_GROUPS`; con búsqueda
      *  manda la relevancia y cada fila lleva su grupo como etiqueta. */
-    const visible = $derived.by(() => {
+    const ranked = $derived.by(() => {
         const results = paletteResults(entries, query, { t, hasActiveTab, activeIsRepl }, fold);
         if (query.trim()) return results;
         return results
@@ -113,6 +114,20 @@
                 || left.index - right.index)
             .map((item) => item.entry);
     });
+    /** Ids de las filas tal como se pintaron para la búsqueda actual. Los
+     *  entornos que llegan con la paleta abierta (WSL tarda más que el resto)
+     *  van al final: no mueven la fila resaltada, que es un índice, ni la que
+     *  está bajo el puntero. Cambiar la búsqueda vuelve a ordenarlo todo. */
+    let shownOrder = $state<{ query: string; ids: string[] } | null>(null);
+    const visible = $derived(shownOrder?.query === query
+        ? keepShownOrder(ranked, (entry) => entry.id, shownOrder.ids)
+        : ranked);
+    $effect(() => {
+        const current = query;
+        untrack(() => {
+            shownOrder = { query: current, ids: ranked.map((entry) => entry.id) };
+        });
+    });
     const grouped = $derived(!query.trim());
     const activeEntry = $derived(visible[selected] ?? null);
     /** Secciones del `listbox` (patrón de lista agrupada de WAI-ARIA): sin
@@ -120,12 +135,17 @@
      *  resultados. `index` es la posición en `visible`, que es la que recorren
      *  las flechas. */
     const sections = $derived.by(() => {
-        const result: Array<{ key: string; label: string; items: Array<{ entry: PaletteEntry; index: number }> }> = [];
+        const result: Array<{ key: string; group: string; label: string; items: Array<{ entry: PaletteEntry; index: number }> }> = [];
         visible.forEach((entry, index) => {
-            const key = grouped ? entry.group : 'results';
+            const group = grouped ? entry.group : 'results';
             const last = result.at(-1);
-            if (last && last.key === key) last.items.push({ entry, index });
-            else result.push({ key, label: grouped ? groupLabel(entry.group) : '', items: [{ entry, index }] });
+            if (last && last.group === group) last.items.push({ entry, index });
+            else {
+                // Un grupo puede salir dos veces: los entornos que llegan con
+                // la paleta abierta forman otra sección al final.
+                const key = result.some((section) => section.group === group) ? `${group}-${index}` : group;
+                result.push({ key, group, label: grouped ? groupLabel(entry.group) : '', items: [{ entry, index }] });
+            }
         });
         return result;
     });

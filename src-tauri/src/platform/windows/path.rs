@@ -123,6 +123,50 @@ fn query_registry_path(key: &str) -> Option<String> {
 }
 
 fn expand_env_vars(value: &str) -> String {
+    expand_env_vars_with(value, &|name| lookup_env(name, 2))
+}
+
+/// Una variable del proceso o, si no está, la del registro: la que Windows
+/// da a los procesos nuevos. El instalador de Haxe pone `%HAXEPATH%` en el
+/// PATH de máquina y crea `HAXEPATH` después de arrancar WTerminal; sin el
+/// registro la entrada quedaba literal y `haxe` no se encontraba nunca
+/// (28-11, VM nueva). Un valor del registro puede llevar otras `%VAR%`: se
+/// expanden también, con un límite para que dos que se nombran no se repitan.
+fn lookup_env(name: &str, depth: u8) -> Option<String> {
+    lookup_env_ignore_case(name).or_else(|| {
+        let raw = registry_env(name)?;
+        Some(if depth > 0 && raw.contains('%') {
+            expand_env_vars_with(&raw, &|inner| lookup_env(inner, depth - 1))
+        } else {
+            raw
+        })
+    })
+}
+
+/// Primero la del usuario y luego la del equipo, como Windows.
+fn registry_env(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    [
+        (HKEY_CURRENT_USER, "Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(root, path)| {
+        RegKey::predef(root)
+            .open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
+            .ok()?
+            .get_value::<String, _>(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn expand_env_vars_with(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
     let mut output = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(start) = rest.find('%') {
@@ -131,7 +175,7 @@ fn expand_env_vars(value: &str) -> String {
         match after.find('%') {
             Some(end) => {
                 let name = &after[..end];
-                match lookup_env_ignore_case(name) {
+                match lookup(name) {
                     Some(resolved) => output.push_str(&resolved),
                     None => {
                         output.push('%');
@@ -175,5 +219,24 @@ mod tests {
     #[test]
     fn un_porcentaje_suelto_no_rompe_la_expansion() {
         assert_eq!(expand_env_vars(r"C:\100%"), r"C:\100%");
+    }
+
+    #[test]
+    fn una_variable_del_registro_entra_en_el_path_aunque_el_proceso_no_la_tenga() {
+        // 28-11: `%HAXEPATH%` en el PATH de máquina, con HAXEPATH creada tras
+        // arrancar la app. El buscador simula el registro.
+        let registry = |name: &str| match name.to_ascii_uppercase().as_str() {
+            "HAXEPATH" => Some(r"D:\entornos\programas\HaxeFoundation.Haxe\haxe".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            expand_env_vars_with(r"C:\x;%HAXEPATH%;%NO_EXISTE_SEGURO%", &registry),
+            r"C:\x;D:\entornos\programas\HaxeFoundation.Haxe\haxe;%NO_EXISTE_SEGURO%"
+        );
+        // Una variable que no está en ningún sitio sigue igual.
+        assert_eq!(registry_env("WTERMINAL_VARIABLE_QUE_NO_EXISTE_2811"), None);
+        assert_eq!(lookup_env("WTERMINAL_VARIABLE_QUE_NO_EXISTE_2811", 2), None);
+        // Las del equipo de siempre se encuentran (SystemRoot está en ambos).
+        assert!(lookup_env("SystemRoot", 2).is_some());
     }
 }

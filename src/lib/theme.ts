@@ -119,7 +119,36 @@ export function themePreferencePatch(
         terminalCursorColor: palette.accent,
         terminalBackground: palette.terminalBackground,
         terminalForeground: palette.terminalForeground,
+        accentSoftColor: palette.accentSoft,
         ...(custom ? { terminalAnsiColors: [...custom.ansi] } : {})
+    };
+}
+
+/** Un color `#rrggbb` válido, o el de respaldo. */
+function hexOr(value: string | undefined, fallback: string): string {
+    return /^#[0-9a-f]{6}$/iu.test(value ?? '') ? String(value) : fallback;
+}
+
+/** El resaltado de las búsquedas en la terminal (04-12): sale del acento y
+ *  del fondo de la terminal del usuario, no de un amarillo fijo. xterm solo
+ *  admite `#rrggbb` aquí. */
+export function searchDecorations(preferences: Pick<Preferences, 'accentColor' | 'terminalBackground'>): {
+    matchBackground: string;
+    matchBorder: string;
+    matchOverviewRuler: string;
+    activeMatchBackground: string;
+    activeMatchBorder: string;
+    activeMatchColorOverviewRuler: string;
+} {
+    const accent = hexOr(preferences.accentColor, '#b8bec6');
+    const background = hexOr(preferences.terminalBackground, '#0d0d0d');
+    return {
+        matchBackground: mix(background, accent, 0.35),
+        matchBorder: mix(background, accent, 0.7),
+        matchOverviewRuler: mix(background, accent, 0.7),
+        activeMatchBackground: mix(background, accent, 0.6),
+        activeMatchBorder: accent,
+        activeMatchColorOverviewRuler: accent,
     };
 }
 
@@ -142,7 +171,14 @@ export function applyTheme(
     // El acento y los colores de terminal son editables por separado: mandan
     // los de las preferencias, no los del tema.
     root.setProperty('--accent', preferences.accentColor);
-    root.setProperty('--accent-soft', palette.accentSoft);
+    // 04-12: el fondo de lo activo y los colores de estado también los manda
+    // el usuario (antes salían fijos del tema o de app.css).
+    root.setProperty('--accent-soft', hexOr(preferences.accentSoftColor, palette.accentSoft));
+    root.setProperty('--danger', hexOr(preferences.uiDangerColor, '#e06c75'));
+    root.setProperty('--warning', hexOr(preferences.uiWarningColor, '#e5c07b'));
+    root.setProperty('--success', hexOr(preferences.uiSuccessColor, '#4ec9b0'));
+    root.setProperty('--favorite', hexOr(preferences.uiFavoriteColor, '#f2c94c'));
+    root.setProperty('--online', hexOr(preferences.uiOnlineColor, '#54d6b0'));
     root.setProperty('--terminal-bg', preferences.terminalBackground);
     root.setProperty('--terminal-fg', preferences.terminalForeground);
     // El indicador persistente del cursor usa la misma preferencia que xterm.

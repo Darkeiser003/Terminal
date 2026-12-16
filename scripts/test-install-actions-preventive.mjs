@@ -61,7 +61,10 @@ check(/\.map\(default_group\)\s*\.map\(describe_action\)/.test(actions), 'las ac
 check(actions.includes('sort_by_group('), 'las acciones no pasan por orden estable');
 check((actions.match(/InstallAction::new\(/g) ?? []).length >= 100, 'el catálogo de acciones parece truncado');
 check(!/InstallAction::new\(\s*["']vmware-/i.test(actions), 'VMware no debe volver al catálogo Windows');
-check(actions.includes('const PAKET_COMMAND: &str = "dotnet tool install --global paket --version 9.0.2"'), 'Paket debe fijar una versión compatible');
+// 29-11: el catálogo instala el SDK 10 de .NET y las herramientas de dotnet van
+// sin pines (con el SDK 8 había que fijar Paket, dotnet-ef, CSharpier…).
+check(actions.includes('"Microsoft.DotNet.SDK.10"'), 'el SDK de .NET del catálogo debe ser el 10');
+check(!/dotnet tool install --global \S+ --version/.test(actions), 'las herramientas de dotnet no deben fijar versión con el SDK 10');
 check(actions.includes('fn windows_virtualization_actions'), 'falta el bloque de virtualización Windows');
 check(actions.includes('fn windows_msys2_toolchain_actions'), 'falta el bloque MSYS2');
 check(actions.includes('fn windows_haskell_actions'), 'falta el bloque GHCup/Haskell');

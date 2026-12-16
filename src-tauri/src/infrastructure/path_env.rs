@@ -102,6 +102,13 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
 /// cada actualización y nunca entra en el PATH), y el instalador nativo deja
 /// `~/.local/bin/claude(.exe)` sin tocar el PATH de los procesos ya abiertos.
 fn known_install_location(cmd: &str) -> Option<PathBuf> {
+    // gsudo (11-12): su instalador apunta su carpeta en el PATH de la máquina,
+    // que no llega a lo que ya estaba abierto; sin esto se volvía a ofrecer
+    // instalarlo después de instalarlo.
+    #[cfg(windows)]
+    if cmd.eq_ignore_ascii_case("gsudo") || cmd.eq_ignore_ascii_case("gsudo.exe") {
+        return crate::platform::gsudo_known_location();
+    }
     let windows = cfg!(windows);
     // Solo E2E: una carpeta con `home/` y `roaming/` simulados, para probar la
     // detección sin abrir el Claude Code real del equipo de pruebas.
@@ -309,48 +316,93 @@ pub fn add_to_process_path(dir: &str) -> bool {
 pub struct PathRefresh {
     pub changed: bool,
     pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// Las entradas del PATH persistente en la última lectura (`None` antes de la
+/// primera, al arrancar).
+static PERSISTENT_SEEN: Lazy<Mutex<Option<Vec<String>>>> = Lazy::new(|| Mutex::new(None));
+
+/// El PATH del proceso con lo nuevo del persistente añadido al final y, sin
+/// tocar lo que la app heredó de su lanzador, sin lo que estaba en el
+/// persistente la vez anterior (`previous`) y ya no está. Devuelve el PATH, lo
+/// añadido y lo quitado.
+fn sync_path(
+    process: &str,
+    previous: Option<&[String]>,
+    persistent: &[String],
+    hidden: &[String],
+    separator: char,
+) -> (String, Vec<String>, Vec<String>) {
+    let persistent_keys: Vec<String> = persistent.iter().map(|entry| path_key(entry)).collect();
+    let gone: Vec<String> = previous
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| path_key(entry))
+        .filter(|key| !key.is_empty() && !persistent_keys.contains(key))
+        .collect();
+    let mut removed = Vec::new();
+    let mut entries: Vec<String> = Vec::new();
+    for entry in process
+        .split(separator)
+        .filter(|entry| !entry.trim().is_empty())
+    {
+        if gone.contains(&path_key(entry)) {
+            removed.push(entry.to_string());
+        } else {
+            entries.push(entry.to_string());
+        }
+    }
+    let mut known: Vec<String> = entries.iter().map(|entry| path_key(entry)).collect();
+    let mut added = Vec::new();
+    for dir in persistent {
+        let normalized = path_key(dir);
+        if normalized.is_empty() || known.contains(&normalized) || hidden.contains(&normalized) {
+            continue;
+        }
+        known.push(normalized);
+        added.push(dir.clone());
+        entries.push(dir.clone());
+    }
+    (entries.join(&separator.to_string()), added, removed)
 }
 
 /// Vuelve a leer el PATH persistente (máquina + usuario) y añade al PATH del
-/// proceso las carpetas que aún no estuvieran. Nunca quita nada: las entradas
-/// que la app heredó al arrancar pueden venir de su lanzador y no estar en el
-/// registro.
+/// proceso las carpetas que aún no estuvieran. Las que la app heredó al
+/// arrancar pueden venir de su lanzador y no estar en el registro: esas no se
+/// quitan nunca. Sí sale lo que estaba en el PATH persistente y un
+/// desinstalador ha quitado (06-12: tras «Desinstalar Nim», que deja sus
+/// archivos en la carpeta de herramientas, la app seguía encontrando `nim` y el
+/// panel lo daba por instalado hasta reiniciarla).
 ///
 /// Fuera de Windows no hace nada: en Linux/macOS el PATH viene de los archivos
 /// de perfil de la shell, no de un almacén consultable, y cada pestaña ya lo
 /// recalcula al arrancar su shell interactiva.
 pub fn refresh_system_path() -> PathRefresh {
-    let mut known: Vec<String> = split_path(&current_path())
-        .iter()
-        .map(|entry| path_key(entry))
-        .collect();
-    let mut added = Vec::new();
+    let persistent = crate::platform::host().persistent_path_entries();
     let hidden = e2e_hidden_path_dirs();
-
-    for dir in crate::platform::host().persistent_path_entries() {
-        let normalized = path_key(&dir);
-        if normalized.is_empty() || known.contains(&normalized) || hidden.contains(&normalized) {
-            continue;
-        }
-        known.push(normalized);
-        added.push(dir);
+    let mut seen = PERSISTENT_SEEN.lock();
+    let process = std::env::var("PATH").unwrap_or_default();
+    let (path, added, removed) = sync_path(
+        &process,
+        seen.as_deref(),
+        &persistent,
+        &hidden,
+        path_separator(),
+    );
+    if !persistent.is_empty() {
+        *seen = Some(persistent);
     }
-
-    for dir in &added {
-        let current = current_path();
-        let separator = path_separator();
-        std::env::set_var(
-            "PATH",
-            format!("{}{separator}{dir}", current.trim_end_matches(separator)),
-        );
-    }
-    if !added.is_empty() {
+    drop(seen);
+    if !added.is_empty() || !removed.is_empty() {
+        std::env::set_var("PATH", path);
         clear_which_cache();
     }
 
     PathRefresh {
-        changed: !added.is_empty(),
+        changed: !added.is_empty() || !removed.is_empty(),
         added,
+        removed,
     }
 }
 
@@ -410,6 +462,32 @@ mod tests {
         .unwrap();
         assert!(!launcher_interpreter_missing(&complex));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 06-12: lo que un desinstalador quita del PATH persistente sale también
+    /// del proceso; lo heredado del lanzador (nunca visto en el persistente) y
+    /// lo oculto en E2E no se tocan.
+    #[test]
+    fn el_path_del_proceso_sigue_al_persistente_sin_tocar_lo_del_lanzador() {
+        let previous = vec!["/tools/nim/bin".to_string(), "/usr/bin".to_string()];
+        let now = vec!["/usr/bin".to_string(), "/tools/dart/bin".to_string()];
+        let (path, added, removed) = sync_path(
+            "/lanzador/bin:/usr/bin:/tools/nim/bin/",
+            Some(&previous),
+            &now,
+            &[],
+            ':',
+        );
+        assert_eq!(path, "/lanzador/bin:/usr/bin:/tools/dart/bin");
+        assert_eq!(added, vec!["/tools/dart/bin".to_string()]);
+        assert_eq!(removed, vec!["/tools/nim/bin/".to_string()]);
+        // La primera lectura (al arrancar) solo añade.
+        let (path, _, removed) = sync_path("/lanzador/bin:/tools/nim/bin", None, &now, &[], ':');
+        assert_eq!(
+            path,
+            "/lanzador/bin:/tools/nim/bin:/usr/bin:/tools/dart/bin"
+        );
+        assert!(removed.is_empty());
     }
 
     #[test]

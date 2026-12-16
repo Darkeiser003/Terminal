@@ -81,6 +81,9 @@ import type {
     DesktopIntegrationStatus,
     PluginInfo,
     WindowsIntegrationStatus,
+    WindowsSudoStatus,
+    DefaultTerminalHandoff,
+    ExternalOpenEvent,
     ProjectsState,
     ReleaseResult,
     ScriptEntry,
@@ -319,6 +322,28 @@ export const readBannerImage = (path: string) => invokeLogged<string>('banner_im
 /** Pone o quita la marca de compatibilidad RUNASADMIN de este ejecutable. */
 export const setRunAsAdminFlag = (enabled: boolean) =>
     invokeLogged<WindowsIntegrationStatus>('windows_run_as_admin_set', { enabled });
+/** Un elemento de la integración con Windows (11-12): `admin-menu`, `search`
+ *  o `assoc.<ext>.<run|open|default>`. Lo mismo que `wterminal integration set`. */
+export const setWindowsIntegrationItem = (item: string, enabled: boolean) =>
+    invokeLogged<WindowsIntegrationStatus>('windows_integration_item_set', { item, enabled });
+/** Abre el ajuste de Windows de la terminal predeterminada. */
+export const openDefaultTerminalSettings = () =>
+    invokeLogged<void>('windows_default_terminal_settings');
+/** WTerminal como terminal predeterminada de Windows (15-12): el estado. */
+export const defaultTerminalStatus = () =>
+    invokeLogged<DefaultTerminalHandoff>('windows_default_terminal_status');
+/** Lo enciende o apaga para este usuario (vuelve lo que había). */
+export const setDefaultTerminal = (enabled: boolean) =>
+    invokeLogged<DefaultTerminalHandoff>('windows_default_terminal_set', { enabled });
+/** También las consolas de administrador (HKLM): pide el UAC sin elevar. */
+export const setDefaultTerminalAdmin = (enabled: boolean) =>
+    invokeLogged<DefaultTerminalHandoff>('windows_default_terminal_set_admin', { enabled });
+/** El sudo de Windows: si existe y en qué modo está (13-12). */
+export const windowsSudoStatus = () => invokeLogged<WindowsSudoStatus>('windows_sudo_status');
+/** Lo activa «en línea» (`sudo config --enable normal`); pide el UAC. */
+export const enableWindowsSudo = () => invokeLogged<WindowsSudoStatus>('windows_sudo_enable');
+/** Lo desactiva (`sudo config --enable disable`); pide el UAC. */
+export const disableWindowsSudo = () => invokeLogged<WindowsSudoStatus>('windows_sudo_disable');
 /** Relanza WTerminal como administrador (UAC) y cierra esta copia. */
 export const restartAsAdmin = () => invokeLogged<void>('app_restart_as_admin');
 /** Relanza WTerminal sin permisos de administrador (token del Explorador) y
@@ -944,6 +969,9 @@ export const onEnvironmentChanged = (
 /** Una IA pide algo con `wterminal --ctl` (14-11). */
 export const onAgentControl = (callback: (request: AgentControlRequest) => void): Promise<UnlistenFn> =>
     listen<AgentControlRequest>('agent-control', (event) => callback(event.payload));
+/** Otro programa abrió una pestaña por la tubería de control (11-12). */
+export const onExternalOpen = (callback: (event: ExternalOpenEvent) => void): Promise<UnlistenFn> =>
+    listen<ExternalOpenEvent>('external-open', (event) => callback(event.payload));
 /** Lo que se le contesta: hecho, o el motivo. */
 export const agentControlReply = (id: number, ok: boolean, text: string) =>
     invokeLogged<void>('agent_control_reply', { id, ok, text });

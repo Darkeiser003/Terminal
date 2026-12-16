@@ -95,6 +95,35 @@ export function occupiedTerminalColumns(
     return occupied;
 }
 
+/**
+ * Celdas que puede ocupar el historial de xterm. xterm guarda cada fila al
+ * ancho de la rejilla (tres enteros de 32 bits por celda), y la reserva
+ * horizontal llega a 16384 columnas con una línea de miles de caracteres: con
+ * 5000 líneas eran cerca de 1 GB por búfer, cada cambio de ancho lo rehacía y
+ * la interfaz se quedaba sin memoria («Out of Memory» de WebView2) compilando
+ * con cargo en modo detallado, cuyas órdenes de rustc ocupan miles de
+ * columnas (28-11, VM nueva). 20M celdas son unos 240 MB: las 10000 líneas
+ * de fábrica caben enteras hasta 2048 columnas. Con 40M (480 MB) el renderer
+ * seguía llegando a 2,9 GB: cada cambio de ancho tiene a la vez el búfer
+ * viejo y el nuevo, y el ancho oscila mientras compila.
+ */
+export const SCROLLBACK_CELL_BUDGET = 20 * 1024 * 1024;
+
+/** Lo mínimo que se conserva aunque la rejilla sea enorme. */
+export const MIN_WIDE_SCROLLBACK = 500;
+
+/**
+ * El historial para una rejilla de `columns`: el que pidió el usuario
+ * mientras quepa en el presupuesto, y menos cuanto más ancha sea. Con la
+ * rejilla de siempre (1024 columnas) se conservan las 10000 líneas de
+ * fábrica; con la reserva de entrada de 4096, 5120.
+ */
+export function scrollbackForColumns(configured: number, columns: number, budget = SCROLLBACK_CELL_BUDGET): number {
+    const lines = Math.max(0, Number.isFinite(configured) ? Math.floor(configured) : 0);
+    const width = Math.max(1, Number.isFinite(columns) ? Math.floor(columns) : 1);
+    return Math.min(lines, Math.max(MIN_WIDE_SCROLLBACK, Math.floor(budget / width)));
+}
+
 /** El texto de un bloque de salida, sin secuencias de escape ni controles. */
 export function withoutTerminalControls(data: string): string {
     return data

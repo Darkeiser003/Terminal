@@ -26,15 +26,16 @@
     import { panels, type PanelId } from '../lib/panels.svelte';
     import * as perf from '../lib/performance';
     import { retryUntilReady } from '../lib/terminal-ready';
-    import { normalizeWheelDelta } from '../lib/terminal-scroll';
-    import { EMPTY_OUTPUT_LINE, inputReservationColumns, isShellInputLine, longestVisibleLogicalLineWidth, measureOutputChunk, occupiedTerminalColumns, requiredTerminalColumns, withoutTerminalControls, type OutputLineCarry } from '../lib/terminal-columns';
+    import { horizontalScrollAfterResize, normalizeWheelDelta, type HorizontalScrollBeforeResize } from '../lib/terminal-scroll';
+    import { EMPTY_OUTPUT_LINE, inputReservationColumns, isShellInputLine, longestVisibleLogicalLineWidth, measureOutputChunk, occupiedTerminalColumns, requiredTerminalColumns, scrollbackForColumns, withoutTerminalControls, type OutputLineCarry } from '../lib/terminal-columns';
     import {
         interactiveReplBannerSignalsReady,
         interactiveReplInputLine,
         interactiveReplPromptIsVisible,
+        replLanguageId,
     } from '../lib/terminal-prompt';
-    import { cursorInactiveStyle, cursorOptions, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN, terminalFont, terminalFontWeight, terminalTheme, themePreferencePatch } from '../lib/theme';
-    import { CommandTracker, formatDuration, inferCmdExitCode, outputRange, type CommandRecord } from '../lib/command-marks';
+    import { clampUiScale, cursorInactiveStyle, cursorOptions, effectiveUiScale, searchDecorations, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN, terminalFont, terminalFontWeight, terminalTheme, themePreferencePatch, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from '../lib/theme';
+    import { CommandTracker, failureLine, formatDuration, inferCmdExitCode, outputRange, type CommandRecord } from '../lib/command-marks';
     import {
         bufferText,
         outputFileName,
@@ -46,7 +47,9 @@
         unregisterTerminalControls,
         type TerminalLineRejection,
     } from '../lib/terminalRegistry';
-    import { matchesShortcut } from '../lib/shortcuts';
+    import { matchesShortcut, SHORTCUT_DEFINITIONS } from '../lib/shortcuts';
+    import { formatShortcut } from '../lib/command-palette';
+    import { defaultTerminalLabel } from '../lib/windows-integration';
     import type { Environment, Preferences } from '../lib/types';
 
     interface Props {
@@ -304,18 +307,15 @@
         return result;
     }
 
-    const searchOptions = {
+    // El resaltado sale del acento y del fondo de la terminal del usuario
+    // (04-12): antes era un amarillo fijo que ningún tema podía cambiar.
+    const searchOptions = () => ({
         caseSensitive: false,
         incremental: true,
-        decorations: {
-            matchBackground: '#665c1e',
-            matchBorder: '#d8c36a',
-            matchOverviewRuler: '#d8c36a',
-            activeMatchBackground: '#b8860b',
-            activeMatchBorder: '#ffe58a',
-            activeMatchColorOverviewRuler: '#ffe58a',
-        },
-    } as const;
+        decorations: app.preferences
+            ? searchDecorations(app.preferences)
+            : searchDecorations({ accentColor: '#b8bec6', terminalBackground: '#0d0d0d' }),
+    });
 
     function bufferSearch(query: string): { count: number; firstLine: number } {
         if (!term || !query) return { count: 0, firstLine: -1 };
@@ -370,8 +370,8 @@
         // Saltar a una coincidencia es leer el historial, como la rueda.
         lastVerticalGestureAt = performance.now();
         const found = backwards
-            ? searchAddon.findPrevious(query, searchOptions)
-            : searchAddon.findNext(query, searchOptions);
+            ? searchAddon.findPrevious(query, searchOptions())
+            : searchAddon.findNext(query, searchOptions());
         if (!found) {
             const fallback = bufferSearch(query);
             if (fallback.count > 0) {
@@ -487,6 +487,9 @@
     let internalBatchStart: { row: number; col: number } | null = null;
     /** Orden interna (`:banner`…) que aún no se ha repetido en su salida. */
     let pendingInternalEcho: string | null = null;
+    /** La salida de la orden interna empieza en la fila del prompt vacío que
+     *  dibuja la shell tras el Intro de `runInternal`, no debajo de él. */
+    let internalOutputOnPromptRow = false;
     function writeInternal(text: string): void {
         // La orden interna se borra de la línea de la shell (si no, la shell
         // la ejecutaría) y la fila de su prompt queda vacía. Se repite,
@@ -496,6 +499,15 @@
             const echo = pendingInternalEcho;
             pendingInternalEcho = null;
             text = `\r\n\x1b[2m${echo}\x1b[0m${text.startsWith('\r\n') ? '' : '\r\n'}${text}`;
+        }
+        // El Intro que da a la orden una fila estable deja otro prompt vacío
+        // debajo; la respuesta lo sustituye en vez de salir una línea más
+        // abajo: si no, se veían dos prompts seguidos (14-12, Romen). Esa fila
+        // acaba en el historial con el desplazamiento de abajo, así que ConPTY
+        // no la repinta.
+        if (internalOutputOnPromptRow) {
+            internalOutputOnPromptRow = false;
+            text = `\r\x1b[2K${text.replace(/^\r\n/u, '')}`;
         }
         internalWritesPending += 1;
         internalOutputQueue = internalOutputQueue.then(() => new Promise<void>((resolve) => {
@@ -543,6 +555,18 @@
     function bannerItemLabel(id: string): string {
         const [key, fallback] = BANNER_ITEM_KEYS[id] ?? ['', id];
         return key ? app.t(key, fallback) : fallback;
+    }
+
+    /** Vuelve a pintar en xterm, tras el prompt, la orden interna que se acaba
+     *  de borrar de la shell: con el color normal, como si siguiera escrita. */
+    function writeTypedEcho(line: string): Promise<void> {
+        return new Promise((resolve) => {
+            if (destroyed || !term) {
+                resolve();
+                return;
+            }
+            term.write(line, () => resolve());
+        });
     }
 
     async function clearPromptInput(line: string): Promise<void> {
@@ -677,17 +701,18 @@
 
     function writeShellList(): void {
         const shells = app.environments.filter((environment) => !environment.repl);
-        writeInternal('\r\nShells y entornos disponibles:');
+        writeInternal(`\r\n${app.t('terminal.cmd.shellsHeader', 'Shells y entornos disponibles:')}`);
         if (!shells.length) {
-            writeInternal('  (todavía no hay entornos detectados; prueba :reload)');
+            writeInternal(`  ${app.t('terminal.cmd.shellsEmpty', '(todavía no hay entornos detectados; prueba :reload)')}`);
             return;
         }
+        const unavailable = app.t('terminal.cmd.unavailableTag', '[no disponible]');
         for (const environment of shells) {
             const marker = environment.id === app.activeTab?.envId ? '*' : ' ';
-            const availability = environment.available ? '' : ' [no disponible]';
+            const availability = environment.available ? '' : ` ${unavailable}`;
             writeInternal(` ${marker} ${environment.id} — ${environment.label}${availability}`);
         }
-        writeInternal('Uso: :shell <id o nombre> | :shell current | :shell list');
+        writeInternal(app.t('terminal.cmd.shellUsage', 'Uso: :shell <id o nombre> | :shell current | :shell list'));
     }
 
     async function configureShell(argument?: string): Promise<void> {
@@ -698,21 +723,24 @@
         }
         if (['current', 'actual'].includes(wanted.toLowerCase())) {
             const current = app.environments.find((environment) => environment.id === app.activeTab?.envId);
-            writeInternal(`\r\nShell actual: ${current?.label ?? app.activeTab?.label ?? '(desconocida)'}`);
+            const name = current?.label ?? app.activeTab?.label ?? app.t('terminal.cmd.unknownName', '(desconocida)');
+            writeInternal(`\r\n${translated('terminal.cmd.shellCurrent', 'Shell actual: {name}', { name })}`);
             return;
         }
         const environment = app.environments.find((candidate) => !candidate.repl && environmentMatches(candidate, wanted));
         if (!environment) {
-            writeInternal(`\r\n[No se encontró la shell o entorno «${wanted}». Usa :shell list.]`);
+            writeInternal(`\r\n[${translated('terminal.cmd.shellNotFound', 'No se encontró la shell o entorno «{name}». Usa :shell list.', { name: wanted })}]`);
             return;
         }
         if (!environment.available) {
-            writeInternal(`\r\n[${environment.label} no está disponible: ${environment.note ?? 'revisa Entornos y dependencias.'}]`);
+            const reason = environment.note
+                ?? translated('terminal.cmd.checkPanel', 'revisa {panel}.', { panel: app.t('toolbar.deps', 'Entorno y dependencias') });
+            writeInternal(`\r\n[${translated('terminal.cmd.shellUnavailable', '{name} no está disponible: {reason}', { name: environment.label, reason })}]`);
             return;
         }
         if (!app.activeTabId) return;
         const switched = await app.switchEnvironment(app.activeTabId, environment.id);
-        if (!switched) writeInternal(`\r\n[No se pudo cambiar a ${environment.label}.]`);
+        if (!switched) writeInternal(`\r\n[${translated('terminal.cmd.shellSwitchFailed', 'No se pudo cambiar a {name}.', { name: environment.label })}]`);
     }
 
     async function configurePanel(argument?: string): Promise<void> {
@@ -724,19 +752,19 @@
             settings: 'settings', config: 'settings', ajustes: 'settings',
         };
         if (['list', 'lista', 'help', 'ayuda'].includes(wanted)) {
-            writeInternal('\r\nPaneles: settings, deps, projects, scripts, explorer.');
-            writeInternal('Uso: :panel <panel> | :panel close');
+            writeInternal(`\r\n${translated('terminal.cmd.panelsList', 'Paneles: {list}.', { list: 'settings, deps, projects, scripts, explorer' })}`);
+            writeInternal(usage(':panel <panel> | :panel close'));
             return;
         }
         if (['close', 'cerrar', 'none', 'off'].includes(wanted)) {
             panels.close();
             app.explorerVisible = false;
-            writeInternal('\r\nPaneles cerrados.');
+            writeInternal(`\r\n${app.t('terminal.cmd.panelsClosed', 'Paneles cerrados.')}`);
             return;
         }
         if (wanted === 'explorer' || wanted === 'explorador') {
             if (app.preferences?.showExplorerPanel === false) {
-                writeInternal('\r\n[El Explorador está oculto en Ajustes. Actívalo desde Ajustes > Comportamiento.]');
+                writeInternal(`\r\n[${hiddenPanelMessage('terminal.cmd.explorerHidden', 'El Explorador está oculto en {settings}. Actívalo desde {path}.')}]`);
                 return;
             }
             panels.close();
@@ -745,7 +773,7 @@
         }
         const panel = panelsByName[wanted];
         if (!panel) {
-            writeInternal('\r\n[Panel desconocido. Usa :panel list.]');
+            writeInternal(`\r\n[${app.t('terminal.cmd.panelUnknown', 'Panel desconocido. Usa :panel list.')}]`);
             return;
         }
         const visible = panel === 'deps'
@@ -756,7 +784,7 @@
                     ? app.preferences?.showScriptsPanel !== false
                     : true;
         if (!visible) {
-            writeInternal('\r\n[Este panel está oculto en Ajustes. Actívalo desde Ajustes > Comportamiento.]');
+            writeInternal(`\r\n[${hiddenPanelMessage('terminal.cmd.panelHidden', 'Este panel está oculto en {settings}. Actívalo desde {path}.')}]`);
             return;
         }
         app.explorerVisible = false;
@@ -771,60 +799,60 @@
     async function configureTheme(argument?: string): Promise<void> {
         const wanted = (argument ?? 'list').trim();
         if (!wanted || ['list', 'lista'].includes(wanted.toLowerCase())) {
-            writeInternal('\r\nTemas disponibles:');
+            writeInternal(`\r\n${app.t('terminal.cmd.themesHeader', 'Temas disponibles:')}`);
             for (const theme of app.themes) writeInternal(`  ${theme.id} — ${theme.label}`);
             for (const theme of app.preferences?.customThemes ?? []) writeInternal(`  ${theme.id} — ${theme.label}`);
-            writeInternal('Uso: :theme <id> | :theme list');
+            writeInternal(usage(':theme <id> | :theme list'));
             return;
         }
         const theme = [...app.themes, ...(app.preferences?.customThemes ?? [])].find((candidate) => candidate.id.toLowerCase() === wanted.toLowerCase()
             || foldLocalized(candidate.label, app.catalog.language) === foldLocalized(wanted, app.catalog.language));
         if (!theme) {
-            writeInternal(`\r\n[No se encontró el tema «${wanted}». Usa :theme list.]`);
+            writeInternal(`\r\n[${translated('terminal.cmd.themeNotFound', 'No se encontró el tema «{name}». Usa :theme list.', { name: wanted })}]`);
             return;
         }
         // Elegir el tema sin sus colores solo cambiaba el identificador: la
         // interfaz pinta con los colores de las preferencias.
         const patch = app.preferences ? themePreferencePatch(theme.id, app.preferences, app.themes) : null;
         await app.savePreferences(patch ?? { themeId: theme.id });
-        writeInternal(`\r\nTema aplicado: ${theme.label}.`);
+        writeInternal(`\r\n${translated('terminal.cmd.themeApplied', 'Tema aplicado: {name}.', { name: theme.label })}`);
     }
 
     async function configureFont(argument?: string): Promise<void> {
         const wanted = (argument ?? 'list').trim();
         if (!wanted || ['list', 'lista'].includes(wanted.toLowerCase())) {
-            writeInternal('\r\nFuentes disponibles:');
+            writeInternal(`\r\n${app.t('terminal.cmd.fontsHeader', 'Fuentes disponibles:')}`);
             for (const font of app.fonts) writeInternal(`  ${font.id} — ${font.label}`);
-            writeInternal('Uso: :font <id> | :font list');
+            writeInternal(usage(':font <id> | :font list'));
             return;
         }
         const font = app.fonts.find((candidate) => candidate.id.toLowerCase() === wanted.toLowerCase()
             || foldLocalized(candidate.label, app.catalog.language) === foldLocalized(wanted, app.catalog.language));
         if (!font) {
-            writeInternal(`\r\n[No se encontró la fuente «${wanted}». Usa :font list.]`);
+            writeInternal(`\r\n[${translated('terminal.cmd.fontNotFound', 'No se encontró la fuente «{name}». Usa :font list.', { name: wanted })}]`);
             return;
         }
         await app.savePreferences({ terminalFontFamily: font.id });
-        writeInternal(`\r\nFuente aplicada: ${font.label}.`);
+        writeInternal(`\r\n${translated('terminal.cmd.fontApplied', 'Fuente aplicada: {name}.', { name: font.label })}`);
     }
 
     async function configureLanguage(argument?: string): Promise<void> {
         const wanted = (argument ?? 'list').trim();
         if (!wanted || ['list', 'lista'].includes(wanted.toLowerCase())) {
-            writeInternal('\r\nIdiomas disponibles:');
+            writeInternal(`\r\n${app.t('terminal.cmd.languagesHeader', 'Idiomas disponibles:')}`);
             for (const language of app.languages) writeInternal(`  ${language.id} — ${language.label}`);
-            writeInternal('Uso: :language <id> | :language list');
+            writeInternal(usage(':language <id> | :language list'));
             return;
         }
         const language = app.languages.find((candidate) => candidate.id.toLowerCase() === wanted.toLowerCase()
             || foldLocalized(candidate.label, app.catalog.language) === foldLocalized(wanted, app.catalog.language)
             || foldLocalized(candidate.englishLabel, app.catalog.language) === foldLocalized(wanted, app.catalog.language));
         if (!language) {
-            writeInternal(`\r\n[No se encontró el idioma «${wanted}». Usa :language list.]`);
+            writeInternal(`\r\n[${translated('terminal.cmd.languageNotFound', 'No se encontró el idioma «{name}». Usa :language list.', { name: wanted })}]`);
             return;
         }
         await app.savePreferences({ language: language.id });
-        writeInternal(`\r\nIdioma aplicado: ${language.label}.`);
+        writeInternal(`\r\n${translated('terminal.cmd.languageApplied', 'Idioma aplicado: {name}.', { name: language.label })}`);
     }
 
     function terminalStatus(): void {
@@ -840,10 +868,10 @@
             ['foreground', preferences.terminalForeground], ['selection', preferences.terminalSelectionColor],
             ['cursor-color', preferences.terminalCursorColor], ['fastfetch-color', preferences.fastfetchColor],
         ];
-        writeInternal('\r\nParámetros de terminal:');
+        writeInternal(`\r\n${app.t('terminal.cmd.terminalHeader', 'Parámetros de terminal:')}`);
         for (const [name, value] of rows) writeInternal(`  ${name} = ${value}`);
-        writeInternal('Uso: :terminal <parámetro> <valor> | :terminal list');
-        writeInternal('Colores: #rrggbb · booleanos: on/off · cursor: block|underline|bar|beam|underline-thick');
+        writeInternal(app.t('terminal.cmd.terminalUsage', 'Uso: :terminal <parámetro> <valor> | :terminal list'));
+        writeInternal(app.t('terminal.cmd.terminalValues', 'Colores: #rrggbb · booleanos: on/off · cursor: block|underline|bar|beam|underline-thick'));
     }
 
     /** `:set`: cualquier ajuste por su nombre, para usarlo todo sin ratón.
@@ -913,7 +941,7 @@
             return;
         }
         if (!raw) {
-            writeInternal('\r\n[Falta el valor. Usa :terminal list para ver los parámetros.]');
+            writeInternal(`\r\n[${app.t('terminal.cmd.terminalMissingValue', 'Falta el valor. Usa :terminal list para ver los parámetros.')}]`);
             return;
         }
         const aliases: Record<string, keyof Preferences> = {
@@ -932,7 +960,7 @@
         };
         const field = aliases[key];
         if (!field) {
-            writeInternal(`\r\n[Parámetro desconocido «${key}». Usa :terminal list.]`);
+            writeInternal(`\r\n[${translated('terminal.cmd.terminalUnknown', 'Parámetro desconocido «{name}». Usa :terminal list.', { name: key })}]`);
             return;
         }
         let value: string | number | boolean = raw;
@@ -943,20 +971,20 @@
         } else if (['terminalFontSize', 'terminalPadding', 'terminalScrollback', 'terminalScrollSensitivity'].includes(field)) {
             value = Number(raw);
             if (!Number.isInteger(value) || value <= 0) {
-                writeInternal('\r\n[Debe ser un número entero positivo.]');
+                writeInternal(`\r\n[${app.t('terminal.cmd.positiveInteger', 'Debe ser un número entero positivo.')}]`);
                 return;
             }
         } else if (['terminalLineHeight', 'terminalLetterSpacing'].includes(field)) {
             value = Number(raw);
             if (!Number.isFinite(value)) {
-                writeInternal('\r\n[Debe ser un número válido.]');
+                writeInternal(`\r\n[${app.t('terminal.cmd.validNumber', 'Debe ser un número válido.')}]`);
                 return;
             }
         } else if (['terminalCursorBlink'].includes(field)) {
             if (['on', 'true', 'yes', 'si', 'sí', '1'].includes(raw.toLowerCase())) value = true;
             else if (['off', 'false', 'no', '0'].includes(raw.toLowerCase())) value = false;
             else {
-                writeInternal('\r\n[Usa on u off para este parámetro.]');
+                writeInternal(`\r\n[${app.t('terminal.cmd.onOff', 'Usa on u off para este parámetro.')}]`);
                 return;
             }
         } else if (['terminalCursorStyle', 'terminalFontWeight', 'uiDensity'].includes(field)) {
@@ -967,24 +995,26 @@
                 uiDensity: ['compact', 'comfortable'],
             };
             if (!allowed[field].includes(value)) {
-                writeInternal(`\r\n[Valor no válido para ${key}. Usa :terminal list.]`);
+                writeInternal(`\r\n[${translated('terminal.cmd.invalidValue', 'Valor no válido para {name}. Usa :terminal list.', { name: key })}]`);
                 return;
             }
         } else if (['terminalBackground', 'terminalForeground', 'terminalSelectionColor', 'terminalCursorColor', 'fastfetchColor'].includes(field)
             && !/^#[0-9a-f]{6}$/i.test(raw)) {
-            writeInternal('\r\n[El color debe tener formato #rrggbb.]');
+            writeInternal(`\r\n[${app.t('terminal.cmd.colorFormat', 'El color debe tener formato #rrggbb.')}]`);
             return;
         }
         await app.savePreferences({ [field]: value } as Partial<Preferences>);
-        writeInternal(`\r\nParámetro actualizado: ${key} = ${value}.`);
+        writeInternal(`\r\n${translated('terminal.cmd.terminalUpdated', 'Parámetro actualizado: {name} = {value}.', { name: key, value: String(value) })}`);
     }
 
     async function configurePanes(argument?: string): Promise<void> {
         const wanted = (argument ?? 'list').trim().toLowerCase();
         const current = app.panes.length < 2 ? 1 : app.panes.length;
         if (['list', 'lista', 'show', 'mostrar'].includes(wanted)) {
-            writeInternal(`\r\nDiseño actual: ${current} panel${current === 1 ? '' : 'es'}.`);
-            writeInternal('Uso: :panes 1|2|3|4 | :panes cycle');
+            writeInternal(`\r\n${current === 1
+                ? app.t('terminal.cmd.panesCurrentOne', 'Diseño actual: 1 panel.')
+                : translated('terminal.cmd.panesCurrentMany', 'Diseño actual: {count} paneles.', { count: current })}`);
+            writeInternal(usage(':panes 1|2|3|4 | :panes cycle'));
             return;
         }
         if (['cycle', 'ciclo', 'next', 'siguiente'].includes(wanted)) {
@@ -992,13 +1022,136 @@
         } else {
             const count = Number(wanted);
             if (!Number.isInteger(count) || count < 1 || count > 4) {
-                writeInternal('\r\n[El diseño debe ser 1, 2, 3 o 4.]');
+                writeInternal(`\r\n[${app.t('terminal.cmd.panesInvalid', 'El diseño debe ser 1, 2, 3 o 4.')}]`);
                 return;
             }
             await app.setPaneCount(count);
         }
         const next = app.panes.length < 2 ? 1 : app.panes.length;
-        writeInternal(`\r\nDiseño aplicado: ${next} panel${next === 1 ? '' : 'es'}.`);
+        writeInternal(`\r\n${next === 1
+            ? app.t('terminal.cmd.panesAppliedOne', 'Diseño aplicado: 1 panel.')
+            : translated('terminal.cmd.panesAppliedMany', 'Diseño aplicado: {count} paneles.', { count: next })}`);
+    }
+
+    /** `Uso: …` con la sintaxis tal cual: las órdenes no se traducen. */
+    function usage(syntax: string): string {
+        return translated('terminal.cmd.usage', 'Uso: {usage}', { usage: syntax });
+    }
+
+    /** «Está oculto en Ajustes. Actívalo desde Ajustes > Comportamiento»,
+     *  con los nombres de la pestaña y del panel en el idioma de la interfaz. */
+    function hiddenPanelMessage(key: string, fallback: string): string {
+        const settingsName = app.t('toolbar.settings', 'Ajustes');
+        const path = `${settingsName} > ${app.t('settings.behavior', 'Comportamiento')}`;
+        return translated(key, fallback, { settings: settingsName, path });
+    }
+
+    /** `:ui-scale [+|-|<80–500>|reset]` (12-12): lo mismo que sus atajos.
+     *  Sin argumento enseña el tamaño pedido y, si la ventana es estrecha,
+     *  el que de verdad se aplica. */
+    async function configureUiScale(argument?: string): Promise<void> {
+        const preferences = app.preferences;
+        if (!preferences) return;
+        const wanted = (argument ?? '').trim().toLowerCase().replace(/\s*%$/u, '');
+        const current = preferences.uiScale ?? 100;
+        const show = (requested: number) => {
+            writeInternal(`\r\n${translated('terminal.cmd.uiScaleStatus', 'Tamaño de la interfaz: {scale} %.', { scale: requested })}`);
+            const applied = effectiveUiScale(requested, window.innerWidth);
+            if (applied !== requested) {
+                writeInternal(translated('settings.uiScaleLimited', 'Aplicado: {scale} %. La ventana es demasiado estrecha para más; al ensancharla se aplica lo pedido.', { scale: applied }));
+            }
+        };
+        if (!wanted || ['list', 'lista', 'show', 'mostrar'].includes(wanted)) {
+            show(current);
+            writeInternal(usage(`:ui-scale + | - | <${UI_SCALE_MIN}-${UI_SCALE_MAX}> | reset`));
+            return;
+        }
+        let next: number;
+        if (wanted === '+') next = clampUiScale(current + UI_SCALE_STEP);
+        else if (wanted === '-') next = clampUiScale(current - UI_SCALE_STEP);
+        else if (['reset', '0', 'default'].includes(wanted)) next = 100;
+        else {
+            const number = Number(wanted.replace(',', '.'));
+            if (!Number.isFinite(number) || number < UI_SCALE_MIN || number > UI_SCALE_MAX) {
+                writeInternal(`\r\n[${translated('terminal.cmd.uiScaleInvalid', 'El tamaño debe ser +, -, reset o un número entre {min} y {max}.', { min: UI_SCALE_MIN, max: UI_SCALE_MAX })}]`);
+                return;
+            }
+            next = clampUiScale(number);
+        }
+        if (next !== current) await app.savePreferences({ uiScale: next });
+        show(app.preferences?.uiScale ?? next);
+    }
+
+    /** `:default-terminal [open | on | off | admin on|off | banner on|off]`:
+     *  WTerminal como terminal predeterminada de Windows (15-12; antes solo
+     *  enseñaba el estado). Lo mismo que Ajustes › Integración de Windows. */
+    async function showDefaultTerminal(argument?: string): Promise<void> {
+        const on = (word: string) => ['on', 'si', 'sí'].includes(word);
+        try {
+            const words = (argument ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+            if (words[0] === 'open' || words[0] === 'abrir') {
+                await api.openDefaultTerminalSettings();
+                writeInternal(`\r\n${app.t('settings.defaultTerminalOpen', 'Abrir el ajuste de Windows')}: OK`);
+                return;
+            }
+            if (words.length === 1) {
+                await api.setDefaultTerminal(on(words[0]));
+            } else if (words.length === 2 && ['admin', 'administrador'].includes(words[0])) {
+                await api.setDefaultTerminalAdmin(on(words[1]));
+            } else if (words.length === 2 && words[0] === 'banner') {
+                await app.savePreferences({ handoffBanner: on(words[1]) });
+                await api.setWindowsIntegrationItem('default-terminal-banner', on(words[1]));
+            }
+            const extras = (await api.getWindowsIntegration()).extras;
+            const handoff = await api.defaultTerminalStatus();
+            const label = defaultTerminalLabel(extras.defaultTerminal.choice);
+            const yes = (value: boolean) => (value ? app.t('settings.defaultTerminalYes', 'sí') : app.t('settings.defaultTerminalNo', 'no'));
+            writeInternal(`\r\n${app.t('settings.defaultTerminal', 'Terminal predeterminada de Windows')}`);
+            writeInternal(`  ${translated('settings.defaultTerminalNow', 'Ahora: {terminal}.', { terminal: app.t(label[0], label[1]) })}`);
+            if (!handoff.supported) {
+                writeInternal(`  ${app.t('settings.defaultTerminalUnsupportedOs', 'Necesita Windows 11 22H2 o posterior.')}`);
+            } else if (!handoff.available) {
+                writeInternal(`  ${translated('settings.defaultTerminalMissing', 'No disponible en esta copia de WTerminal: falta {files}.', { files: handoff.missing.join(', ') })}`);
+            } else {
+                writeInternal(`  ${app.t('settings.defaultTerminalHandoff', 'Abrir las consolas de Windows en WTerminal')}: ${yes(handoff.enabled)}`);
+                writeInternal(`  ${app.t('settings.defaultTerminalAdmin', 'También las consolas de administrador')}: ${yes(handoff.admin)}`);
+                const shells = handoff.bannerShells.length ? ` (${handoff.bannerShells.join(', ')})` : '';
+                writeInternal(`  ${app.t('settings.defaultTerminalBanner', 'Banner de WTerminal en las shells traspasadas')}: ${yes(app.preferences?.handoffBanner !== false)}${shells}`);
+            }
+            if (handoff.windowsTerminal) writeInternal(`  ${app.t('settings.defaultTerminalWindowsTerminal', 'Windows Terminal está instalado: Windows usa su OpenConsole, cuya versión decide Windows Terminal, y si eliges otra terminal en el ajuste de Windows, esto se desactiva. Funciona igual; sin Windows Terminal se usa el de WTerminal.')}`);
+            if (extras.controlPipe) writeInternal(`  ${translated('settings.controlPipe', 'Tubería de control: {pipe}', { pipe: extras.controlPipe })}`);
+            writeInternal(`  ${app.t('settings.defaultTerminalUsage', ':default-terminal on|off · admin on|off · banner on|off · open')}`);
+        } catch (error) {
+            writeInternal(`\r\n[${String(error)}]`);
+        }
+    }
+
+    /** `:keys [texto]` (12-12): cada atajo con su tecla actual, o los que
+     *  contienen el texto en su nombre, su descripción o su tecla. */
+    function listShortcuts(argument?: string): void {
+        const preferences = app.preferences as unknown as Record<string, unknown> | null;
+        if (!preferences) return;
+        const filter = foldLocalized((argument ?? '').trim(), app.catalog.language);
+        const none = app.t('terminal.cmd.keysNone', '(sin tecla)');
+        const rows = SHORTCUT_DEFINITIONS
+            .map((definition) => {
+                const raw = String(preferences[definition.key] ?? '');
+                return {
+                    name: definition.key,
+                    label: app.t(definition.labelKey, definition.fallback),
+                    keys: raw ? formatShortcut(raw) : none,
+                };
+            })
+            .filter((row) => !filter || [row.name, row.label, row.keys]
+                .some((value) => foldLocalized(value, app.catalog.language).includes(filter)));
+        if (!rows.length) {
+            writeInternal(`\r\n[${translated('terminal.cmd.keysNoMatch', 'Ningún atajo coincide con «{text}».', { text: argument?.trim() ?? '' })}]`);
+            return;
+        }
+        writeInternal(`\r\n${translated('terminal.cmd.keysHeader', 'Atajos de teclado ({count}):', { count: rows.length })}`);
+        const width = Math.min(24, Math.max(...rows.map((row) => row.keys.length)));
+        for (const row of rows) writeInternal(`  ${row.keys.padEnd(width)}  ${row.label}  (${row.name})`);
+        writeInternal(translated('terminal.cmd.keysUsage', 'Uso: :keys [texto] · para cambiar uno: :set <atajo> <tecla>, por ejemplo :set shortcutNewTab Ctrl+Shift+N, o en {settings}.', { settings: app.t('toolbar.settings', 'Ajustes') }));
     }
 
     const canOpenCurrentDirectory = $derived(
@@ -1007,7 +1160,7 @@
 
     async function openCurrentDirectory(): Promise<void> {
         if (!canOpenCurrentDirectory) {
-            writeInternal(`\r\n[${app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}: esta plataforma no está soportada.]`);
+            writeInternal(`\r\n[${translated('terminal.cmd.platformUnsupported', '{action}: esta plataforma no está soportada.', { action: app.t('explorer.openInSystem', 'Abrir en el explorador del sistema') })}]`);
             return;
         }
         try {
@@ -1048,11 +1201,21 @@
         // comerse visualmente la primera línea. Crear primero un prompt vacío
         // deja una fila estable para la salida de los comandos interceptados.
         if (!['help', 'alias', 'darkeiser003', 'christianlg97'].includes(command.action)) {
+            // «Dejar a la vista la línea de las acciones» vale también para
+            // las órdenes `:` (13-12, Romen): la orden se queda en su línea,
+            // detrás del prompt, como una escrita a mano. Se pinta solo en
+            // xterm (la shell no la recibe) antes del Intro; ConPTY no repinta
+            // esa fila porque para él no ha cambiado. Apagado, se repite
+            // atenuada encima de su respuesta.
+            const keepLine = app.preferences?.keepActionCommandLine === true;
+            if (keepLine) await writeTypedEcho(line.trim());
+            commandTracker?.appEnter();
             await api.sendInput(tabId, '\r');
             await new Promise((resolve) => window.setTimeout(resolve, 180));
             // :help, :alias y los créditos ya dejan a la vista la orden
             // `ayuda …` que ejecutan en la shell; el resto, la suya.
-            pendingInternalEcho = line.trim();
+            pendingInternalEcho = keepLine ? null : line.trim();
+            internalOutputOnPromptRow = true;
         }
         if (command.action === 'chatPin') {
             // `:chat pin|unpin <help|id>` (24-11): también desde una IA.
@@ -1104,6 +1267,12 @@
             }
         } else if (command.action === 'panes') {
             await configurePanes(command.argument);
+        } else if (command.action === 'uiScale') {
+            await configureUiScale(command.argument);
+        } else if (command.action === 'keys') {
+            listShortcuts(command.argument);
+        } else if (command.action === 'defaultTerminal') {
+            await showDefaultTerminal(command.argument);
         } else if (command.action === 'openDirectory') {
             await openCurrentDirectory();
         } else if (command.action === 'darkeiser003') {
@@ -1114,11 +1283,13 @@
             // los archivos de sesión.
             // Usar la sección específica evita desplazar el título fuera del
             // viewport y mantiene el crédito del desarrollador aislado.
+            commandTracker?.appEnter();
             await api.sendInput(tabId, `ayuda ${command.action}\r`);
             shellPrintsPrompt = true;
         } else if (command.action === 'christianlg97') {
             // Christian figura en los créditos de WTerminal, pero no en
             // LTerminal. El backend solo reconoce este alias en Windows.
+            commandTracker?.appEnter();
             await api.sendInput(tabId, `ayuda ${command.action}\r`);
             shellPrintsPrompt = true;
         } else if (command.action === 'help' || command.action === 'alias') {
@@ -1134,6 +1305,7 @@
                 // Ejecutarlo aquí mantiene el mismo contenido que `ayuda` y
                 // evita que :help se quede en una lista fija desactualizada.
                 shellPrintsPrompt = true;
+                commandTracker?.appEnter();
                 await api.sendInput(tabId, topic ? 'ayuda ' + topic + '\r' : 'ayuda\r');
             } else {
                 // Un REPL o un contenedor no puede cargar el archivo temporal
@@ -1141,10 +1313,10 @@
                 // `ayuda` en Python, Node, Docker o ADB como si fuera código
                 // de esa shell.
                 writeInternal(`\r\n${translated('terminal.helpFallback', 'Help{topic}: use :help from a terminal or consult the internal commands.', { topic: topic ? ` (${topic})` : '' })}`);
-                writeInternal(app.t('terminal.internalCommands', 'Internal commands: :help [section]  :config/:settings  :reload  :shell [list|current|<name>]  :repl <name>  :panel <panel|close>  :ltools  :explorer-here  :theme [list|<id>]  :font [list|<id>]  :language [list|<id>]  :terminal [list|<key> <value>]  :panes [1|2|3|4|cycle]  :banner [options]  :quick-actions list'));
+                writeInternal(app.t('terminal.internalCommands', 'Comandos internos: :help [sección]  :config  :reload  :shell [list|current|<nombre>]  :repl <nombre>  :panel <panel|close>  :ltools  :explorer-here  :theme [list|<id>]  :font [list|<id>]  :language [list|<id>]  :terminal [list|<parámetro> <valor>]  :set [list|<ajuste> [valor]]  :ui-scale [+|-|<n>|reset]  :keys [texto]  :panes [1|2|3|4|cycle]  :chat  :banner [list]  :quick-actions list'));
             }
         } else {
-            writeInternal(`\r\n${app.t('terminal.commandList', ':help  :config/:settings  :reload  :shell  :repl  :panel  :ltools  :explorer-here  :theme  :font  :language  :terminal  :panes  :alias  :banner  :quick-actions')}`);
+            writeInternal(`\r\n${app.t('terminal.commandList', ':help  :config  :reload  :shell  :repl <nombre>  :panel  :ltools  :explorer-here  :theme  :font  :language  :terminal  :set  :ui-scale  :keys  :panes  :chat  :alias  :banner  :quick-actions')}`);
         }
         // No enviar el Enter final hasta que toda la respuesta escrita
         // directamente en xterm haya sido parseada y pintada. Así el prompt
@@ -1154,6 +1326,7 @@
         // Una orden sin salida propia (abrir Ajustes o un panel) no deja eco
         // pendiente para la siguiente.
         pendingInternalEcho = null;
+        internalOutputOnPromptRow = false;
         return { handled: true, shellPrintsPrompt };
     }
 
@@ -3165,6 +3338,19 @@
         }
     }
 
+    /** Texto de las filas del viewport según el buffer de xterm, sin los
+     * espacios finales. Está al día en cuanto xterm parsea la salida; el DOM
+     * de `.xterm-rows` no cambia hasta el siguiente frame de pintado. */
+    function viewportRowTexts(): string[] {
+        if (!term) return [];
+        const buffer = term.buffer.active;
+        const texts: string[] = [];
+        for (let row = buffer.viewportY; row < buffer.viewportY + term.rows; row += 1) {
+            texts.push(buffer.getLine(row)?.translateToString(true) ?? '');
+        }
+        return texts;
+    }
+
     function onTerminalOutputIdle(event: Event): void {
         if (!eventBelongsToPane(event)) return;
         terminalOutputBusy = false;
@@ -3285,20 +3471,23 @@
         // liberarse en este idle; mantenerla deja el canvas y el scrollWidth
         // grandes aunque no haya una línea visible que desplazar.
         const normalizedSubmittedCommand = (submittedCommand ?? '').replace(/\s+/gu, ' ').trim();
-        const visibleRows = terminalHost
-            ? [...terminalHost.querySelectorAll('.xterm-rows > div')].map((row) => {
-                const text = row.textContent ?? '';
-                const normalizedText = text.replace(/\s+/gu, ' ').trim();
-                // El eco de una orden larga puede ocupar varias filas sin
-                // conservar el prompt en las continuaciones. No debe
-                // impedir que una salida corta libere la reserva; solo la
-                // salida real decide si el host sigue siendo desplazable.
-                const isCommandEcho = normalizedSubmittedCommand.length >= 24
-                    && (normalizedText.includes(normalizedSubmittedCommand.slice(0, 24))
-                        || normalizedText.includes(normalizedSubmittedCommand.slice(-24)));
-                return { text, normalizedText, isCommandEcho };
-            })
-            : [];
+        // Del buffer, no de `.xterm-rows`: este evento llega en cuanto xterm
+        // termina de parsear la salida, antes del frame que repinta el DOM.
+        // Si la salida y el prompt llegaban en un solo trozo (un `type` de un
+        // archivo), el DOM aún enseñaba las filas anchas de antes, la reserva
+        // no se liberaba y el indicador horizontal seguía encendido sin nada
+        // ancho a la vista (build 109).
+        const visibleRows = viewportRowTexts().map((text) => {
+            const normalizedText = text.replace(/\s+/gu, ' ').trim();
+            // El eco de una orden larga puede ocupar varias filas sin
+            // conservar el prompt en las continuaciones. No debe
+            // impedir que una salida corta libere la reserva; solo la
+            // salida real decide si el host sigue siendo desplazable.
+            const isCommandEcho = normalizedSubmittedCommand.length >= 24
+                && (normalizedText.includes(normalizedSubmittedCommand.slice(0, 24))
+                    || normalizedText.includes(normalizedSubmittedCommand.slice(-24)));
+            return { text, normalizedText, isCommandEcho };
+        });
         const visibleRowsFit = visibleRows.length > 0
             && visibleRows.every(({ text, normalizedText, isCommandEcho }) =>
                 isShellInputLine(normalizedText)
@@ -3775,9 +3964,10 @@
         // Al pasar de un REPL a otro, la fila del prompt anterior puede
         // sobrevivir unos frames. Solo el prompt del entorno solicitado debe
         // abrir la entrada de Java/Ruby.
-        const requiredPrompt = environmentId === 'lang:java'
+        const requiredLanguage = /(?:^|:)lang:/u.test(environmentId ?? '') ? replLanguageId(environmentId) : '';
+        const requiredPrompt = requiredLanguage === 'java'
             ? /^jshell>\s?.*$/u
-            : environmentId === 'lang:ruby'
+            : requiredLanguage === 'ruby'
                 ? /^irb\([^)]*\):\d+(?::\d+)?[>]\s?.*$/iu
                 : null;
         if (requiredPrompt) {
@@ -4042,8 +4232,9 @@
         const renderedRows = [...terminalHost?.querySelectorAll<HTMLElement>('.xterm-rows > div') ?? []]
             .map((row) => row.textContent ?? '').join('\n');
         const environmentId = startupEnvironmentId ?? app.tabs.find((tab) => tab.id === tabId)?.envId;
-        if ((environmentId === 'lang:java' && /(?:^|\n)\s*jshell>\s?/mu.test(renderedRows))
-            || (environmentId === 'lang:ruby' && /(?:^|\n)\s*irb\([^)]*\):\d+(?::\d+)?[>]\s?/imu.test(renderedRows))) {
+        const startupLanguage = /(?:^|:)lang:/u.test(environmentId ?? '') ? replLanguageId(environmentId) : '';
+        if ((startupLanguage === 'java' && /(?:^|\n)\s*jshell>\s?/mu.test(renderedRows))
+            || (startupLanguage === 'ruby' && /(?:^|\n)\s*irb\([^)]*\):\d+(?::\d+)?[>]\s?/imu.test(renderedRows))) {
             return reportStartupReady(true);
         }
         // Las shells normales esperan a que termine el fastfetch para no
@@ -4338,9 +4529,19 @@
                 await api.resize(tabId, cols - 1, rows, true);
                 await new Promise((resolve) => window.setTimeout(resolve, FULL_SCREEN_REPAINT_PAUSE_MS));
                 if (destroyed || !term) return;
-                term.write('\x1b[2J');
-                await api.resize(tabId, cols, rows, true);
-                lastPtySize = { cols, rows };
+                // El vaciado y el repintado van dentro de una actualización
+                // sincronizada (DECSET 2026): xterm no pinta la pantalla vacía,
+                // solo la nueva. Sin ella el vaciado se veía y la caja de la IA
+                // parpadeaba al estrechar la ventana (build 93, 3 de 5). Si
+                // algo fallara, xterm la suelta solo pasado un segundo.
+                term.write('\x1b[?2026h\x1b[2J');
+                try {
+                    await api.resize(tabId, cols, rows, true);
+                    lastPtySize = { cols, rows };
+                    await new Promise((resolve) => window.setTimeout(resolve, FULL_SCREEN_REPAINT_PAUSE_MS));
+                } finally {
+                    if (!destroyed && term) term.write('\x1b[?2026l');
+                }
             });
         }, FULL_SCREEN_REPAINT_DELAY_MS);
     }
@@ -4607,10 +4808,14 @@
                 // edición. Ese desplazamiento intermedio corta el prompt y
                 // el inicio de la salida aunque el usuario no haya movido la
                 // barra. Solo preservamos la posición cuando es una decisión
-                // explícita del usuario o mientras la línea sigue editándose.
-                const preserveHorizontalPosition = horizontalUserScrolled || userEditing;
-                const restoreScrollLeft = preserveHorizontalPosition ? previousScrollLeft : 0;
-                const restoreAtHorizontalEnd = preserveHorizontalPosition && wasAtHorizontalEnd;
+                // explícita del usuario o mientras la línea sigue editándose
+                // (y entonces sin saltar al extremo: manda el cursor).
+                const scrollBeforeResize: HorizontalScrollBeforeResize = {
+                    userScrolled: horizontalUserScrolled,
+                    editing: userEditing,
+                    previousScrollLeft,
+                    wasAtEnd: wasAtHorizontalEnd,
+                };
                 const cellWidth = terminalCellWidth();
                 // El renderer de xterm puede publicar sus dimensiones una
                 // frame después de `proposeDimensions()`. En ese intervalo
@@ -4851,7 +5056,7 @@
                     const maximumScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
                     setHorizontalScrollLeft(
                         viewport,
-                        restoreAtHorizontalEnd ? maximumScrollLeft : Math.min(restoreScrollLeft, maximumScrollLeft),
+                        horizontalScrollAfterResize(scrollBeforeResize, maximumScrollLeft),
                         3,
                     );
                     // El ancho físico del xterm/spacer se publica después del
@@ -4864,7 +5069,7 @@
                         const currentMaximum = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
                         setHorizontalScrollLeft(
                             viewport,
-                            restoreAtHorizontalEnd ? currentMaximum : Math.min(restoreScrollLeft, currentMaximum),
+                            horizontalScrollAfterResize(scrollBeforeResize, currentMaximum),
                             3,
                         );
                         // Una tecla escrita durante el reajuste ya movió la
@@ -5097,6 +5302,12 @@
                 ? Math.max(FULL_SCREEN_MIN_COLS, displayCols)
                 : Math.max(CONPTY_MIN_COLS, displayCols);
             if (term && gridCols === term.cols && rows === term.rows) return;
+            // Presupuesto de memoria del historial (`scrollbackForColumns`):
+            // se fija ANTES de cambiar el ancho, para que xterm recorte las
+            // líneas viejas en vez de rehacerlas todas a 16384 columnas
+            // (28-11: «Out of Memory» compilando con cargo en modo detallado).
+            const scrollback = scrollbackForColumns(app.preferences?.terminalScrollback ?? 10000, gridCols);
+            if (term && term.options.scrollback !== scrollback) term.options.scrollback = scrollback;
             resizeGrid(gridCols, rows);
             // Diagnóstico de los E2E: columnas reales de la rejilla.
             if (host && term) host.dataset.gridCols = String(term.cols);
@@ -5456,7 +5667,15 @@
                         // queda arriba del resultado. Un Enter sobre la línea
                         // ya vacía fuerza a la shell a dibujar un prompt nuevo
                         // al final; :help/:alias ya lo generan por sí mismos.
-                        if (!shellPrintsPrompt) void api.sendInput(tabId, '\r');
+                        // Ese prompt no cierra ninguna orden de la shell
+                        // (`appEnter`): con Clink y bajo carga llegaba después
+                        // del Intro de la orden siguiente y la cerraba sin
+                        // código (builds 92 y 93: `wtordenquenoexiste` daba
+                        // código null).
+                        if (!shellPrintsPrompt) {
+                            commandTracker?.appEnter();
+                            void api.sendInput(tabId, '\r');
+                        }
                         term?.scrollToBottom();
                         // El Enter de cierre y la salida interna son
                         // asíncronos. Dar un frame a ConPTY antes de volver a
@@ -6109,14 +6328,22 @@
         // Viene encendido de fábrica (13-11): sin ningún agente instalado al
         // que preguntar, ofrecerlo solo molestaría.
         const seq = ++agentAdviceSeq;
-        void api.agentChatAgents().then((agents) => {
-            // Solo los que contestan desde el chat: la lista trae también las IA
-            // que solo se abren en su pestaña.
-            if (seq !== agentAdviceSeq || !agents.some((agent) => agent.chat)) return;
+        // Solo los que contestan desde el chat: la lista trae también las IA
+        // que solo se abren en su pestaña.
+        const anyChat = async () => (await api.agentChatAgents()).some((agent) => agent.chat);
+        void (async () => {
+            let offer = await anyChat();
+            // Las IA se detectan unos segundos después de abrir la ventana: un
+            // fallo en ese rato espera a la lista en vez de darla por vacía
+            // (build 99: el aviso dependía de en qué lado de ese momento caía).
+            if (!offer && seq === agentAdviceSeq && !app.inventory && await app.whenInventory(30_000)) {
+                offer = seq === agentAdviceSeq && await anyChat();
+            }
+            if (seq !== agentAdviceSeq || !offer) return;
             agentAdvice = { code };
             clearTimeout(agentAdviceTimer);
             agentAdviceTimer = setTimeout(() => { agentAdvice = null; }, 15_000);
-        }).catch(() => {});
+        })().catch(() => {});
     }
     function askAgentAboutFailure(): void {
         agentAdvice = null;
@@ -6164,7 +6391,7 @@
         }
         if (record.exitCode !== null && record.exitCode !== 0) {
             const summary = commandSummary(record);
-            term.registerDecoration({ marker: record.prompt as IMarker, width: 1 })?.onRender((element) => {
+            term.registerDecoration({ marker: failureLine(record) as IMarker, width: 1 })?.onRender((element) => {
                 element.classList.add('command-failed');
                 element.title = summary;
             });
@@ -6400,7 +6627,7 @@
         term.options.cursorStyle = cursor.cursorStyle;
         term.options.cursorWidth = cursor.cursorWidth;
         term.options.cursorInactiveStyle = cursorInactiveStyle(preferences);
-        term.options.scrollback = preferences.terminalScrollback;
+        term.options.scrollback = scrollbackForColumns(preferences.terminalScrollback, term.cols);
         term.options.fontFamily = terminalFont(preferences, app.fonts);
         term.options.fontSize = preferences.terminalFontSize;
         term.options.lineHeight = preferences.terminalLineHeight;
@@ -6652,7 +6879,7 @@
             <span>{app.t('menu.paste', 'Pegar')}</span><span class="menu-shortcut">Ctrl+Shift+V</span>
         </button>
         <button type="button" role="menuitem" data-testid="terminal-menu-search" onclick={() => runMenu('search')}>
-            <span>{menuSearchLabel(menuState.searchText)}</span>{#if app.preferences?.shortcutSearchTerminal ?? 'Ctrl+Shift+F'}<span class="menu-shortcut">{app.preferences?.shortcutSearchTerminal ?? 'Ctrl+Shift+F'}</span>{/if}
+            <span>{menuSearchLabel(menuState.searchText)}</span>{#if app.preferences?.shortcutSearchTerminal ?? 'Ctrl+Shift+F'}<span class="menu-shortcut">{formatShortcut(app.preferences?.shortcutSearchTerminal ?? 'Ctrl+Shift+F')}</span>{/if}
         </button>
         <button type="button" role="menuitem" data-testid="terminal-menu-save-output" onclick={() => runMenu('saveOutput')}>
             <span>{app.t('menu.saveOutput', 'Guardar la salida…')}</span>
@@ -6922,7 +7149,7 @@
         align-items: center;
         justify-content: flex-end;
         padding-right: 4px;
-        background: linear-gradient(90deg, transparent, rgba(8, 8, 8, 0.92) 72%);
+        background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--terminal-bg) 92%, transparent) 72%);
         color: var(--muted);
         font-size: 20px;
         line-height: 1;
@@ -7132,7 +7359,7 @@
         border: 1px solid var(--accent);
         border-radius: 4px;
         background: var(--accent);
-        color: #fff;
+        color: var(--app-bg);
         cursor: pointer;
     }
 
@@ -7339,7 +7566,7 @@
        fuera del alcance de los estilos del componente. */
     :global(.xterm .command-failed) {
         box-sizing: border-box;
-        border-left: 3px solid #e5534b;
+        border-left: 3px solid var(--danger);
     }
 
     .terminal-link-notice {

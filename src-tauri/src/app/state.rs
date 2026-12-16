@@ -441,11 +441,12 @@ impl AppState {
             }
             *started = true;
         }
+        let defer = startup_detection_defer();
         log_info!(
             "Primera terminal preparada; se programa el inventario completo",
             serde_json::json!({
                 "afterStateMs": self.startup_started.elapsed().as_millis(),
-                "deferredMs": FULL_DETECTION_DEFER,
+                "deferredMs": defer,
             })
         );
         let state = Arc::clone(self);
@@ -457,7 +458,7 @@ impl AppState {
                 // la primera shell para mostrar su prompt. Las sondas de WSL,
                 // Docker y ADB pueden consumir CPU/IO durante varios segundos
                 // y no deben competir con abrir una segunda pestaña.
-                std::thread::sleep(std::time::Duration::from_millis(FULL_DETECTION_DEFER));
+                std::thread::sleep(std::time::Duration::from_millis(defer));
                 let started = Instant::now();
                 maybe_start_docker_on_windows();
                 // Primero todo menos WSL (segundos) y después la pasada con
@@ -546,6 +547,30 @@ impl AppState {
 }
 
 const FULL_DETECTION_DEFER: u64 = 750;
+
+/// El margen antes del inventario completo. Solo en E2E puede alargarse
+/// (`LTERMINAL_E2E_DETECTION_DELAY_MS`, hasta un minuto) para probar lo que
+/// pasa antes de que lleguen las IA: en la build 99 el aviso del consejero
+/// dependía de si la orden fallaba antes o después de ese momento.
+fn full_detection_defer(testing: bool, value: Option<&str>) -> u64 {
+    if !testing {
+        return FULL_DETECTION_DEFER;
+    }
+    value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(FULL_DETECTION_DEFER, |ms| {
+            ms.clamp(FULL_DETECTION_DEFER, 60_000)
+        })
+}
+
+fn startup_detection_defer() -> u64 {
+    full_detection_defer(
+        std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
+        std::env::var("LTERMINAL_E2E_DETECTION_DELAY_MS")
+            .ok()
+            .as_deref(),
+    )
+}
 
 /// Pausas antes de volver a pedir las distros a un WSL que no contestó en el
 /// inventario de arranque. En una build, `wsl.exe` pasó ~22 s sin contestar
@@ -660,6 +685,25 @@ fn coalesced_refresh<T>(
 mod tests {
     use super::AppState;
     use std::time::Duration;
+
+    #[test]
+    fn el_retraso_del_inventario_solo_se_alarga_en_e2e() {
+        use super::{full_detection_defer, FULL_DETECTION_DEFER};
+        // Fuera de las pruebas la variable no cambia nada.
+        assert_eq!(
+            full_detection_defer(false, Some("20000")),
+            FULL_DETECTION_DEFER
+        );
+        assert_eq!(full_detection_defer(true, None), FULL_DETECTION_DEFER);
+        assert_eq!(full_detection_defer(true, Some("20000")), 20_000);
+        // Ni más corto que el de fábrica, ni más de un minuto, ni basura.
+        assert_eq!(full_detection_defer(true, Some("10")), FULL_DETECTION_DEFER);
+        assert_eq!(full_detection_defer(true, Some("999999")), 60_000);
+        assert_eq!(
+            full_detection_defer(true, Some("mucho")),
+            FULL_DETECTION_DEFER
+        );
+    }
 
     #[test]
     fn un_wsl_que_no_contesto_se_vuelve_a_preguntar_hasta_que_contesta() {

@@ -7,6 +7,55 @@
 
 !ifndef WTERMINAL_LATE
 
+; La carpeta de este archivo: hooks.nsh se incluye desde la plantilla que Tauri
+; copia a target\, y ${__FILEDIR__} dentro de un macro sería la de allí.
+!ifndef WT_HOOKS_DIR
+  !define WT_HOOKS_DIR "${__FILEDIR__}"
+!endif
+
+; Actualizar con WTerminal como terminal predeterminada (16-12): las consolas
+; que Windows le pasa corren en el OpenConsole.exe de esta carpeta (y cargan el
+; proxy), así que copiar encima fallaba con «Error abriendo archivo para
+; escritura». Antes de copiar:
+; - %%Startup se aparta (las consolas nuevas van a la ventana clásica mientras
+;   dura la instalación) y POSTINSTALL lo devuelve tal cual;
+; - lo que esté en uso se renombra (Windows deja renombrar un ejecutable en
+;   marcha) y se borra al reiniciar; lo que no, se borra ya.
+!macro WT_MOVE_IN_USE NAME
+  ${If} ${FileExists} "$INSTDIR\${NAME}"
+    ClearErrors
+    FileOpen $8 "$INSTDIR\${NAME}" a
+    ${If} ${Errors}
+      ; En uso: el que está en marcha pasa a .old (se borra al reiniciar) y
+      ; en su sitio queda una copia libre, que la instalación sobrescribe.
+      ; Si se cancela, la WTerminal instalada sigue teniendo el suyo.
+      System::Call 'kernel32::GetTickCount()i.r9'
+      Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.$9.old"
+      CopyFiles /SILENT "$INSTDIR\${NAME}.$9.old" "$INSTDIR\${NAME}"
+      Delete /REBOOTOK "$INSTDIR\${NAME}.$9.old"
+    ${Else}
+      FileClose $8
+    ${EndIf}
+  ${EndIf}
+!macroend
+!macro NSIS_HOOK_PREINSTALL
+  StrCpy $WtDelegationConsole ""
+  StrCpy $WtDelegationTerminal ""
+  ReadRegStr $0 HKCU "Console\%%Startup" "DelegationTerminal"
+  ${If} $0 == "{FB6CF8B7-76B0-4848-84AC-E1F9FA8EF834}"
+    StrCpy $WtDelegationTerminal $0
+    ReadRegStr $WtDelegationConsole HKCU "Console\%%Startup" "DelegationConsole"
+    ; Apuntado también en el registro: si la instalación se cancela o falla,
+    ; WTerminal lo repone al arrancar (default_terminal::repair_at_startup).
+    WriteRegStr HKCU "Software\WTerminal\Handoff" "InstallSuspendedTerminal" $WtDelegationTerminal
+    WriteRegStr HKCU "Software\WTerminal\Handoff" "InstallSuspendedConsole" $WtDelegationConsole
+    DeleteRegValue HKCU "Console\%%Startup" "DelegationTerminal"
+    DeleteRegValue HKCU "Console\%%Startup" "DelegationConsole"
+  ${EndIf}
+  !insertmacro WT_MOVE_IN_USE "OpenConsole.exe"
+  !insertmacro WT_MOVE_IN_USE "WTerminalHandoffProxy.dll"
+  !insertmacro WT_MOVE_IN_USE "conpty.dll"
+!macroend
 ; Al instalar con la interfaz, la página de componentes deja lo elegido en
 ; first-run.json, junto al ejecutable. WTerminal lo aplica en el primer
 ; arranque de cada usuario (`platform::first_run`): PATH, y menú del
@@ -14,6 +63,13 @@
 ; (/P) o al actualizar (/UPDATE) no se escribe: queda lo de fábrica, igual
 ; que antes de existir la página (la suite del instalador no cambia).
 !macro NSIS_HOOK_POSTINSTALL
+  ; El proxy COM del traspaso de consolas (terminal predeterminada de
+  ; Windows): no va en los recursos de Tauri porque la build cruzada desde
+  ; Linux no lo puede compilar; si no está, la opción sale «no disponible».
+  !if /FileExists "${WT_HOOKS_DIR}\..\..\vendor\handoff\WTerminalHandoffProxy.dll"
+    SetOutPath "$INSTDIR"
+    File "${WT_HOOKS_DIR}\..\..\vendor\handoff\WTerminalHandoffProxy.dll"
+  !endif
   ${If} $WtComponentsShown = 1
     FileOpen $0 "$INSTDIR\first-run.json" w
     ${If} $0 != ""
@@ -25,9 +81,28 @@
       ${If} $WtExplorerState = ${BST_CHECKED}
         StrCpy $2 "true"
       ${EndIf}
-      FileWrite $0 '{"version":1,"path":$1,"explorer":$2}$\r$\n'
+      StrCpy $3 "false"
+      ${If} $WtDefTermState = ${BST_CHECKED}
+        StrCpy $3 "true"
+      ${EndIf}
+      FileWrite $0 '{"version":1,"path":$1,"explorer":$2,"defaultTerminal":$3}$\r$\n'
       FileClose $0
     ${EndIf}
+    ; Las consolas de administrador (HKLM) solo se pueden registrar aquí,
+    ; con el instalador elevado; lo del usuario (HKCU) lo aplica WTerminal en
+    ; su primer arranque con first-run.json.
+    ${If} $WtDefTermState = ${BST_CHECKED}
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" integration set default-terminal-admin on'
+    ${EndIf}
+  ${EndIf}
+  ; La terminal predeterminada que se apartó en PREINSTALL, como estaba.
+  ${If} $WtDelegationTerminal != ""
+    WriteRegStr HKCU "Console\%%Startup" "DelegationTerminal" $WtDelegationTerminal
+    ${If} $WtDelegationConsole != ""
+      WriteRegStr HKCU "Console\%%Startup" "DelegationConsole" $WtDelegationConsole
+    ${EndIf}
+    DeleteRegValue HKCU "Software\WTerminal\Handoff" "InstallSuspendedTerminal"
+    DeleteRegValue HKCU "Software\WTerminal\Handoff" "InstallSuspendedConsole"
   ${EndIf}
 !macroend
 
@@ -37,10 +112,19 @@
 ; protocolo wterminal:// y la marca RUNASADMIN (`platform::uninstall_cleanup`).
 ; Lo que registró otra copia que sigue existiendo (un portable) no se toca.
 ; En una actualización (/UPDATE) no se deshace nada: la versión nueva lo usa.
+; Las `bin` y variables de herramientas (CARGO_HOME, RUSTUP_HOME…) se quedan
+; si su carpeta se queda: solo con «Borrar la carpeta propia» marcada se pasa
+; --wterminal-delete-store y la app quita las de lo que se borra. Antes se
+; quitaban siempre y Rust dejaba de funcionar fuera de WTerminal aunque la
+; carpeta propia siguiera ahí (29-11).
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
     ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --wterminal-uninstall-cleanup'
+      ${If} $DeleteStoreCheckboxState = 1
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --wterminal-uninstall-cleanup --wterminal-delete-store'
+      ${Else}
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --wterminal-uninstall-cleanup'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend
@@ -86,6 +170,12 @@
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     Delete "$INSTDIR\first-run.json"
+    ; Lo puso NSIS_HOOK_POSTINSTALL, no Tauri: tampoco lo quita él. Si un
+    ; traspaso en curso lo tiene cargado, se borra al reiniciar.
+    Delete /REBOOTOK "$INSTDIR\WTerminalHandoffProxy.dll"
+    ; Lo que una consola traspasada aún tenga en uso: al reiniciar.
+    Delete /REBOOTOK "$INSTDIR\OpenConsole.exe"
+    Delete /REBOOTOK "$INSTDIR\conpty.dll"
     RMDir "$INSTDIR"
     SetShellVarContext current
     ${If} $DeleteAppDataCheckboxState = 1
@@ -138,6 +228,10 @@ Var WtPathBox
 Var WtExplorerBox
 Var WtPathState
 Var WtExplorerState
+Var WtDefTermBox
+Var WtDelegationConsole
+Var WtDelegationTerminal
+Var WtDefTermState
 
 ; Página de componentes. Lo que no es la app (shells, autocompletado,
 ; paquetes, LTools) se instala desde la propia WTerminal, en una pestaña
@@ -159,7 +253,12 @@ Function WtComponentsPage
   ${NSD_CreateCheckbox} 0 26u 100% 20u "$(wtExplorer)"
   Pop $WtExplorerBox
   ${NSD_Check} $WtExplorerBox
-  ${NSD_CreateLabel} 0 56u 100% 60u "$(wtComponentsNote)"
+  ; Marcada en el instalador con interfaz; en silencio (/S) no se escribe
+  ; first-run.json y queda apagada, como en el portable.
+  ${NSD_CreateCheckbox} 0 52u 100% 20u "$(wtDefTerm)"
+  Pop $WtDefTermBox
+  ${NSD_Check} $WtDefTermBox
+  ${NSD_CreateLabel} 0 82u 100% 60u "$(wtComponentsNote)"
   Pop $0
   StrCpy $WtComponentsShown 1
   nsDialogs::Show
@@ -168,6 +267,7 @@ FunctionEnd
 Function WtComponentsLeave
   ${NSD_GetState} $WtPathBox $WtPathState
   ${NSD_GetState} $WtExplorerBox $WtExplorerState
+  ${NSD_GetState} $WtDefTermBox $WtDefTermState
 FunctionEnd
 
 ; STORE es la casilla «Borrar la carpeta propia» (con lo que se borra) y KEPT
@@ -203,4 +303,27 @@ FunctionEnd
 !insertmacro WT_STRINGS SIMPCHINESE "组件" "选择 WTerminal 与 Windows 的集成方式。" "将 WTerminal 添加到 PATH（可从任何终端打开）" "资源管理器中的“用 WTerminal 打开”和 wterminal:// 链接" "开始菜单和桌面快捷方式稍后选择。Shell、建议、软件包和 LTools 在 WTerminal 中于可见标签页安装。以后都可在设置中更改。" "删除自有文件夹：WTerminal 的缓存、下载、AI 模型、工具、历史记录和插件" "保留" "你的便携配置文件始终保留在"
 !insertmacro WT_STRINGS HINDI "घटक" "चुनें कि WTerminal Windows के साथ कैसे जुड़े।" "WTerminal को PATH में जोड़ें (किसी भी टर्मिनल से खोलने के लिए)" "एक्सप्लोरर में «WTerminal से खोलें» और wterminal:// लिंक" "स्टार्ट मेनू और डेस्कटॉप शॉर्टकट बाद में चुने जाते हैं। शेल, सुझाव, पैकेज और LTools WTerminal से ही, दिखने वाले टैब में इंस्टॉल होते हैं। सब कुछ बाद में सेटिंग्स में बदला जा सकता है।" "अपना फ़ोल्डर हटाएँ: WTerminal के कैश, डाउनलोड, AI मॉडल, टूल, इतिहास और प्लगइन" "बने रहेंगे" "आपकी पोर्टेबल प्रोफ़ाइल हमेशा यहाँ रहती हैं"
 
+; La casilla de la terminal predeterminada (15-12), aparte para no tocar las
+; cadenas de arriba.
+!macro WT_DEFTERM_STRING LANG TEXT
+  !ifdef LANG_${LANG}
+    LangString wtDefTerm ${LANG_${LANG}} "${TEXT}"
+  !endif
+!macroend
+
+!insertmacro WT_DEFTERM_STRING SPANISH "WTerminal como terminal predeterminada de Windows (cmd, PowerShell y las demás consolas se abren en WTerminal)"
+!insertmacro WT_DEFTERM_STRING ENGLISH "WTerminal as the Windows default terminal (cmd, PowerShell and other consoles open in WTerminal)"
+!insertmacro WT_DEFTERM_STRING FRENCH "WTerminal comme terminal par défaut de Windows (cmd, PowerShell et les autres consoles s’ouvrent dans WTerminal)"
+!insertmacro WT_DEFTERM_STRING GERMAN "WTerminal als Standardterminal von Windows (cmd, PowerShell und andere Konsolen öffnen sich in WTerminal)"
+!insertmacro WT_DEFTERM_STRING ITALIAN "WTerminal come terminale predefinito di Windows (cmd, PowerShell e le altre console si aprono in WTerminal)"
+!insertmacro WT_DEFTERM_STRING PORTUGUESE "WTerminal como terminal predefinido do Windows (cmd, PowerShell e as outras consolas abrem no WTerminal)"
+!insertmacro WT_DEFTERM_STRING RUSSIAN "WTerminal как терминал Windows по умолчанию (cmd, PowerShell и другие консоли открываются в WTerminal)"
+!insertmacro WT_DEFTERM_STRING UKRAINIAN "WTerminal як типовий термінал Windows (cmd, PowerShell та інші консолі відкриваються у WTerminal)"
+!insertmacro WT_DEFTERM_STRING POLISH "WTerminal jako domyślny terminal Windows (cmd, PowerShell i inne konsole otwierają się w WTerminal)"
+!insertmacro WT_DEFTERM_STRING ROMANIAN "WTerminal ca terminal implicit Windows (cmd, PowerShell și celelalte console se deschid în WTerminal)"
+!insertmacro WT_DEFTERM_STRING ARABIC "WTerminal كطرفية Windows الافتراضية (تُفتح cmd وPowerShell وباقي وحدات التحكم في WTerminal)"
+!insertmacro WT_DEFTERM_STRING JAPANESE "WTerminal を Windows の既定のターミナルにする (cmd、PowerShell などのコンソールが WTerminal で開きます)"
+!insertmacro WT_DEFTERM_STRING KOREAN "WTerminal을 Windows 기본 터미널로 사용 (cmd, PowerShell 등 콘솔이 WTerminal에서 열림)"
+!insertmacro WT_DEFTERM_STRING SIMPCHINESE "将 WTerminal 设为 Windows 默认终端（cmd、PowerShell 等控制台在 WTerminal 中打开）"
+!insertmacro WT_DEFTERM_STRING HINDI "WTerminal को Windows का डिफ़ॉल्ट टर्मिनल बनाएँ (cmd, PowerShell और दूसरे कंसोल WTerminal में खुलते हैं)"
 !endif ; WTERMINAL_LATE

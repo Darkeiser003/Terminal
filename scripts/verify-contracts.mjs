@@ -51,7 +51,8 @@ sameSet(tsInstallAction, rustInstallAction, 'InstallAction de TypeScript no coin
 // funcional no quede oculto al usuario.
 const internalRs = read('src-tauri/src/terminal/internal_commands.rs');
 const parseBody = between(internalRs, 'pub fn parse(', '\n}\n\n#[cfg(test)]');
-const parsedActions = [...parseBody.matchAll(/=>\s*"([A-Za-z][A-Za-z0-9]*)"/g)].map((match) => match[1]);
+// `=> "accion"` o, si rustfmt parte la guarda en varias líneas, `=> { "accion" }`.
+const parsedActions = [...parseBody.matchAll(/=>\s*\{?\s*"([A-Za-z][A-Za-z0-9]*)"/g)].map((match) => match[1]);
 const commandTs = between(types, 'export interface InternalCommand {', '\n}');
 const actionUnion = commandTs.match(/action:\s*([^;]+);/)?.[1] ?? '';
 const typedActions = [...actionUnion.matchAll(/'([^']+)'/g)].map((match) => match[1]);

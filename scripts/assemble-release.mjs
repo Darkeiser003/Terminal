@@ -12,9 +12,11 @@
 //
 // Uso:
 //   node scripts/assemble-release.mjs --from DIR [--from DIR ...] --out DIR
-//        [--platforms windows,linux] [--keys-dir CARPETA] [--no-sign]
+//        [--platforms windows,linux] [--keys-dir CARPETA] [--no-sign] [--no-report]
 // Sin `--keys-dir` se usan las claves de `Escritorio\Claves SSH` (como dev:test).
 // `--no-sign` solo para pruebas: ni verifica las firmas de los orígenes ni firma.
+// Cada sistema trae su informe de la versión, rellenado (sin «RELLENAR»);
+// `--no-report` lo deja pasar sin él.
 
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -25,6 +27,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { findSigningKeys, trustEnv } from './dev-test.mjs';
+import { isManifestComment, REPORT_ZIP, REPORT_ZIP_PAGE, reportPending } from './lib/release-coverage.mjs';
 
 const projectRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const args = process.argv.slice(2);
@@ -33,6 +36,7 @@ const sources = values('--from').map((dir) => resolve(dir));
 const out = values('--out')[0] ? resolve(values('--out')[0]) : null;
 const platforms = values('--platforms')[0] ?? 'windows,linux';
 const sign = !args.includes('--no-sign');
+const withReport = !args.includes('--no-report');
 
 function fail(message) {
     console.error(`No se preparó la release: ${message}`);
@@ -95,7 +99,7 @@ for (const source of sources) {
             if (result.code !== 0) fail(`la firma ${signature} de ${source} no es válida: ${result.output}`);
         }
     }
-    const lines = (await readFile(manifestPath, 'utf8')).split(/\r?\n/u).filter(Boolean);
+    const lines = (await readFile(manifestPath, 'utf8')).split(/\r?\n/u).filter((line) => line && !isManifestComment(line));
     for (const line of lines) {
         const match = line.match(/^([a-f0-9]{64}) {2}(.+)$/u);
         if (!match) fail(`línea no válida en ${manifestPath}: ${JSON.stringify(line)}`);
@@ -106,6 +110,11 @@ for (const source of sources) {
         if (await sha256(path) !== hash) fail(`${name} de ${source} no coincide con su hash: no es el archivo validado`);
         if (files.has(name)) fail(`${name} está en dos orígenes: ${files.get(name).source} y ${source}`);
         files.set(name, { source, hash, size: (await stat(path)).size });
+        // Un informe que aún es plantilla no se publica.
+        if (REPORT_ZIP.test(name)) {
+            const left = reportPending(path);
+            if (left === null || left > 0) fail(`${name} tiene ${left ?? 'un número desconocido de'} campos por rellenar en su ${REPORT_ZIP_PAGE}: rellénalo y rehazlo con npm run report:build -- --label <etiqueta> --release`);
+        }
     }
 }
 
@@ -117,7 +126,7 @@ for (const [name, file] of files) {
 }
 
 // 4: manifiesto común (rechaza lo que falte para los sistemas pedidos) y firmas.
-const manifest = await run('scripts/create-release-manifest.mjs', ['--directory', out, '--platforms', platforms], {});
+const manifest = await run('scripts/create-release-manifest.mjs', ['--directory', out, '--platforms', platforms, ...(withReport ? ['--with-report'] : [])], {});
 if (manifest.code !== 0) fail(manifest.output);
 const common = join(out, 'SHA256SUMS.txt');
 if (sign) {

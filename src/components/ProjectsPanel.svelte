@@ -377,6 +377,12 @@
         }
     }
 
+    /** `title` de un botón: qué hace y dónde (GitHub o la copia local) y, debajo,
+     *  la orden que lanza. «Actualizar» no decía si subía, bajaba o solo miraba. */
+    function hint(text: string, command = ''): string {
+        return command ? `${text}\n\n${command}` : text;
+    }
+
     function ownMeta(repo: OwnRepository): string {
         return [
             repo.private ? app.t('projects.ghPrivate', 'Privado') : app.t('projects.ghPublic', 'Público'),
@@ -741,20 +747,25 @@
                 <button
                     type="button"
                     class="run"
+                    data-testid="projects-row-git"
+                    data-action={local ? 'pull' : 'clone'}
+                    title={local
+                        ? hint(app.t('projects.pullHint', 'Actualiza tu copia local con lo nuevo de GitHub. Solo descarga: no sube nada ni pisa tus cambios; si las historias se han separado, git se para sin mezclar.'), 'git pull --ff-only')
+                        : hint(app.t('projects.cloneHint', 'Descarga el repositorio de GitHub a la carpeta de proyectos y crea tu copia local. Solo la primera vez: después este botón descarga lo nuevo (pull).'), `git clone https://github.com/${fullName}.git`)}
                     disabled={busy !== '' || !app.activeTabId}
                     onclick={() => app.activeTabId && act(fullName, () => api.runProject(app.activeTabId!, fullName))}
                 >
                     {busy === fullName
                         ? app.t('projects.working', 'Trabajando…')
                         : local
-                          ? app.t('projects.update', 'Actualizar')
+                          ? app.t('projects.update', 'Descargar (pull)')
                           : app.t('projects.clone', 'Clonar')}
                 </button>
                 {#if local}
                     <button
                         type="button"
                         class="icon"
-                        title={app.t('projects.cd', 'Ir a su carpeta en la terminal')}
+                        title={hint(app.t('projects.cd', 'Ir a su carpeta en la terminal'), `cd "${localPath}"`)}
                         disabled={busy !== '' || !app.activeTabId}
                         onclick={() => app.activeTabId && act(fullName, () => api.cdToProject(app.activeTabId!, fullName))}
                     >cd</button>
@@ -771,10 +782,10 @@
 
         {#if expanded.includes(fullName)}
             <div class="more">
-                <button type="button" onclick={() => api.openInGithub(fullName)}>
+                <button type="button" title={`https://github.com/${fullName}`} onclick={() => api.openInGithub(fullName)}>
                     {app.t('projects.github', 'GitHub')}
                 </button>
-                <button type="button" data-testid="projects-row-release" class:active={release?.fullName === fullName} aria-pressed={release?.fullName === fullName} disabled={busy !== ''} onclick={() => showRelease(fullName)}>
+                <button type="button" data-testid="projects-row-release" title={app.t('projects.releaseHint', 'Lista los archivos de la última release para descargar el que elijas. No usa git.')} class:active={release?.fullName === fullName} aria-pressed={release?.fullName === fullName} disabled={busy !== ''} onclick={() => showRelease(fullName)}>
                     {app.t('projects.release', 'Release')}
                 </button>
                 {#if ownRepo}
@@ -782,6 +793,7 @@
                         type="button"
                         class="run"
                         data-testid="projects-gh-manage"
+                        title={app.t('projects.manageHint', 'Ramas, commits, releases, pull requests, issues y Actions de este repositorio.')}
                         class:active={manageTarget === fullName}
                         aria-pressed={manageTarget === fullName}
                         onclick={() => (manageTarget = manageTarget === fullName ? '' : fullName)}
@@ -791,6 +803,7 @@
                     <button
                         type="button"
                         data-testid="projects-gh-visibility"
+                        title={hint(app.t('projects.ghVisibilityHint', 'En GitHub: cambia quién puede ver el repositorio. Tu copia local no cambia.'), `gh repo edit ${fullName} --visibility ${ownRepo.private ? 'public' : 'private'}`)}
                         disabled={busy !== ''}
                         onclick={() => changeRepository(fullName, ownRepo.private ? 'make-public' : 'make-private')}
                     >
@@ -799,6 +812,7 @@
                     <button
                         type="button"
                         data-testid="projects-gh-archive"
+                        title={hint(app.t('projects.ghArchiveHint', 'En GitHub: archivar lo deja en solo lectura y desarchivar lo reabre. Tu copia local no cambia.'), `gh repo ${ownRepo.archived ? 'unarchive' : 'archive'} ${fullName}`)}
                         disabled={busy !== ''}
                         onclick={() => changeRepository(fullName, ownRepo.archived ? 'unarchive' : 'archive')}
                     >
@@ -807,6 +821,7 @@
                     <button
                         type="button"
                         data-testid="projects-gh-rename"
+                        title={hint(app.t('projects.ghRenameHint', 'En GitHub: cambia el nombre del repositorio. Tu copia local no cambia.'), `gh repo rename … --repo ${fullName}`)}
                         onclick={() => {
                             renameTarget = fullName;
                             renameValue = ownRepo.name;
@@ -819,6 +834,7 @@
                         type="button"
                         class="danger"
                         data-testid="projects-gh-delete"
+                        title={hint(app.t('projects.ghDeleteTitle', 'En GitHub: borra el repositorio para siempre; antes pide confirmación. Tu copia local no se borra.'), `gh repo delete ${fullName}`)}
                         onclick={() => {
                             deleteTarget = fullName;
                             deleteConfirm = '';
@@ -831,6 +847,7 @@
                 {#if mode !== 'downloaded'}
                     <button
                         type="button"
+                        title={app.t('projects.pinHint', 'Solo en WTerminal: lo deja arriba, en Anclados. No cambia nada en GitHub.')}
                         onclick={async () => {
                             const result = await api.pinProject('repo', fullName, !projects?.repositories.some((r) => r.fullName === fullName));
                             if (result.state) projects = result.state;

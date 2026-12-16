@@ -181,11 +181,13 @@ export async function runSuites(options) {
     }
 
     const pathAfter = await snapshotWindowsPathIntegration();
-    // La instalación real cambia el PATH a propósito (los instaladores añaden
-    // sus carpetas): restaurarlo desharía lo instalado.
-    const installsForReal = options.suites.includes('real-install');
+    // La instalación real y las acciones de administrador (actualizaciones de
+    // verdad, quitar y volver a poner Ant y Maven) cambian el PATH a propósito:
+    // los instaladores añaden sus carpetas (build 130: Nim 2.4.4 al
+    // actualizarse) y restaurarlo desharía lo instalado.
+    const installsForReal = options.suites.includes('real-install') || options.suites.includes('admin-actions');
     if (installsForReal && !sameWindowsPathSnapshot(pathBefore, pathAfter)) {
-        process.stdout.write(`PATH del usuario cambiado por las instalaciones reales (se deja así): ${describeWindowsPathChange(pathBefore, pathAfter)}\n`);
+        process.stdout.write(`PATH del usuario cambiado por las instalaciones y actualizaciones reales (se deja así): ${describeWindowsPathChange(pathBefore, pathAfter)}\n`);
     } else if (!sameWindowsPathSnapshot(pathBefore, pathAfter)) {
         await restoreWindowsPathIntegration(pathBefore).catch(() => undefined);
         results.push({ suite: 'aislamiento', id: 'user-path', title: 'PATH del usuario intacto', status: 'failed', durationMs: 0, summary: `Las suites alteraron el PATH del usuario (${describeWindowsPathChange(pathBefore, pathAfter)}); se ha restaurado.` });

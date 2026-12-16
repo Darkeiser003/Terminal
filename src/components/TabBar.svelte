@@ -84,8 +84,19 @@
      *  después, y el texto llega por `renameDraft` tras montarse el campo, lo
      *  que borraría una selección hecha aquí: se pide también tras pintarse. */
     function focusRenameInput(input: HTMLInputElement): void {
+        // Pero no si ya se ha tecleado: seleccionar a mitad de escribir hacía
+        // que la letra siguiente borrase lo escrito (E2E de la build 91, con
+        // el equipo cargado).
+        let typed = false;
+        const onInput = (): void => {
+            typed = true;
+        };
+        input.addEventListener('input', onInput);
         input.focus();
+        input.select();
         requestAnimationFrame(() => {
+            input.removeEventListener('input', onInput);
+            if (typed) return;
             input.focus();
             input.select();
         });
@@ -581,11 +592,11 @@
     }
 
     .tab-busy[data-status='ok'] {
-        color: #3fb950;
+        color: var(--success);
     }
 
     .tab-busy[data-status='failed'] {
-        color: #e5534b;
+        color: var(--danger);
     }
 
     @keyframes tab-busy-pulse {

@@ -18,16 +18,31 @@ const frontendFiles = [
 if (!spanish) errors.push('Falta src-tauri/locales/es.json');
 
 const usedKeys = new Set();
+// Una clave, un texto: dos usos de la misma clave con respaldos distintos
+// significan dos textos distintos, y el catálogo solo guarda uno. Así salía
+// «en línea» a secas en Integración › sudo de Windows en vez de la frase
+// (15-12): `settings.windowsSudoInline` era a la vez palabra y frase.
+const fallbacksByKey = new Map();
 for (const file of frontendFiles) {
     const source = fs.readFileSync(file, 'utf8');
     for (const match of source.matchAll(/(?:app\.t|translated)\(\s*['"]([^'"]+)['"]/g)) usedKeys.add(match[1]);
+    for (const match of source.matchAll(/app\.t\(\s*"([^"]+)",\s*"((?:[^"\\]|\\.)*)"\s*\)/g)) {
+        const seen = fallbacksByKey.get(match[1]) ?? new Map();
+        if (!seen.has(match[2])) seen.set(match[2], path.relative(root, file));
+        fallbacksByKey.set(match[1], seen);
+    }
+}
+for (const [key, seen] of fallbacksByKey) {
+    if (seen.size > 1) {
+        errors.push(`${key} se usa con ${seen.size} textos distintos: ${[...seen].map(([text, file]) => `«${text}» (${file})`).join(' · ')}. Cada texto necesita su clave.`);
+    }
 }
 
 // Los módulos de `src/lib` reciben el traductor como parámetro (son puros para
 // probarlos en Node) y declaran sus claves como `labelKey`/`descriptionKey` o
 // llamadas `t('…')`. Sin este escaneo una clave de la paleta de comandos o de
 // un atajo podía faltar en el catálogo y verse solo el texto de respaldo.
-for (const relative of ['src/lib/command-palette.ts', 'src/lib/shortcuts.ts']) {
+for (const relative of ['src/lib/command-palette.ts', 'src/lib/shortcuts.ts', 'src/lib/first-steps.ts']) {
     const source = fs.readFileSync(path.join(root, relative), 'utf8');
     for (const match of source.matchAll(/(?:labelKey|descriptionKey):\s*'([^']+)'|\bt\(\s*'([^']+)'/g)) {
         usedKeys.add(match[1] ?? match[2]);
@@ -56,6 +71,25 @@ const dynamicActionIds = [
     'windows-vmp-enable',
     'windows-sandbox-enable',
     'windows-hyperv-check',
+    // 15-12: actualizar por origen y lo que quita lo que se pone.
+    'upgrade-everything',
+    'msstore-upgrade',
+    'choco-upgrade-all',
+    'official-upgrade',
+    'lang-upgrade',
+    'flatpak-update',
+    'snap-refresh',
+    'aur-update',
+    'mas-upgrade',
+    'wsl-disable',
+    'windows-hyperv-disable',
+    'windows-vmp-disable',
+    'windows-sandbox-disable',
+    'windows-ghcup-uninstall',
+    'windows-composer-uninstall',
+    'windows-ruby-devkit-uninstall',
+    'psreadline-predictions-uninstall',
+    'brew-uninstall',
 ];
 for (const id of dynamicActionIds) {
     for (const field of ['label', 'shortLabel']) {
@@ -126,6 +160,18 @@ for (const [file, catalog] of Object.entries(catalogs)) {
     }
 }
 
+// Las guías (04-12) llevan los atajos del usuario como `{shortcutNewTab}`:
+// cada idioma tiene que conservar los mismos que el español, o la guía
+// enseñaría `{…}` o se comería un atajo.
+for (const [file, catalog] of Object.entries(catalogs)) {
+    for (const key of Object.keys(spanish).filter((name) => name.startsWith('firstSteps.'))) {
+        const marks = (text) => [...String(text ?? '').matchAll(/\{([^{}]+)\}/g)].map((match) => match[1]).sort();
+        if (JSON.stringify(marks(catalog[key])) !== JSON.stringify(marks(spanish[key]))) {
+            errors.push(`${file}: «${key}» no conserva sus marcadores (${marks(catalog[key]).join(', ')} != ${marks(spanish[key]).join(', ')})`);
+        }
+    }
+}
+
 // Estas claves aparecieron en todos los catálogos copiadas literalmente desde
 // español. La paridad de claves no detecta ese fallo: se protege expresamente
 // el bloque dinámico del banner y el error de arranque, visibles antes de que
@@ -185,6 +231,19 @@ const terminalPane = fs.readFileSync(path.join(components, 'TerminalPane.svelte'
 for (const line of terminalPane.split('\n').filter((item) => /term\?\.writeln\(/.test(item))) {
     if (!line.includes('app.t(') && !line.includes('translated(')) {
         errors.push(`src/components/TerminalPane.svelte: salida interna sin traducir: ${line.trim()}`);
+    }
+}
+// Las respuestas de las órdenes internas (`:theme`, `:panel`…) pasan por
+// `writeInternal`, que las envuelve en una clave genérica: el control de
+// `writeln` de arriba no las veía y salieron en español en los 15 idiomas
+// hasta el 12-12. Un texto literal con palabras tiene que ir por el catálogo;
+// lo que queda tras quitar las interpolaciones son datos (ids, valores).
+for (const [index, line] of terminalPane.split('\n').entries()) {
+    if (!line.includes('writeInternal(') || /function writeInternal/.test(line)) continue;
+    if (/app\.t\(|translated\(|usage\(|hiddenPanelMessage\(/.test(line)) continue;
+    const literal = line.slice(line.indexOf('writeInternal(') + 'writeInternal('.length).replace(/\$\{[^}]*\}?/g, '');
+    if (/\p{L}{3,}/u.test(literal.replace(/\\[rn]/g, ''))) {
+        errors.push(`src/components/TerminalPane.svelte:${index + 1}: respuesta interna sin traducir: ${line.trim()}`);
     }
 }
 if (/\.toLocaleLowerCase\(/.test(terminalPane.replace(/\/\/[^\n]*/g, ''))) {

@@ -214,6 +214,7 @@ static GROUP_KEYS: &[(&str, &str)] = &[
     // Panel de entorno y dependencias
     ("Actualizaciones",                      "group.updates"),
     ("Shells",                               "group.shells"),
+    ("Complementos de shell",                "group.shellAddons"),
     ("Sistema y herramientas",               "group.tools"),
     ("Lenguajes",                            "group.languages"),
     ("Frameworks",                            "group.frameworks"),
@@ -249,6 +250,7 @@ static VERB_KEYS: &[(&str, &str)] = &[
     ("Instalar",    "verb.install"),
     ("Actualizar",  "verb.update"),
     ("Desinstalar", "verb.uninstall"),
+    ("Desactivar",  "verb.disable"),
     ("Versión",     "verb.version"),
     ("Verificar",   "verb.verify"),
     ("Ver",         "verb.view"),

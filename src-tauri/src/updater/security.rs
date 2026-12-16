@@ -64,13 +64,20 @@ pub fn release_signing_configured() -> bool {
 /// claves sí venían dentro y lo que faltaba en el equipo era `ssh-keygen`
 /// (Windows LTSC no trae el cliente OpenSSH, 17-11, Romen con la 63).
 pub fn release_signing_problem() -> Option<String> {
+    // Se ve en Ajustes › Acerca de: en el idioma de la interfaz.
+    let t = crate::i18n::Translator::new(&crate::i18n::active_language());
     if !signing_key_configured() || ssh_public_key().is_err() {
-        return Some(
-            "Esta compilación no incluye las claves de confianza Ed25519 y SSH; no se ofrecerá una release sin verificar.".into(),
-        );
+        return Some(t.t(
+            "update.noTrustedKeys",
+            "Esta compilación no incluye las claves de confianza Ed25519 y SSH; no se ofrecerá una release sin verificar.",
+        ));
     }
     if ssh_keygen_path().is_none() {
-        return Some(SSH_KEYGEN_MISSING.into());
+        return Some(if cfg!(windows) {
+            t.t("update.sshKeygenMissingWindows", SSH_KEYGEN_MISSING)
+        } else {
+            t.t("update.sshKeygenMissingUnix", SSH_KEYGEN_MISSING)
+        });
     }
     None
 }
@@ -561,6 +568,28 @@ mod tests {
         assert!(manifest_checksum(manifest.as_bytes(), "otro.AppImage").is_err());
         assert!(
             manifest_checksum(&vec![b'a'; MANIFEST_MAX_BYTES + 1], "terminal.AppImage").is_err()
+        );
+    }
+
+    /// 14-12: el manifiesto de la release empieza con líneas `#` que dicen qué
+    /// cubre y lleva el informe de cada sistema; el actualizador solo busca el
+    /// hash de su paquete.
+    #[test]
+    fn el_manifiesto_con_cabecera_de_cobertura_e_informes_sigue_valiendo() {
+        let manifest = format!(
+            "# WTerminal / LTerminal 1.0.0\n\
+             # Cubre: Windows x64 (3 paquetes e informe) y Linux x86_64 (1 paquete e informe); release completa.\n\
+             # Firmado con Ed25519 (SHA256SUMS.txt.sig) y OpenSSH (SHA256SUMS.txt.sshsig).\n\
+             {}  LTerminal-1.0.0-informe-linux-x86_64.zip\n\
+             {}  WTerminal-1.0.0-informe-windows-x64.zip\n\
+             {}  WTerminal-1.0.0-x64-setup.exe\n",
+            "b".repeat(64),
+            "c".repeat(64),
+            "a".repeat(64)
+        );
+        assert_eq!(
+            manifest_checksum(manifest.as_bytes(), "WTerminal-1.0.0-x64-setup.exe").unwrap(),
+            "a".repeat(64)
         );
     }
 

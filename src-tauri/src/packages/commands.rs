@@ -359,10 +359,15 @@ fn filter_available_actions_with_depth(
                 let mut fields = spec.splitn(2, '|');
                 let capability = fields.next().unwrap_or_default().trim();
                 let command = fields.next().unwrap_or_default().trim();
-                if capability.is_empty() || command.is_empty() {
+                if capability.is_empty() {
                     return DetectionState::Missing;
                 }
-                if crate::path_env::is_tool_installed(command) {
+                // Sin orden (`windowscapability:<nombre>`) solo cuenta la
+                // capacidad de Windows. Lo usa «Desinstalar», que solo sabe
+                // quitar eso: con el OpenSSH de WinGet en el PATH se ofrecía
+                // quitar una capacidad que no estaba, daba ✔ y ssh seguía ahí
+                // (05-12, al pasar de verdad las acciones de administrador).
+                if !command.is_empty() && crate::path_env::is_tool_installed(command) {
                     return DetectionState::Installed;
                 }
                 return match probe_allowing_retry(
@@ -473,8 +478,14 @@ fn filter_available_actions_with_depth(
                         // ocultar la acción dejaba toda la familia en
                         // «Comprobar» y no permitía al usuario llegar a ella.
                         // Las acciones de actualizar/desinstalar sí requieren
-                        // que exista la capacidad y se mantienen ocultas.
-                        if !is_install_action(&action) && !is_diagnostic_action(&action) {
+                        // que exista la capacidad y se mantienen ocultas. Y
+                        // «Ver versión» también (06-12): sin la herramienta solo
+                        // daba «no se reconoce»; los demás diagnósticos
+                        // («Comprobar Hyper-V») explican por qué falta algo y se
+                        // quedan.
+                        if !is_install_action(&action)
+                            && (!is_diagnostic_action(&action) || is_version_action(&action))
+                        {
                             return None;
                         }
                         action.installed = Some(false);
@@ -537,6 +548,15 @@ fn is_diagnostic_action(action: &InstallAction) -> bool {
         || action.id.ends_with("-list")
         || action.id.ends_with("-devices")
         || action.id.ends_with("-restart")
+}
+
+/// «Ver versión» de una herramienta: solo sirve con la herramienta puesta.
+fn is_version_action(action: &InstallAction) -> bool {
+    action.id.ends_with("-version")
+        || matches!(
+            action.verb.as_deref(),
+            Some("Versión" | "Version" | "Ver versión")
+        )
 }
 
 /// Ejecuta una vez por gestor el inventario que comparten sus acciones. Las
@@ -1194,6 +1214,41 @@ const WINGET_LISTS_TTL: std::time::Duration = std::time::Duration::from_secs(60)
 
 fn invalidate_detection_caches() {
     DETECTION_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Las carpetas de los programas que su instalador deja fuera del PATH
+    // (MariaDB, PostgreSQL, R…): lo que se acaba de instalar entra y lo que se
+    // acaba de quitar sale (`program_paths`, 06-12).
+    crate::packages::program_paths::refresh();
+    // El PATH del proceso, al día con el persistente: lo que un desinstalador
+    // acaba de quitar sale y lo que un instalador acaba de poner entra.
+    crate::path_env::refresh_system_path();
+    // Las búsquedas del PATH también: lo que se instale o se quite ahora
+    // cambia lo que encuentra `which` (ver `install_check`).
+    crate::path_env::clear_which_cache();
+}
+
+/// Con qué entorno empezó la precarga del arranque (`detection_environment`).
+static PREFETCH_ENVIRONMENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Lo que cambia lo que ven las sondas aparte de su PATH heredado: las
+/// variables y las carpetas `bin` de la carpeta propia
+/// (`config::toolchain_store`), que cambian al guardar Ajustes.
+fn detection_environment() -> String {
+    let mut parts: Vec<String> = crate::process::extra_environment()
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    parts.extend(crate::process::extra_path());
+    parts.extend(crate::process::extra_path_tail());
+    parts.join("\n")
+}
+
+/// La lista de la precarga solo sirve si su entorno sigue siendo el de ahora.
+/// Sin dato de inicio (precarga de antes de este cambio) se da por buena.
+fn prefetch_environment_still_valid(started: Option<&str>, current: &str) -> bool {
+    match started {
+        Some(started) => started == current,
+        None => true,
+    }
 }
 
 /// Consulta en serie: primero el listado global y, solo si falla, los dos
@@ -1379,10 +1434,27 @@ fn chocolatey_capability_installed(spec: &str) -> DetectionState {
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_dir())
         // Instalado por WTerminal con «Programas» en la carpeta propia: la
-        // variable de máquina aún no ha llegado a este proceso.
+        // variable de máquina aún no ha llegado a este proceso. Esa carpeta
+        // la publica la app para lo que lanza (`extra_environment`), no en su
+        // propio entorno: sin mirarla, «chocolatey:<paquete>|__package__» no
+        // encontraba ningún paquete de la carpeta propia (06-12, suite
+        // destructiva: Dart instalado y el panel sin «Desinstalar»).
         .or_else(|| {
             std::env::var_os("WTERMINAL_PROGRAMS")
-                .map(|dir| std::path::PathBuf::from(dir).join("chocolatey"))
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    crate::process::extra_environment()
+                        .into_iter()
+                        .find(|(name, _)| name == "WTERMINAL_PROGRAMS")
+                        .map(|(_, value)| std::path::PathBuf::from(value))
+                })
+                .map(|dir| dir.join("chocolatey"))
+                .filter(|path| path.join("lib").is_dir())
+        })
+        // El `choco.exe` que encuentra el PATH: `<raíz>\bin\choco.exe`.
+        .or_else(|| {
+            crate::path_env::which("choco")
+                .and_then(|exe| exe.parent()?.parent().map(std::path::Path::to_path_buf))
                 .filter(|path| path.join("lib").is_dir())
         })
         .or_else(|| {
@@ -1439,6 +1511,40 @@ fn chocolatey_capability_installed(spec: &str) -> DetectionState {
     }
 }
 
+/// `winget list --id <paquete>` para la comprobación de una herramienta, una
+/// vez por paquete y comprobación. Hasta 15 s: justo después de quitar algo,
+/// WinGet tardaba más de 5 y el estado se quedaba en «Comprobar» (06-12).
+fn winget_targeted_state(package: &str, inventory: &mut WingetInventory) -> DetectionState {
+    let key = package.to_ascii_lowercase();
+    if let Some(state) = inventory.targeted_packages.get(&key) {
+        return *state;
+    }
+    let state = match crate::process::winget_probe(
+        &[
+            "list",
+            "--id",
+            package,
+            "-e",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ],
+        std::time::Duration::from_secs(15),
+    ) {
+        crate::process::ProbeOutput::Success(output)
+            if inventory_has_package_id(&output, package) =>
+        {
+            DetectionState::Installed
+        }
+        crate::process::ProbeOutput::Success(_) => DetectionState::Missing,
+        crate::process::ProbeOutput::TimedOut => DetectionState::Unknown,
+        crate::process::ProbeOutput::Failed | crate::process::ProbeOutput::NotFound => {
+            DetectionState::Unknown
+        }
+    };
+    inventory.targeted_packages.insert(key, state);
+    state
+}
+
 fn winget_capability_installed(spec: &str, inventory: &mut WingetInventory) -> DetectionState {
     let mut fields = spec.splitn(2, '|');
     let package = fields.next().unwrap_or_default().trim();
@@ -1450,7 +1556,19 @@ fn winget_capability_installed(spec: &str, inventory: &mut WingetInventory) -> D
         return DetectionState::Installed;
     }
     if inventory.complete {
-        return match inventory.packages.get(&package.to_ascii_lowercase()) {
+        let listed = inventory
+            .packages
+            .get(&package.to_ascii_lowercase())
+            .copied();
+        // En la comprobación de una herramienta (pocas acciones), la lista de
+        // WinGet puede venir de hace menos de un minuto, sacada mientras la
+        // acción aún corría: tras «Desinstalar PostgreSQL», `psql` ya no
+        // estaba y la lista guardada lo seguía dando por instalado (06-12,
+        // build 114). Si su programa no aparece, se pregunta por ese paquete.
+        if listed == Some(true) && inventory.targeted_allowed && command != "__package__" {
+            return winget_targeted_state(package, inventory);
+        }
+        return match listed {
             Some(true) => DetectionState::Installed,
             Some(false) => DetectionState::Missing,
             None => DetectionState::Unknown,
@@ -1462,35 +1580,7 @@ fn winget_capability_installed(spec: &str, inventory: &mut WingetInventory) -> D
     // evita relanzar el mismo proceso para cada acción.
     if inventory.chocolatey_checked {
         if inventory.targeted_allowed {
-            if let Some(state) = inventory.targeted_packages.get(package) {
-                return *state;
-            }
-            let state = match crate::process::winget_probe(
-                &[
-                    "list",
-                    "--id",
-                    package,
-                    "-e",
-                    "--accept-source-agreements",
-                    "--disable-interactivity",
-                ],
-                std::time::Duration::from_secs(5),
-            ) {
-                crate::process::ProbeOutput::Success(output)
-                    if inventory_has_package_id(&output, package) =>
-                {
-                    DetectionState::Installed
-                }
-                crate::process::ProbeOutput::Success(_) => DetectionState::Missing,
-                crate::process::ProbeOutput::TimedOut => DetectionState::Unknown,
-                crate::process::ProbeOutput::Failed | crate::process::ProbeOutput::NotFound => {
-                    DetectionState::Unknown
-                }
-            };
-            inventory
-                .targeted_packages
-                .insert(package.to_ascii_lowercase(), state);
-            return state;
+            return winget_targeted_state(package, inventory);
         }
         if inventory
             .chocolatey_packages
@@ -1824,8 +1914,8 @@ fn ecosystem_capability_installed(
                 ),
                 &|output| output.contains(packages),
             );
-            if archive == DetectionState::Installed {
-                archive
+            if archive == DetectionState::Installed || mix_archive_on_disk(packages) {
+                DetectionState::Installed
             } else {
                 let script = matches(
                     cached(
@@ -1865,6 +1955,11 @@ fn ecosystem_capability_installed(
             ),
             &|_| true,
         ),
+        // `cabal list --installed` solo ve la base de paquetes de GHC: lo que
+        // deja `cabal install` (v2) en su `installdir` no aparece y HLint,
+        // Ormolu o Fourmolu nunca se veían instalados (29-11, VM nueva). Se
+        // mira antes el ejecutable, en el PATH o en ese `installdir`.
+        "cabal" if cabal_executable_installed(packages) => DetectionState::Installed,
         "cabal" => matches(
             cached(
                 format!("cabal|{packages}"),
@@ -1876,6 +1971,71 @@ fn ecosystem_capability_installed(
         ),
         _ => DetectionState::Missing,
     }
+}
+
+/// Una variable como la ve una sonda: la del proceso o, si no, la de la
+/// carpeta propia que `hidden_command` le añade.
+fn probe_env(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            crate::process::extra_environment()
+                .into_iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| std::path::PathBuf::from(value))
+        })
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// Un archivo de Mix en su carpeta (`MIX_ARCHIVES`, `MIX_HOME\archives` o
+/// `~\.mix\archives`): `<paquete>-<versión>`. `mix archive` de Elixir 1.20 no
+/// listaba los que ya estaban ahí y Phoenix y Nerves nunca se veían
+/// instalados (29-11, VM nueva).
+fn mix_archive_on_disk(package: &str) -> bool {
+    let dir = probe_env("MIX_ARCHIVES").unwrap_or_else(|| {
+        probe_env("MIX_HOME")
+            .unwrap_or_else(|| crate::paths::home_dir().join(".mix"))
+            .join("archives")
+    });
+    mix_archive_in(&dir, package)
+}
+
+fn mix_archive_in(dir: &Path, package: &str) -> bool {
+    let prefix = format!("{package}-");
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name == package || name.starts_with(&prefix)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// El ejecutable de un paquete de Cabal: en el PATH, o en el `installdir` de
+/// siempre (`CABAL_DIR\bin`, o `%APPDATA%\cabal\bin` / `~/.cabal/bin`).
+fn cabal_executable_installed(package: &str) -> bool {
+    if crate::path_env::is_tool_installed(package) {
+        return true;
+    }
+    let dir = probe_env("CABAL_DIR")
+        .map(|dir| dir.join("bin"))
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("APPDATA")
+                    .map(|appdata| Path::new(&appdata).join("cabal").join("bin"))
+            } else {
+                Some(crate::paths::home_dir().join(".cabal").join("bin"))
+            }
+        });
+    dir.is_some_and(|dir| {
+        let name = if cfg!(windows) {
+            format!("{package}.exe")
+        } else {
+            package.to_string()
+        };
+        dir.join(name).is_file()
+    })
 }
 
 fn inventory_has_package(output: &str, package: &str) -> bool {
@@ -1899,7 +2059,7 @@ fn npm_global_root_has_packages(output: &str, packages: &str) -> bool {
         {
             return packages
                 .split_whitespace()
-                .all(|package| dependencies.contains_key(package));
+                .all(|package| dependencies.contains_key(npm_package_name(package)));
         }
     }
     let Some(root) = output.lines().map(str::trim).find(|line| !line.is_empty()) else {
@@ -1908,7 +2068,19 @@ fn npm_global_root_has_packages(output: &str, packages: &str) -> bool {
     let root = Path::new(root);
     packages
         .split_whitespace()
-        .all(|package| root.join(package).exists())
+        .all(|package| root.join(npm_package_name(package)).exists())
+}
+
+/// El nombre de un paquete npm sin su versión: `typescript@5.9.3` deja su
+/// carpeta como `typescript`, y `@nestjs/cli@11` como `@nestjs/cli`. Con la
+/// versión, «TypeScript + ts-node» buscaba `typescript@5.9.3` en la raíz
+/// global y nunca se veía instalado (28-11, VM nueva).
+fn npm_package_name(spec: &str) -> &str {
+    let scoped = usize::from(spec.starts_with('@'));
+    match spec[scoped..].find('@') {
+        Some(at) => &spec[..scoped + at],
+        None => spec,
+    }
 }
 
 /// WinGet y Chocolatey imprimen tablas con columnas distintas según la
@@ -2205,6 +2377,18 @@ pub fn install_catalog(state: State<'_, Arc<AppState>>) -> InstallList {
 #[tauri::command(async)]
 pub fn install_check(state: State<'_, Arc<AppState>>, action_id: String) -> InstallList {
     let started = std::time::Instant::now();
+    // Comprobar una herramienta es pedir su estado de ahora. Las búsquedas
+    // del PATH se guardan un minuto (`path_env::which`), y la acción que la
+    // quita o la pone acaba después de que `install_run` limpie lo guardado:
+    // al abrir su apartado justo antes de pulsar «Desinstalar Ant», la
+    // comprobación de después seguía viendo `ant` y volvía a ofrecer quitarlo
+    // (05-12, acciones de administrador de verdad). Son pocas búsquedas.
+    // Y el PATH y las carpetas de programas, al día: la acción acaba después
+    // de que `install_run` los refrescara al empezar, y tras «Desinstalar
+    // Nim» la app seguía encontrando `nim` (06-12).
+    crate::path_env::refresh_system_path();
+    crate::packages::program_paths::refresh();
+    crate::path_env::clear_which_cache();
     let inventory = state.inventory();
     let context = install_context(inventory.pkg_manager.clone(), DetectionDepth::Catalog);
     let t = Translator::new(&crate::i18n::active_language());
@@ -2282,6 +2466,9 @@ pub fn install_list(app: AppHandle, state: State<'_, Arc<AppState>>) -> InstallL
 /// La función es pública solo para coordinar los módulos internos de Tauri;
 /// no se expone como comando al frontend.
 pub fn prefetch_install_catalog(state: &AppState, inventory: crate::environments::Inventory) {
+    *PREFETCH_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(detection_environment());
     let started = std::time::Instant::now();
     let list = build_list(state, inventory, DetectionDepth::Full);
     // La primera detección completa también debe dejar una base reutilizable
@@ -2312,16 +2499,32 @@ pub fn install_refresh(app: AppHandle, state: State<'_, Arc<AppState>>) -> Insta
     // pasadas completas simultáneas. Una precarga ya terminada no se
     // reutiliza: devolvía su lista (con los timeouts del arranque) y «Repetir
     // detección» no detectaba nada nuevo, ni siquiera tras instalar algo.
+    let current = detection_environment();
+    let started = PREFETCH_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     if let Some(actions) =
         state.wait_for_running_install_prefetch(std::time::Duration::from_secs(600))
     {
-        let list = InstallList {
-            actions,
-            complete: true,
-        };
-        write_install_status_cache(&list.actions);
-        write_install_snapshot(&list.actions);
-        return list;
+        if prefetch_environment_still_valid(started.as_deref(), &current) {
+            let list = InstallList {
+                actions,
+                complete: true,
+            };
+            write_install_status_cache(&list.actions);
+            write_install_snapshot(&list.actions);
+            return list;
+        }
+        // Se guardó otra carpeta propia mientras corría la precarga: sus
+        // sondas vieron las variables de antes (`PYTHONUSERBASE`, los `bin`)
+        // y no encontraban lo instalado en la nueva. Ya terminada, se detecta
+        // de nuevo con el entorno de ahora (28-11, VM nueva: la instalación
+        // real del catálogo volvía a instalar 150 paquetes ya instalados).
+        log_info!(
+            "Precarga descartada: la carpeta propia cambió mientras corría",
+            serde_json::json!({})
+        );
     }
     let list = build_list(&state, inventory, DetectionDepth::Full);
     write_install_status_cache(&list.actions);
@@ -2452,7 +2655,10 @@ fn wrap_powershell_command(ps_command: &str, kind: ShellKind, transport: Transpo
     // encima del banner, y al borrarse descolocaba la cabecera, la salida y
     // el prompt de la acción (21-11, «Instalar cliente SSH»). En TODAS las
     // acciones de PowerShell se apaga: el marco ya dice qué se está haciendo.
-    let ps_command = format!("$ProgressPreference = 'SilentlyContinue'; {ps_command}");
+    let ps_command = format!(
+        "{}$ProgressPreference = 'SilentlyContinue'; {ps_command}",
+        current_path_prefix()
+    );
     let ps_command = ps_command.as_str();
     match kind {
         // Ya estamos en PowerShell. Capturamos errores terminantes para que un
@@ -2492,6 +2698,40 @@ fn wrap_powershell_command(ps_command: &str, kind: ShellKind, transport: Transpo
 
 /// La carpeta de sesión, la misma que cmd conoce como `%WSTERM_UI%`. Las
 /// pruebas de unidad no escriben en la real.
+/// Las carpetas que la app ve ahora (el PATH persistente al día, las de la
+/// carpeta propia y las de los programas que su instalador deja fuera del
+/// PATH), en `path.txt` de la carpeta de sesión, y la línea de PowerShell que
+/// añade al final del PATH de la acción las que le falten. Una pestaña guarda
+/// el PATH con el que arrancó: tras instalar PostgreSQL, su «Ver versión» en la
+/// misma pestaña daba «psql no se reconoce» aunque la app ya lo encontraba
+/// (06-12, build 113). Al final, para no tapar nada de lo que la pestaña ya
+/// encuentra. Sin carpeta de sesión (pruebas), nada.
+fn current_path_prefix() -> String {
+    let Some(dir) = cmd_script_dir() else {
+        return String::new();
+    };
+    let path = crate::process::path_with_extra(&std::env::var("PATH").unwrap_or_default());
+    let file = dir.join("path.txt");
+    let lines: Vec<&str> = path
+        .split(crate::path_env::path_separator())
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if std::fs::write(&file, lines.join("\r\n")).is_err() {
+        return String::new();
+    }
+    path_refresh_snippet(&file.to_string_lossy())
+}
+
+/// La línea de PowerShell que añade al PATH de la acción las carpetas de
+/// `file` que le falten.
+fn path_refresh_snippet(file: &str) -> String {
+    format!(
+        "$wtPathFile = '{}'; if (Test-Path -LiteralPath $wtPathFile) {{ $wtHave = $env:Path -split ';'; foreach ($wtDir in Get-Content -LiteralPath $wtPathFile) {{ if ($wtDir -and $wtHave -notcontains $wtDir) {{ $env:Path = $env:Path.TrimEnd(';') + ';' + $wtDir }} }} }}; ",
+        file.replace('\'', "''")
+    )
+}
+
 fn cmd_script_dir() -> Option<std::path::PathBuf> {
     if cfg!(test) {
         None
@@ -2518,18 +2758,42 @@ fn cmd_powershell_script(ps_command: &str) -> String {
 /// pasa por el análisis de cmd.
 fn cmd_powershell_command(ps_command: &str, dir: Option<&Path>) -> String {
     let script = cmd_powershell_script(ps_command);
-    if let Some(dir) = dir {
-        let seq = CMD_PS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("ps-{seq}.ps1");
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(script.as_bytes());
-        if std::fs::write(dir.join(&name), bytes).is_ok() {
-            return format!(
-                "powershell -NoProfile -ExecutionPolicy Bypass -File \"%{}%\\{name}\"",
-                crate::console_ui::CMD_FRAME_DIR_VAR
-            );
-        }
+    if let Some((name, _)) = dir.and_then(|dir| write_session_script(&script, dir)) {
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File \"%{}%\\{name}\"",
+            crate::console_ui::CMD_FRAME_DIR_VAR
+        );
     }
+    encoded_powershell_command(&script)
+}
+
+/// El script en la carpeta de sesión (UTF-8 con BOM): su nombre y su ruta.
+fn write_session_script(script: &str, dir: &Path) -> Option<(String, std::path::PathBuf)> {
+    let seq = CMD_PS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("ps-{seq}.ps1");
+    let path = dir.join(&name);
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(script.as_bytes());
+    std::fs::write(&path, bytes).ok().map(|()| (name, path))
+}
+
+/// La sesión elevada lanza el script por su ruta completa, que vale desde
+/// cualquier shell (`%WSTERM_UI%` solo lo expande cmd). Con `-EncodedCommand`,
+/// el script de Chocolatey con la plantilla de la carpeta propia pasaba de los
+/// 8191 caracteres de una línea de cmd: «La línea escrita es demasiado larga»
+/// y la acción de administrador ni empezaba (28-11, VM nueva).
+fn elevated_powershell_command(ps_command: &str, dir: Option<&Path>) -> String {
+    let script = cmd_powershell_script(ps_command);
+    if let Some((_, path)) = dir.and_then(|dir| write_session_script(&script, dir)) {
+        return format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            path.display()
+        );
+    }
+    encoded_powershell_command(&script)
+}
+
+fn encoded_powershell_command(script: &str) -> String {
     use base64::Engine as _;
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(
@@ -2573,10 +2837,16 @@ fn notice_for(action: &InstallAction, command: &str, t: &Translator) -> crate::c
 /// van envueltas en un guion largo (carpeta propia, descargas, mover a la
 /// carpeta propia): en la cabecera salía entero, decenas de líneas en cmd
 /// (21-11, VirtualBox). Se enseña solo la orden que instala; el guion entero
-/// sigue ejecutándose igual.
+/// sigue ejecutándose igual. Un guion que empieza por un comentario de bloque
+/// (`<# orden #>`, «Actualizar todo con winget») enseña esa orden.
 fn command_preview(command: &str) -> String {
     const START: &str = "try { ";
     const END: &str = "; $wtCode = $LASTEXITCODE";
+    if let Some(rest) = command.strip_prefix("<# ") {
+        if let Some(end) = rest.find(" #>") {
+            return rest[..end].trim().to_string();
+        }
+    }
     if command.contains("$wtTarget = $null; $wtBefore") {
         if let Some(start) = command.find(START) {
             let rest = &command[start + START.len()..];
@@ -2685,24 +2955,37 @@ pub fn install_run(
         let context = install_context(state.inventory().pkg_manager, DetectionDepth::Full);
         filter_available_actions(install_actions::get_install_actions(&context, &t))
     });
+    // El catálogo completo, sin filtrar: de ahí salen la acción que instala
+    // un requisito que falta y la de gsudo.
+    let catalog = || {
+        let context = install_context(state.inventory().pkg_manager, DetectionDepth::Catalog);
+        install_actions::get_install_actions(&context, &t)
+    };
     // Una comprobación posterior puede haber sacado la acción de la lista
     // guardada (por ejemplo, la sonda ya da PSReadLine por instalado) aunque
     // la tarjeta siga mostrando su botón. Si sigue en el catálogo, se ejecuta
     // lo que el usuario pidió en vez de responder que «ya no existe».
     let Some(action) = actions
-        .into_iter()
+        .iter()
         .find(|action| action.id == action_id)
-        .or_else(|| {
-            let context = install_context(state.inventory().pkg_manager, DetectionDepth::Catalog);
-            install_actions::get_install_actions(&context, &t)
-                .into_iter()
-                .find(|action| action.id == action_id)
-        })
+        .cloned()
+        .or_else(|| catalog().into_iter().find(|action| action.id == action_id))
     else {
         return InstallRunResult::failed(t.t(
             "error.actionGone",
             "La acción ya no está disponible; refresca el panel.",
         ));
+    };
+    // Si a una instalación le falta el comando sobre el que trabaja (Composer
+    // para los frameworks de PHP, Ruby para sus gemas…) y el catálogo tiene la
+    // acción que lo instala, va primero, en la misma orden (29-11, Romen:
+    // «trata de que todo sea automático, esto le puede pasar al usuario final»).
+    let action = if action.requires_cmd.is_some() {
+        let mut full = actions.clone();
+        full.extend(catalog());
+        resolve_requirements(action, &full, 2)
+    } else {
+        action
     };
 
     let Some((target_tab, env, created)) = shell_tab(&app, &state, &tab_id) else {
@@ -2714,31 +2997,46 @@ pub fn install_run(
 
     // Una acción de administrador (21-11): si WTerminal no lo es, se lanza con
     // gsudo o con el sudo de Windows «en línea», que piden permiso (UAC) solo
-    // para ella. Sin ninguno de los dos, no se escribe nada que vaya a fallar
-    // a medias: la app ofrece instalar gsudo o reiniciarse como administrador.
+    // para ella. Sin ninguno de los dos, antes se paraba y ofrecía instalar
+    // gsudo; desde el 29-11 se instala gsudo en la misma orden y se sigue
+    // (Romen: «si son fallos por permisos, instala y usa gsudo de forma
+    // automática»).
+    let mut install_gsudo = false;
     let elevation = if action.admin {
         match admin_launcher() {
             AdminLauncher::NotNeeded => None,
             AdminLauncher::Missing => {
-                return InstallRunResult {
-                    needs_admin: true,
-                    ..InstallRunResult::failed(t.t(
-                        "error.needsAdmin",
-                        "Esta acción necesita permisos de administrador. Instala gsudo (pedirá permiso solo para ella) o reinicia WTerminal como administrador.",
-                    ))
-                };
+                install_gsudo = true;
+                None
             }
             AdminLauncher::Use(launcher) => Some(launcher),
         }
     } else {
         None
     };
-    let base_command = match elevation.as_deref() {
-        Some(launcher) => elevated_command(&action, launcher, env.kind),
-        None if action.shell.as_deref() == Some("powershell") => {
-            wrap_powershell_command(&action.command, env.kind, env.transport)
+    let base_command = if install_gsudo {
+        let gsudo = actions
+            .iter()
+            .find(|candidate| candidate.id == GSUDO_ACTION_ID)
+            .cloned()
+            .or_else(|| {
+                catalog()
+                    .into_iter()
+                    .find(|candidate| candidate.id == GSUDO_ACTION_ID)
+            });
+        wrap_powershell_command(
+            &with_gsudo_installed(&action, gsudo.as_ref(), cmd_script_dir().as_deref()),
+            env.kind,
+            env.transport,
+        )
+    } else {
+        match elevation.as_deref() {
+            Some(launcher) => elevated_command(&action, launcher, env.kind),
+            None if action.shell.as_deref() == Some("powershell") => {
+                wrap_powershell_command(&action.command, env.kind, env.transport)
+            }
+            None => action.command.clone(),
         }
-        None => action.command.clone(),
     };
     // La cabecera enseña el comando del CATÁLOGO, no el envuelto: el
     // `powershell -NoProfile -Command '...'` de alrededor es fontanería para
@@ -2781,9 +3079,213 @@ pub fn install_run(
         tab_id: Some(target_tab),
         created,
         error: None,
-        elevated: elevation.is_some(),
+        elevated: elevation.is_some() || install_gsudo,
         ..Default::default()
     }
+}
+
+/// La acción del catálogo que instala gsudo.
+const GSUDO_ACTION_ID: &str = "winget-gsudo";
+
+/// Lo que una instalación necesita y no está: un comando suelto (`composer`,
+/// `gem`…) o una sonda `powershell:` (el DevKit de Ruby). `module:…` y el
+/// resto no se resuelven solos. Una sonda que no responde no cuenta como
+/// ausente: no se instala nada «por si acaso».
+fn missing_requirement(action: &InstallAction) -> Option<&str> {
+    if !is_install_action(action) {
+        return None;
+    }
+    let requirement = action.requires_cmd.as_deref()?;
+    let met = if let Some(script) = requirement.strip_prefix("powershell:") {
+        let program = if crate::path_env::is_tool_installed("powershell") {
+            "powershell"
+        } else {
+            "pwsh"
+        };
+        match crate::process::output_text_probe(
+            program,
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+            std::time::Duration::from_secs(20),
+        ) {
+            crate::process::ProbeOutput::Success(_) => true,
+            crate::process::ProbeOutput::Failed | crate::process::ProbeOutput::NotFound => false,
+            crate::process::ProbeOutput::TimedOut => true,
+        }
+    } else if requirement.contains(':') || requirement.contains(' ') {
+        true
+    } else {
+        crate::path_env::is_tool_installed(requirement)
+    };
+    (!met).then_some(requirement)
+}
+
+/// La acción con sus requisitos delante, hasta `depth` niveles: a Rails le
+/// falta el DevKit y, si también falta Ruby, el DevKit se lo pide a Ruby (cuya
+/// instalación ya trae el DevKit).
+fn resolve_requirements(
+    action: InstallAction,
+    catalog: &[InstallAction],
+    depth: u8,
+) -> InstallAction {
+    if depth == 0 {
+        return action;
+    }
+    let Some(requirement) = missing_requirement(&action) else {
+        return action;
+    };
+    let Some(provider) = requirement_provider(requirement, catalog).cloned() else {
+        return action;
+    };
+    log_info!(
+        "Se instala antes el requisito que falta",
+        serde_json::json!({ "actionId": action.id, "requirement": requirement, "provider": provider.id })
+    );
+    let requirement = requirement.to_string();
+    let provider = resolve_requirements(provider, catalog, depth - 1);
+    with_requirement(&action, &requirement, &provider)
+}
+
+/// Los comandos que deja instalados la acción que da `requirement`: `gem`
+/// llega con Ruby, `npm` con Node.js, `cabal` con GHCup…
+fn requirement_aliases(requirement: &str) -> &'static [&'static str] {
+    match requirement {
+        "gem" | "bundle" => &["ruby"],
+        "npm" | "npx" => &["node"],
+        "pip" | "pip3" => &["python", "python3"],
+        "cabal" | "ghc" | "ghci" => &["ghci", "ghcup"],
+        "mix" => &["elixir"],
+        "dotnet" => &["dotnet"],
+        "cargo" => &["rustc", "rustup"],
+        // El Lua de WinGet (DEVCOM.Lua) trae luarocks.exe en su bin.
+        "luarocks" => &["lua"],
+        _ => &[],
+    }
+}
+
+/// La acción de instalar del catálogo que deja `requirement` en el sistema:
+/// la que lo detecta (`composer`, `winget:Paquete|ruby`…) o, para los que se
+/// detectan con una sonda propia (el SDK de .NET, GHCup), la que lo nombra en
+/// su comando de versión.
+fn requirement_provider<'a>(
+    requirement: &str,
+    actions: &'a [InstallAction],
+) -> Option<&'a InstallAction> {
+    let names: Vec<&str> = std::iter::once(requirement)
+        .chain(requirement_aliases(requirement).iter().copied())
+        .collect();
+    let provides = |action: &InstallAction| {
+        let check = action.check_cmd.as_deref().unwrap_or_default();
+        names.iter().any(|name| {
+            check == *name
+                || check.ends_with(&format!("|{name}"))
+                || check
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|program| program == *name)
+        })
+    };
+    // Una sonda (el DevKit de Ruby) la da la acción que se detecta con ella;
+    // si a esa le falta a su vez su requisito, `resolve_requirements` lo pone
+    // delante.
+    if requirement.starts_with("powershell:") {
+        return actions.iter().find(|action| {
+            is_install_action(action)
+                && action.installed != Some(true)
+                && action.check_cmd.as_deref() == Some(requirement)
+        });
+    }
+    let known_provider = |action: &InstallAction| match requirement {
+        "dotnet" => matches!(action.id.as_str(), "winget-dotnet" | "pkg-dotnet-sdk"),
+        "cabal" | "ghc" | "ghci" | "ghcup" => action.id == "windows-ghcup",
+        _ => false,
+    };
+    actions
+        .iter()
+        .filter(|action| is_install_action(action) && action.installed != Some(true))
+        .find(|action| provides(action) || known_provider(action))
+}
+
+/// Un paso de un script de PowerShell con la orden de una acción: tal cual si
+/// es de PowerShell, en su propio bloque (sus variables no se mezclan con las
+/// del siguiente paso), y por un `.cmd` temporal si es de cmd: pasarle a cmd
+/// una orden con comillas desde PowerShell 5.1 las rompe.
+fn powershell_step(action: &InstallAction) -> String {
+    if action.shell.as_deref() == Some("powershell") {
+        format!("& {{ {} }}", action.command)
+    } else {
+        let body = action.command.replace('\'', "''");
+        format!(
+            "$wtCmd = Join-Path $env:TEMP ('wterminal-' + [guid]::NewGuid().ToString() + '.cmd'); [IO.File]::WriteAllText($wtCmd, '@echo off' + [Environment]::NewLine + '{body}' + [Environment]::NewLine); try {{ & cmd.exe /d /c $wtCmd }} finally {{ Remove-Item -LiteralPath $wtCmd -Force -ErrorAction SilentlyContinue }}"
+        )
+    }
+}
+
+/// La acción con su requisito delante: instala `provider`, relee el PATH del
+/// registro (lo recién instalado aún no está en esta sesión), comprueba que el
+/// comando ya existe y sigue con la acción. Si el requisito necesita
+/// administrador, la orden entera se eleva.
+fn with_requirement(
+    action: &InstallAction,
+    requirement: &str,
+    provider: &InstallAction,
+) -> InstallAction {
+    let quote = |text: &str| text.replace('\'', "''");
+    // Un comando se busca en el PATH; una sonda se repite en un PowerShell
+    // aparte (su `exit` cerraría este script).
+    let (what, check) = match requirement.strip_prefix("powershell:") {
+        Some(probe) => {
+            use base64::Engine as _;
+            let utf16: Vec<u8> = probe.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+            (
+                quote(provider.subgroup.as_deref().unwrap_or(&provider.label)),
+                format!("& powershell -NoProfile -NonInteractive -EncodedCommand {encoded}; $wtMet = $LASTEXITCODE -eq 0"),
+            )
+        }
+        None => (
+            quote(requirement),
+            format!(
+                "$wtMet = [bool](Get-Command '{}' -ErrorAction SilentlyContinue)",
+                quote(requirement)
+            ),
+        ),
+    };
+    let script = format!(
+        "Write-Host '{label} necesita {what}, que no está instalado: antes se instala ({provider_label}).'; {provider_step}; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; {check}; if (-not $wtMet) {{ throw 'No se pudo instalar {what}: {label} no puede seguir.' }}; {action_step}",
+        label = quote(&action.label),
+        provider_label = quote(&provider.label),
+        provider_step = powershell_step(provider),
+        action_step = powershell_step(action),
+    );
+    let mut combined = action.clone();
+    combined.command = script;
+    combined.shell = Some("powershell".to_string());
+    combined.admin = action.admin || provider.admin;
+    combined
+}
+
+/// Una acción de administrador sin gsudo ni el sudo de Windows: instala gsudo
+/// (la acción del catálogo, o WinGet directamente), lo busca en el PATH
+/// releído del registro y lanza la acción elevada con él. Todo en un script de
+/// PowerShell, que vale desde cualquier tipo de pestaña.
+fn with_gsudo_installed(
+    action: &InstallAction,
+    gsudo: Option<&InstallAction>,
+    dir: Option<&Path>,
+) -> String {
+    let install = gsudo.map(powershell_step).unwrap_or_else(|| {
+        "winget install --id gerardog.gsudo --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity".to_string()
+    });
+    let elevated = elevated_powershell_command(
+        &format!(
+            "$ProgressPreference = 'SilentlyContinue'; {}",
+            powershell_step(action)
+        ),
+        dir,
+    );
+    format!(
+        "Write-Host 'Esta acción necesita permisos de administrador y no hay gsudo: se instala (gerardog.gsudo) para pedirlos solo para ella.'; {install}; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; $wtGsudo = (Get-Command gsudo.exe -ErrorAction SilentlyContinue).Source; if (-not $wtGsudo) {{ throw 'No se pudo instalar gsudo: reinicia WTerminal como administrador para esta acción.' }}; & $wtGsudo {elevated}"
+    )
 }
 
 /// Cómo conseguir administrador para una acción que lo necesita.
@@ -2820,17 +3322,42 @@ fn admin_launcher() -> AdminLauncher {
     }
 }
 
+/// Las variables que WTerminal da a lo que lanza (la carpeta propia:
+/// `WTERMINAL_PROGRAMS`, `CARGO_HOME`…) no llegan a un proceso elevado con
+/// gsudo, que sale con el entorno del usuario. Sin ellas, «Desinstalar Nim»
+/// (Chocolatey) buscaba la herramienta en `C:\tools` y no en la carpeta propia,
+/// donde la había puesto «Instalar», y Chocolatey dejaba además
+/// `ChocolateyToolsLocation=C:\tools` guardada para el usuario (06-12, suite
+/// destructiva). Se ponen al principio del guion elevado, solo si el proceso
+/// elevado no las tiene ya.
+fn elevated_environment_prefix(variables: &[(String, String)]) -> String {
+    variables
+        .iter()
+        .filter(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|(name, value)| {
+            format!(
+                "if (-not $env:{name}) {{ $env:{name} = '{}' }}; ",
+                value.replace('\'', "''")
+            )
+        })
+        .collect()
+}
+
 /// La orden de una acción de administrador, elevada con `launcher` (gsudo o
 /// `sudo.exe`). Una acción de PowerShell va en un PowerShell aparte (el
-/// script codificado, con el mismo veredicto de salida que desde cmd): la
-/// sesión elevada no puede ser la de la pestaña.
+/// script en la carpeta de sesión, con el mismo veredicto de salida que desde
+/// cmd): la sesión elevada no puede ser la de la pestaña.
 fn elevated_command(action: &InstallAction, launcher: &str, kind: ShellKind) -> String {
     let inner = if action.shell.as_deref() == Some("powershell") {
         let script = format!(
-            "$ProgressPreference = 'SilentlyContinue'; {}",
+            "{}{}$ProgressPreference = 'SilentlyContinue'; {}",
+            elevated_environment_prefix(&crate::process::extra_environment()),
+            current_path_prefix(),
             action.command
         );
-        cmd_powershell_command(&script, None)
+        elevated_powershell_command(&script, cmd_script_dir().as_deref())
     } else {
         action.command.clone()
     };
@@ -2941,6 +3468,16 @@ mod tests {
         assert!(!preview.contains("$wt"), "{preview}");
         assert!(preview.len() < 200, "{preview}");
         assert_eq!(command_preview("winget --version"), "winget --version");
+        // 07-12: «Actualizar todo con winget» es un guion que reintenta
+        // elevado lo que pide administrador; la cabecera enseña la orden.
+        let upgrade = actions
+            .iter()
+            .find(|action| action.id == "winget-upgrade")
+            .expect("«Actualizar todo con winget» está en el catálogo de Windows");
+        assert_eq!(
+            command_preview(&upgrade.command),
+            "winget upgrade --all --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity"
+        );
     }
     use crate::install_actions::InstallAction;
 
@@ -3027,10 +3564,14 @@ mod tests {
             "Write-Output 'ruido'; if (Get-Command cmd.exe -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }",
         ];
         let script = powershell_batch_script(&scripts);
+        // Plazo propio y amplio: la prueba compara resultados, no tiempos. Las
+        // sondas van con prioridad baja y, entre las 1100 pruebas en paralelo
+        // de la build sobre la VM con virtualización anidada, los 20 s de la
+        // app se agotaban (build 90, 29-11: «el proceso único falló: TimedOut»).
         let output = crate::process::output_text_probe(
             "powershell",
             &["-NoProfile", "-NonInteractive", "-Command", &script],
-            POWERSHELL_BATCH_TIMEOUT,
+            std::time::Duration::from_secs(120),
         );
         let crate::process::ProbeOutput::Success(stdout) = output else {
             panic!("el proceso único falló: {output:?}");
@@ -3074,6 +3615,29 @@ mod tests {
         assert_eq!(actions[0].id, "framework-busted");
         assert_eq!(actions[0].installed, Some(false));
         assert_eq!(actions[0].detection_status, None);
+    }
+
+    /// 06-12, suite destructiva: tras quitar Dart, su «Ver versión» seguía en
+    /// la comprobación (marcada como no instalada) y el botón solo daba «no se
+    /// reconoce». Sin la herramienta, «Ver versión» se va; «Comprobar» se queda.
+    #[test]
+    fn sin_la_herramienta_ver_version_se_va_y_comprobar_se_queda() {
+        let mut version = accion(
+            "choco-falso-version",
+            None,
+            Some("no-existe-este-comando-jamas"),
+        );
+        version.verb = Some("Versión".to_string());
+        let mut check = accion(
+            "windows-falso-check",
+            None,
+            Some("no-existe-este-comando-jamas"),
+        );
+        check.verb = Some("Comprobar".to_string());
+        let actions = filter_available_actions(vec![version, check]);
+        let ids: Vec<&str> = actions.iter().map(|action| action.id.as_str()).collect();
+        assert_eq!(ids, vec!["windows-falso-check"]);
+        assert_eq!(actions[0].installed, Some(false));
     }
 
     #[test]
@@ -3216,6 +3780,21 @@ mod tests {
         remember_ecosystem_entries(&cache, 0, &gem, true);
         let reused = reusable_ecosystem_entries(&cache, 0, std::time::Instant::now());
         assert!(reused.contains_key("pip|python") && reused.contains_key("gem|gem"));
+    }
+
+    #[test]
+    fn repetir_la_deteccion_no_reutiliza_una_precarga_de_otra_carpeta_propia() {
+        // 28-11: la precarga del arranque se calculó con la carpeta propia de
+        // fábrica, la suite guardó otra en D: y «Repetir detección» se unía a
+        // la precarga: `pip list` sin el PYTHONUSERBASE nuevo no veía nada.
+        let antes = "PYTHONUSERBASE=C:\\perfil\\entornos\\herramientas\\python";
+        let ahora = "PYTHONUSERBASE=D:\\WTerminal\\entornos\\herramientas\\python";
+        assert!(!prefetch_environment_still_valid(Some(antes), ahora));
+        assert!(prefetch_environment_still_valid(Some(ahora), ahora));
+        assert!(prefetch_environment_still_valid(None, ahora));
+        // La huella cambia con las variables y con las carpetas bin.
+        let huella = detection_environment();
+        assert_eq!(huella, detection_environment());
     }
 
     #[test]
@@ -3536,6 +4115,166 @@ mod tests {
         assert!(!admin("ssh -V"));
     }
 
+    fn catalogo_windows() -> Vec<InstallAction> {
+        install_actions::get_install_actions(
+            &InstallContext {
+                platform: "windows".into(),
+                ..Default::default()
+            },
+            &Translator::default(),
+        )
+    }
+
+    /// 29-11, Romen: «trata de que todo sea automático». Cada instalación de
+    /// Windows cuyo requisito es un comando suelto tiene en el catálogo la
+    /// acción que lo instala, para lanzarla antes si falta.
+    #[test]
+    fn cada_requisito_de_windows_tiene_quien_lo_instale() {
+        let actions = catalogo_windows();
+        let mut sin_proveedor = std::collections::BTreeSet::new();
+        for action in actions.iter().filter(|action| is_install_action(action)) {
+            let Some(requirement) = action.requires_cmd.as_deref() else {
+                continue;
+            };
+            if requirement.contains(':') || requirement.contains(' ') {
+                continue;
+            }
+            if requirement_provider(requirement, &actions).is_none() {
+                sin_proveedor.insert(format!("{requirement} ({})", action.id));
+            }
+        }
+        assert!(
+            sin_proveedor.is_empty(),
+            "sin acción que los instale: {sin_proveedor:?}"
+        );
+    }
+
+    #[test]
+    fn los_requisitos_habituales_se_instalan_con_su_accion() {
+        let actions = catalogo_windows();
+        let provider = |requirement: &str| {
+            requirement_provider(requirement, &actions).map(|action| action.id.as_str())
+        };
+        assert_eq!(provider("composer"), Some("windows-composer"));
+        assert_eq!(provider("gem"), Some("winget-ruby"));
+        assert_eq!(provider("dotnet"), Some("winget-dotnet"));
+        assert_eq!(provider("cabal"), Some("windows-ghcup"));
+        assert_eq!(provider("php"), Some("winget-php"));
+    }
+
+    #[test]
+    fn una_instalacion_lleva_delante_su_requisito_y_comprueba_que_ya_esta() {
+        let actions = catalogo_windows();
+        let laravel = actions
+            .iter()
+            .find(|action| action.id == "framework-laravel")
+            .unwrap();
+        let composer = requirement_provider("composer", &actions).unwrap();
+        let combined = with_requirement(laravel, "composer", composer);
+        assert_eq!(combined.shell.as_deref(), Some("powershell"));
+        assert_eq!(combined.admin, laravel.admin || composer.admin);
+        let script = &combined.command;
+        // Primero Composer (de PowerShell, en su bloque), luego el PATH
+        // releído, la comprobación y la acción de cmd por un .cmd temporal.
+        let composer_at = script
+            .find(&format!("& {{ {} }}", composer.command))
+            .unwrap();
+        let check_at = script
+            .find("$wtMet = [bool](Get-Command 'composer'")
+            .unwrap();
+        let laravel_at = script
+            .find("composer global require laravel/installer")
+            .unwrap();
+        assert!(composer_at < check_at && check_at < laravel_at);
+        assert!(script.contains("[Environment]::GetEnvironmentVariable('Path', 'User')"));
+        assert!(script.contains("& cmd.exe /d /c $wtCmd"));
+    }
+
+    #[test]
+    fn a_las_gemas_nativas_les_falta_el_devkit_y_se_instala_antes() {
+        // 29-11: Rails, Jekyll, Puma y Sidekiq fallaban sin el DevKit.
+        let actions = catalogo_windows();
+        let rails = actions
+            .iter()
+            .find(|action| action.id == "framework-rails")
+            .unwrap();
+        let devkit_probe = rails.requires_cmd.as_deref().unwrap();
+        assert!(devkit_probe.starts_with("powershell:"));
+        let devkit = requirement_provider(devkit_probe, &actions).unwrap();
+        assert_eq!(devkit.id, "windows-ruby-devkit");
+        let combined = with_requirement(rails, devkit_probe, devkit);
+        // La sonda se repite en un PowerShell aparte (su exit cerraría este).
+        assert!(combined
+            .command
+            .contains("& powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(combined
+            .command
+            .contains("necesita Ruby · DevKit, que no está instalado"));
+        // Las gemas sin extensiones nativas siguen pidiendo solo `gem`.
+        let rake = actions
+            .iter()
+            .find(|action| action.id == "framework-rake")
+            .unwrap();
+        assert_eq!(rake.requires_cmd.as_deref(), Some("gem"));
+    }
+
+    #[test]
+    fn sin_gsudo_se_instala_y_se_eleva_con_el() {
+        let actions = catalogo_windows();
+        let ssh = actions
+            .iter()
+            .find(|action| action.id == "winget-ssh")
+            .unwrap();
+        let gsudo = actions.iter().find(|action| action.id == GSUDO_ACTION_ID);
+        assert!(gsudo.is_some());
+        let script = with_gsudo_installed(ssh, gsudo, None);
+        assert!(script.contains("gerardog.gsudo"));
+        let found_at = script.find("$wtGsudo = (Get-Command gsudo.exe").unwrap();
+        let elevated_at = script
+            .find("& $wtGsudo powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ")
+            .unwrap();
+        assert!(found_at < elevated_at);
+        // Sin la acción del catálogo, WinGet directamente.
+        assert!(
+            with_gsudo_installed(ssh, None, None).contains("winget install --id gerardog.gsudo")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn los_scripts_de_requisitos_y_gsudo_son_powershell_valido() {
+        let actions = catalogo_windows();
+        let laravel = actions
+            .iter()
+            .find(|action| action.id == "framework-laravel")
+            .unwrap();
+        let composer = requirement_provider("composer", &actions).unwrap();
+        let ssh = actions
+            .iter()
+            .find(|action| action.id == "winget-ssh")
+            .unwrap();
+        let gsudo = actions.iter().find(|action| action.id == GSUDO_ACTION_ID);
+        for script in [
+            with_requirement(laravel, "composer", composer).command,
+            with_gsudo_installed(ssh, gsudo, None),
+        ] {
+            let output = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("$null = [ScriptBlock]::Create(@'\n{script}\n'@); 'ok'"),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("ok"),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     #[test]
     fn el_catalogo_de_windows_marca_openssh_como_de_administrador() {
         let actions = install_actions::get_install_actions(
@@ -3548,6 +4287,51 @@ mod tests {
         let find = |id: &str| actions.iter().find(|action| action.id == id);
         assert!(find("winget-ssh").is_some_and(|action| action.admin));
         assert!(find("ssh-check").is_some_and(|action| !action.admin));
+    }
+
+    /// 06-12, build 113: tras instalar PostgreSQL, su «Ver versión» en la misma
+    /// pestaña no encontraba `psql`. La acción añade al final de su PATH las
+    /// carpetas que la app ve ahora y le faltan, sin repetir ni tapar nada.
+    #[cfg(windows)]
+    #[test]
+    fn la_accion_ve_las_carpetas_que_la_app_acaba_de_anadir() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("path.txt");
+        std::fs::write(&file, "C:\\Windows\\System32\r\nD:\\nuevo'o\\bin").unwrap();
+        let script = format!(
+            "$env:Path = 'C:\\Windows\\System32;C:\\otra'; {}Write-Output $env:Path",
+            path_refresh_snippet(&file.to_string_lossy())
+        );
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .expect("Windows PowerShell");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            text.trim(),
+            "C:\\Windows\\System32;C:\\otra;D:\\nuevo'o\\bin",
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn el_guion_elevado_lleva_las_variables_de_la_carpeta_propia() {
+        let prefix = elevated_environment_prefix(&[
+            (
+                "WTERMINAL_PROGRAMS".into(),
+                r"D:\WTerminal\entornos\programas".into(),
+            ),
+            ("CARGO_HOME".into(), r"D:\o'brien\cargo".into()),
+            ("MAL NOMBRE".into(), "x".into()),
+        ]);
+        assert_eq!(
+            prefix,
+            concat!(
+                r"if (-not $env:WTERMINAL_PROGRAMS) { $env:WTERMINAL_PROGRAMS = 'D:\WTerminal\entornos\programas' }; ",
+                r"if (-not $env:CARGO_HOME) { $env:CARGO_HOME = 'D:\o''brien\cargo' }; ",
+            )
+        );
+        assert!(elevated_environment_prefix(&[]).is_empty());
     }
 
     #[test]
@@ -3574,6 +4358,66 @@ mod tests {
             elevated_command(&plain, r"C:\Windows\System32\sudo.exe", ShellKind::Cmd),
             "\"C:\\Windows\\System32\\sudo.exe\" wsl.exe --update"
         );
+    }
+
+    #[test]
+    fn un_archivo_de_mix_se_ve_en_su_carpeta() {
+        let dir =
+            std::env::temp_dir().join(format!("wterminal-mix-archives-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("phx_new-1.8.17")).unwrap();
+        assert!(mix_archive_in(&dir, "phx_new"));
+        assert!(
+            !mix_archive_in(&dir, "phx"),
+            "un prefijo no basta: hace falta `<paquete>-`"
+        );
+        assert!(!mix_archive_in(&dir, "nerves_bootstrap"));
+        assert!(!mix_archive_in(&dir.join("no-existe"), "phx_new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn un_paquete_npm_con_version_se_busca_por_su_nombre() {
+        assert_eq!(npm_package_name("typescript@5.9.3"), "typescript");
+        assert_eq!(npm_package_name("ts-node"), "ts-node");
+        assert_eq!(npm_package_name("@nestjs/cli"), "@nestjs/cli");
+        assert_eq!(npm_package_name("@nestjs/cli@11.0.0"), "@nestjs/cli");
+        let root = std::env::temp_dir().join(format!("wterminal-npm-root-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("typescript")).unwrap();
+        std::fs::create_dir_all(root.join("ts-node")).unwrap();
+        let output = format!("{}\n", root.display());
+        assert!(npm_global_root_has_packages(
+            &output,
+            "typescript@5.9.3 ts-node@10.9.2"
+        ));
+        assert!(!npm_global_root_has_packages(
+            &output,
+            "typescript@5.9.3 vite"
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn una_accion_de_administrador_larga_va_en_un_archivo_y_no_en_la_linea() {
+        // 28-11: el script de Chocolatey con la plantilla de la carpeta propia
+        // en `-EncodedCommand` pasaba de los 8191 caracteres de cmd («La línea
+        // escrita es demasiado larga») y la acción ni empezaba.
+        let dir = std::env::temp_dir().join(format!("wterminal-elevated-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = format!("Write-Output '{}'", "x".repeat(9000));
+        let command = elevated_powershell_command(&script, Some(&dir));
+        assert!(command.len() < 1000, "{command}");
+        assert!(command.starts_with("powershell -NoProfile -ExecutionPolicy Bypass -File \""));
+        // Ruta completa: vale desde cmd, PowerShell o bash (`%WSTERM_UI%` no).
+        assert!(!command.contains('%'), "{command}");
+        let path = command
+            .trim_start_matches("powershell -NoProfile -ExecutionPolicy Bypass -File \"")
+            .trim_end_matches('"');
+        let written = std::fs::read(path).unwrap();
+        assert!(written.starts_with(&[0xEF, 0xBB, 0xBF]), "UTF-8 con BOM");
+        assert!(String::from_utf8_lossy(&written).contains(&"x".repeat(9000)));
+        // Sin carpeta de sesión (pruebas), el script sigue codificado.
+        assert!(elevated_powershell_command(&script, None).contains(" -EncodedCommand "));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

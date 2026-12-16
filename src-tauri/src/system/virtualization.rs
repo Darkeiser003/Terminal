@@ -30,15 +30,25 @@ static CACHE: once_cell::sync::Lazy<Mutex<Option<Virtualization>>> =
 pub struct Virtualization {
     /// VT-x / AMD-V habilitado en la BIOS.
     pub firmware_enabled: Option<bool>,
-    /// Hay un hipervisor corriendo (Hyper-V, WSL2, otro).
+    /// Hay un hipervisor corriendo (Hyper-V, WSL2, otro). Ojo: en una máquina
+    /// virtual el hipervisor es también el de fuera (VMware), que no deja
+    /// virtualizar dentro sin la virtualización anidada.
     pub hypervisor_present: Option<bool>,
+    /// Windows ve virtualización por hardware utilizable (Device Guard,
+    /// «compatibilidad con la virtualización base»). En VMware sin
+    /// virtualización anidada, firmware e hipervisor salen `True` y esto
+    /// `False`: WSL2 no arrancaba y la plataforma de VM se deshacía al
+    /// reiniciar (29-11).
+    pub hardware_support: Option<bool>,
 }
 
 impl Virtualization {
     /// La máquina no puede virtualizar y el motivo es el sistema, no la BIOS:
     /// es el único caso en el que tiene sentido ofrecer activarlo desde aquí.
     pub fn needs_platform_enabled(&self) -> bool {
-        self.firmware_enabled == Some(true) && self.hypervisor_present == Some(false)
+        !self.needs_firmware_enabled()
+            && self.firmware_enabled == Some(true)
+            && self.hypervisor_present == Some(false)
     }
 
     /// El firmware lo tiene desactivado. No se arregla desde Windows.
@@ -48,13 +58,17 @@ impl Virtualization {
     /// tenga activado: el sistema ha dejado de ver el ajuste real. Comprobado en
     /// esta máquina, que da `False` + hipervisor presente y virtualiza sin
     /// problemas. Si hay hipervisor, la lectura del firmware no significa nada.
+    ///
+    /// Si Device Guard dice que no hay virtualización base, tampoco se arregla
+    /// desde Windows: BIOS o, en una VM, la virtualización anidada.
     pub fn needs_firmware_enabled(&self) -> bool {
-        self.firmware_enabled == Some(false) && self.hypervisor_present != Some(true)
+        self.hardware_support == Some(false)
+            || (self.firmware_enabled == Some(false) && self.hypervisor_present != Some(true))
     }
 
     /// Se puede virtualizar ahora mismo.
     pub fn is_ready(&self) -> bool {
-        self.hypervisor_present == Some(true)
+        self.hypervisor_present == Some(true) && self.hardware_support != Some(false)
     }
 }
 
@@ -68,12 +82,30 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Interpreta la salida de la sonda: dos líneas, firmware e hipervisor.
+/// Prefijo de la línea de Device Guard en la salida de la sonda. Va marcada
+/// porque PowerShell no escribe nada para una propiedad vacía y las otras dos
+/// se leen por orden.
+pub const HARDWARE_SUPPORT_PREFIX: &str = "virtualizacion-base=";
+
+/// Interpreta la salida de la sonda: firmware e hipervisor por orden y la
+/// virtualización base de Device Guard por su prefijo (si no está, no se sabe).
 pub fn parse_probe(output: &str) -> Virtualization {
-    let mut lineas = output.lines().filter(|linea| !linea.trim().is_empty());
+    let mut hardware_support = None;
+    let mut valores = Vec::new();
+    for linea in output
+        .lines()
+        .map(str::trim)
+        .filter(|linea| !linea.is_empty())
+    {
+        match linea.strip_prefix(HARDWARE_SUPPORT_PREFIX) {
+            Some(valor) => hardware_support = parse_bool(valor),
+            None => valores.push(linea),
+        }
+    }
     Virtualization {
-        firmware_enabled: lineas.next().and_then(parse_bool),
-        hypervisor_present: lineas.next().and_then(parse_bool),
+        firmware_enabled: valores.first().and_then(|valor| parse_bool(valor)),
+        hypervisor_present: valores.get(1).and_then(|valor| parse_bool(valor)),
+        hardware_support,
     }
 }
 
@@ -173,6 +205,30 @@ mod tests {
         assert!(lista.is_ready());
         assert!(!lista.needs_platform_enabled());
         assert!(!lista.needs_firmware_enabled());
+    }
+
+    #[test]
+    fn una_vm_sin_virtualizacion_anidada_no_esta_lista_aunque_haya_hipervisor() {
+        // 29-11, VMware sin virtualización anidada: firmware e hipervisor (el
+        // de VMware) salen True, pero Device Guard no ve virtualización base.
+        // WSL2 no arrancaba y la plataforma de VM se deshacía al reiniciar.
+        let vmware = parse_probe("True\nTrue\nvirtualizacion-base=False\n");
+        assert_eq!(vmware.hardware_support, Some(false));
+        assert!(!vmware.is_ready());
+        assert!(vmware.needs_firmware_enabled());
+        assert!(!vmware.needs_platform_enabled());
+        // Con ella activada y el hipervisor de Windows en marcha, lista.
+        let anidada = parse_probe("False\nTrue\nvirtualizacion-base=True\n");
+        assert!(anidada.is_ready());
+        assert!(!anidada.needs_firmware_enabled());
+        // Sin la línea de Device Guard se comporta como antes.
+        let sin_device_guard = parse_probe("True\nTrue\n");
+        assert_eq!(sin_device_guard.hardware_support, None);
+        assert!(sin_device_guard.is_ready());
+        // La línea marcada no desplaza a las otras dos.
+        let solo_hipervisor = parse_probe("virtualizacion-base=True\nTrue\nFalse");
+        assert_eq!(solo_hipervisor.firmware_enabled, Some(true));
+        assert_eq!(solo_hipervisor.hypervisor_present, Some(false));
     }
 
     #[test]

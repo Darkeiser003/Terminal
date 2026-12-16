@@ -33,6 +33,11 @@ export interface CommandRecord {
  *  llega con otra orden en marcha o con una pausa por cerrar). */
 const APP_COMMAND_WAIT_MS = 15_000;
 
+/** Cuánto espera la pestaña el prompt que pide un Intro de la app (una orden
+ *  interna). Una shell sin marcas no lo pinta nunca: pasado este tiempo, ese
+ *  Intro deja de contar y las órdenes vuelven a ir solas. */
+const APP_ENTER_WAIT_MS = 5_000;
+
 /** Suficiente para saltar por una sesión larga sin retener marcas sin fin. */
 const MAX_RECORDS = 500;
 
@@ -63,6 +68,13 @@ export class CommandTracker {
     private current: CommandRecord | null = null;
     /** Una orden de la app que llegó sin prompt libre: se ata al siguiente. */
     private queuedAppCommand: { command: string; at: number } | null = null;
+    /** Intros que mandó la app sobre una línea que no es una orden (una orden
+     *  interna como `:set`) y cuyo prompt no ha llegado todavía. */
+    private appEnters: number[] = [];
+    /** El Intro del usuario que llegó antes que esos prompts: es del último. */
+    private deferredSubmit: { blank: boolean; at: number } | null = null;
+    /** La shell emite marcas: sin ellas (un REPL) un Intro no pinta prompt. */
+    private sawMarks = false;
 
     /** `createMark` recibe cuántas filas por debajo del cursor va la marca. */
     constructor(
@@ -72,6 +84,9 @@ export class CommandTracker {
 
     /** Hay un prompt esperando una orden. */
     get atPrompt(): boolean {
+        // Con un Intro de la app en camino, lo que se teclea va al prompt que
+        // ese Intro va a pintar.
+        if (this.appEntersPending() && this.current?.startedAt == null) return true;
         return this.current !== null && this.current.input !== null && this.current.startedAt === null;
     }
 
@@ -83,12 +98,18 @@ export class CommandTracker {
     /** Devuelve la orden que acaba de terminar, si `D` cerró una de verdad. */
     mark(data: string, cursorColumn: number): CommandRecord | null {
         const [kind, ...rest] = data.split(';');
+        this.sawMarks = true;
         if (kind === 'A') {
             const mark = this.createMark(0);
             if (mark) this.current = { prompt: mark, input: null, inputColumn: 0, output: null, end: null, exitCode: null, startedAt: null, durationMs: null };
         } else if (kind === 'B' && this.current) {
             this.current.input = this.createMark(0) ?? null;
             this.current.inputColumn = cursorColumn;
+            // Aún faltan prompts de Intros de la app: este no es el del usuario.
+            if (this.appEntersPending()) return null;
+            const deferred = this.deferredSubmit;
+            this.deferredSubmit = null;
+            if (deferred && this.now() - deferred.at <= APP_ENTER_WAIT_MS) this.submitted(deferred.blank);
             const queued = this.queuedAppCommand;
             this.queuedAppCommand = null;
             if (queued && this.now() - queued.at <= APP_COMMAND_WAIT_MS) this.startAppCommand(queued.command);
@@ -96,6 +117,13 @@ export class CommandTracker {
             this.current.output = this.createMark(0) ?? null;
             this.current.startedAt ??= this.now();
         } else if (kind === 'D') {
+            // La `D` que cierra la línea de un Intro de la app no es una orden,
+            // aunque se le hubiera adelantado el Intro de la siguiente.
+            if (this.appEntersPending()) {
+                this.appEnters.shift();
+                this.current = null;
+                return null;
+            }
             return this.finish(parseExitCode(rest.join(';')), cursorColumn);
         }
         return null;
@@ -105,6 +133,12 @@ export class CommandTracker {
      *  desde aquí. Una línea en blanco no es una orden: `D` repetiría el código
      *  de la anterior y marcaría como fallido un Intro vacío. */
     submitted(blank: boolean): void {
+        // El prompt de esta línea aún no ha llegado (va detrás de los que pide
+        // la app): el Intro se aplica cuando llegue.
+        if (this.appEntersPending()) {
+            this.deferredSubmit = { blank, at: this.now() };
+            return;
+        }
         if (!this.atPrompt || !this.current) return;
         if (blank) {
             this.current = null;
@@ -119,8 +153,28 @@ export class CommandTracker {
      *  espera al siguiente. */
     appCommand(command: string): void {
         if (!command.trim()) return;
-        if (this.atPrompt) this.startAppCommand(command);
+        if (this.atPrompt && !this.appEntersPending()) this.startAppCommand(command);
         else this.queuedAppCommand = { command, at: this.now() };
+    }
+
+    /** La app va a mandar un Intro sobre una línea que no es una orden de la
+     *  shell: el de una orden interna (`:set …`), que pide un prompt nuevo, o
+     *  el `ayuda …` de `:help`. La `D` con la que la shell cierra esa línea
+     *  no cuenta, y un Intro del usuario que llegue antes que ese prompt es
+     *  del prompt siguiente (build 93 con Clink: bajo carga, el prompt pedido
+     *  llegaba después del Intro de la orden siguiente y su `D` la cerraba,
+     *  sin código y antes de su salida). Con una orden en marcha el Intro es
+     *  de ese programa y no habrá prompt. */
+    appEnter(): void {
+        if (!this.sawMarks) return;
+        if (this.current?.startedAt != null && !this.appEntersPending()) return;
+        this.appEnters.push(this.now());
+    }
+
+    private appEntersPending(): boolean {
+        const now = this.now();
+        while (this.appEnters.length > 0 && now - this.appEnters[0] > APP_ENTER_WAIT_MS) this.appEnters.shift();
+        return this.appEnters.length > 0;
     }
 
     private startAppCommand(command: string): void {
@@ -162,7 +216,17 @@ export class CommandTracker {
         this.records = [];
         this.current = null;
         this.queuedAppCommand = null;
+        this.appEnters = [];
+        this.deferredSubmit = null;
+        this.sawMarks = false;
     }
+}
+
+/** La fila donde se pinta la marca de una orden fallida: la de lo escrito.
+ *  Con un prompt de varias filas (el de Git Bash empieza con un salto de
+ *  línea) `A` cae en la fila en blanco de encima, lejos de la orden. */
+export function failureLine(record: CommandRecord): LineMark {
+    return markIsLive(record.input) ? record.input : record.prompt;
 }
 
 /** Filas `[inicio, fin]` de la salida, o null si la orden no escribió nada.

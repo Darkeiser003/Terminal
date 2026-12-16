@@ -431,6 +431,18 @@ if (report.focusedScenario === 'path-integration') {
     process.exit(0);
 }
 
+// 11-12: el contrato público (`wterminal ping|open`, URL y traspaso).
+if (report.focusedScenario === 'external-open') {
+    const phases = new Set((report.phases ?? []).map((phase) => phase?.name));
+    const contract = reportEvents.find((event) => event?.type === 'external-open');
+    if (!phases.has('contrato público: abrir desde fuera y traspaso de consola')
+        || !contract || contract.passed !== true || contract.ping !== 1 || !contract.openTab
+        || !['contrato-open', 'contrato-traspaso', 'contrato-ajustes'].every((name) => captureNames.has(name))) {
+        throw new Error('El E2E enfocado no verificó el contrato público (ping, open, URL y traspaso de consola).');
+    }
+    process.exit(0);
+}
+
 if (report.focusedScenario === 'terminal-only-mode') {
     const phases = new Set((report.phases ?? []).map((phase) => phase?.name));
     const mode = reportEvents.find((event) => event?.type === 'terminal-only-mode');

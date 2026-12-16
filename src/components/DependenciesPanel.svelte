@@ -11,6 +11,7 @@
     // pulsar, en vez de quedarse esperando un resultado que no va a llegar.
 
     import * as api from '../lib/api';
+    import { isDiagnosticAction, isInstallAction, mergeConfirmedCheck } from '../lib/dependency-check';
     import { tick } from 'svelte';
     import { app } from '../lib/appState.svelte';
     import { compareLocalized, includesLocalized } from '../lib/localization';
@@ -135,7 +136,7 @@
      *  secciones de navegación, en el orden en que conviene recorrerlas. */
     const SECTION_GROUPS = [
         { id: 'updates', keys: ['group.updates'] },
-        { id: 'environments', keys: ['group.shells', 'group.wsl', 'group.windowsCompat'] },
+        { id: 'environments', keys: ['group.shells', 'group.shellAddons', 'group.wsl', 'group.windowsCompat'] },
         { id: 'development', keys: ['group.languages', 'group.frameworks', 'group.tools', 'group.viewers'] },
         // Asistentes en la terminal y modelos locales: apartado propio para
         // que se encuentren sin rebuscar entre los frameworks.
@@ -180,6 +181,7 @@
         const copy: Record<string, [string, string]> = {
             'group.updates': ['deps.group.updates', 'Aplicación y paquetes ya instalados'],
             'group.shells': ['deps.group.shells', 'CMD, PowerShell y otras consolas'],
+            'group.shellAddons': ['deps.group.shellAddons', 'Sugerencias, colores y edición de línea para las shells que ya tienes'],
             'group.wsl': ['deps.group.wsl', 'Distribuciones Linux integradas con Windows'],
             'group.windowsCompat': ['deps.group.windowsCompat', 'Compatibilidad para ejecutar software de Windows'],
             'group.languages': ['deps.group.languages', 'Intérpretes, compiladores y sus gestores'],
@@ -454,6 +456,7 @@
             openAccordions = {};
             if (requested) await openRequestedMatches();
             void checkSelf();
+            void recheckRanFamilies();
             return;
         }
         // Cada apertura del panel empieza con los apartados plegados. El
@@ -480,6 +483,7 @@
         if (serial === loadSerial) loading = false;
         if (requested && serial === loadSerial) await openRequestedMatches();
         void checkSelf();
+        if (serial === loadSerial) void recheckRanFamilies();
     }
 
     /** Re-detecta el entorno y sustituye la lista solo cuando el recorrido
@@ -587,7 +591,39 @@
     async function repeatDetection(): Promise<void> {
         if (detecting) return;
         error = '';
+        ranFamilies = [];
         await refresh(true);
+    }
+
+    /** Herramientas sobre las que se lanzó una acción desde el panel en esta
+     *  sesión. La lista que enseña el panel es la de la última detección
+     *  completa, de antes de la acción, y abrir un apartado solo comprueba lo
+     *  que estaba en «Comprobar»: tras «Desinstalar Ant», el panel seguía
+     *  ofreciendo quitarlo, y no «Instalar», hasta «Repetir detección» (05-12,
+     *  acciones de administrador de verdad). Se comprueban en cada apertura y
+     *  no una sola vez porque la acción puede seguir en marcha al reabrirlo. */
+    let ranFamilies: Array<Pick<InstallAction, 'id' | 'group' | 'groupKey' | 'subgroup' | 'subgroupItem'>> = [];
+
+    function rememberRanFamily(action: InstallAction): void {
+        const same = (other: Pick<InstallAction, 'id' | 'subgroup' | 'subgroupItem' | 'group' | 'groupKey'>) => action.subgroup
+            ? other.subgroup === action.subgroup && (other.subgroupItem ?? '') === (action.subgroupItem ?? '')
+            : other.id === action.id;
+        ranFamilies = [
+            ...ranFamilies.filter((family) => !same(family)),
+            { id: action.id, group: action.group, groupKey: action.groupKey, subgroup: action.subgroup, subgroupItem: action.subgroupItem },
+        ].slice(-20);
+    }
+
+    async function recheckRanFamilies(): Promise<void> {
+        for (const family of ranFamilies) {
+            // Cualquier acción de la herramienta que siga en la lista sirve de
+            // ancla: la que se pulsó puede haber desaparecido (al quitarla,
+            // su «Desinstalar»).
+            const member = actions.find((action) => family.subgroup
+                ? action.subgroup === family.subgroup && (action.subgroupItem ?? '') === (family.subgroupItem ?? '')
+                : action.id === family.id);
+            await checkIds([member?.id ?? family.id], true);
+        }
     }
 
     function unknownActionIds(entry: Entry): string[] {
@@ -605,7 +641,15 @@
     }
 
     function checkEntry(entry: Entry): Promise<void> {
-        const ids = unknownActionIds(entry)
+        return checkIds(unknownActionIds(entry));
+    }
+
+    /** Comprueba la familia de `ids[0]` y aplica la respuesta. Con `addNew`
+     *  (las herramientas que acaban de cambiar, `recheckRanFamilies`) entran
+     *  también las acciones que antes no aplicaban: el «Instalar» de lo que se
+     *  acaba de quitar o el «Desinstalar» de lo que se acaba de poner. */
+    function checkIds(requested: string[], addNew = false): Promise<void> {
+        const ids = requested
             .filter((id) => !checkingActions.has(id) && !queuedCheckIds.has(id));
         const anchor = ids[0];
         if (!anchor) return Promise.resolve();
@@ -664,29 +708,9 @@
                     }
                     return;
                 }
-                const checkedById = new Map(result.actions.map((action) => [action.id, action]));
-                const checkedIds = new Set(checkedById.keys());
-                actions = actions
-                    // La respuesta confirma la familia completa que se acaba
-                    // de sondear. Si una acción no vuelve, es porque no es
-                    // aplicable en el estado confirmado (por ejemplo,
-                    // actualizar/desinstalar cuando GitHub CLI falta), no una
-                    // acción que deba quedarse eternamente en «Comprobar».
-                    // Las familias que no pudieron comprobarse siguen usando
-                    // la rama vacía de arriba y conservan sus acciones.
-                    .filter((action) => !familyIds.has(action.id)
-                        || checkedIds.has(action.id)
-                        || isInstallAction(action)
-                        || isDiagnosticAction(action))
-                    .map((action) => {
-                        const checked = checkedById.get(action.id);
-                        if (checked) return checked;
-                        if (familyIds.has(action.id)
-                            && (isInstallAction(action) || isDiagnosticAction(action))) {
-                            return { ...action, installed: false, detectionStatus: null };
-                        }
-                        return action;
-                    });
+                // Las familias que no pudieron comprobarse siguen usando la
+                // rama vacía de arriba y conservan sus acciones.
+                actions = mergeConfirmedCheck(actions, familyIds, result.actions, addNew);
             } catch (cause) {
                 console.debug('[DependenciesPanel] tool detection failed', cause);
             } finally {
@@ -707,20 +731,6 @@
             action.subgroup,
             action.subgroupItem ?? '',
         ].join('\u001f');
-    }
-
-    function isInstallAction(action: InstallAction): boolean {
-        return action.verb === null
-            || /^(?:Instalar|Install)$/i.test(action.verb ?? '');
-    }
-
-    function isDiagnosticAction(action: InstallAction): boolean {
-        // Estado, versión y dispositivos siguen siendo acciones útiles aunque
-        // la herramienta esté ausente; una sonda tardía no debe convertirlas
-        // en tarjetas desaparecidas.
-        return /^(?:Comprobar|Check|Ver(?:\s+versión)?|Mostrar|View|Listar|List|Reiniciar|Restart)$/i
-            .test(action.verb ?? '')
-            || /(?:-check|-version|-list|-devices|-restart)$/i.test(action.id);
     }
 
     /**
@@ -830,10 +840,14 @@
         }
     }
 
+    /** Las que actualizan de golpe todo un origen (o todos): las que pueden
+     *  llenar el disco. */
+    const BULK_UPDATE_IDS = new Set(['winget-upgrade', 'upgrade-everything', 'msstore-upgrade', 'choco-upgrade-all', 'lang-upgrade']);
+
     /** «Actualizar todo» llegó a dejar C: con 0,03 GB y programas rotos. Si no
      *  se puede medir el disco, no se molesta con un aviso. */
     async function confirmLowDisk(action: InstallAction): Promise<boolean> {
-        if (action.id !== 'winget-upgrade') return true;
+        if (!BULK_UPDATE_IDS.has(action.id)) return true;
         const free = await api.systemDriveFreeBytes().catch(() => null);
         if (free === null || free >= LOW_DISK_BYTES) return true;
         return window.confirm(app
@@ -858,6 +872,7 @@
             // abrir el panel se fuerza una sonda nueva en vez de servir la
             // lista de hace un minuto.
             refreshedAt = 0;
+            rememberRanFamily(action);
             panels.close();
             // Desde un REPL la acción se manda a una shell de verdad: hay que
             // traer al frente la pestaña donde de verdad corre, que puede ser
@@ -1795,7 +1810,7 @@
 
     .item:hover {
         background: var(--surface-hover);
-        border-color: rgba(255, 255, 255, 0.25);
+        border-color: color-mix(in srgb, var(--text) 25%, transparent);
     }
 
     .item-row {

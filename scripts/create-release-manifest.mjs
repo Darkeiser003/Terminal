@@ -5,6 +5,8 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 
+import { coverageHeader, REPORT_ZIP } from './lib/release-coverage.mjs';
+
 function argument(name) {
     const args = process.argv.slice(2);
     const index = args.indexOf(name);
@@ -48,7 +50,14 @@ const expectedAssetNames = [
     /^WTerminal-[A-Za-z0-9.+-]+-x64-setup\.exe$/,
     /^WTerminal-[A-Za-z0-9.+-]+-Portable\.exe$/,
 ];
-const publishableSuffixes = ['.AppImage', '.deb', '.rpm', '.tar.gz', '.zip', '-x64-setup.exe', '-Portable.exe'];
+// El informe de cada sistema: un zip con `Informe.html` y `Adjuntos/`, con su
+// nombre por sistema para que Windows y Linux no se pisen
+// (`lib/release-coverage.mjs`). Ya no se publica ningún `.html` suelto.
+expectedAssetNames.push(REPORT_ZIP);
+const publishableSuffixes = ['.AppImage', '.deb', '.rpm', '.tar.gz', '.zip', '-x64-setup.exe', '-Portable.exe', '.html'];
+// `--with-report`: cada sistema pedido trae su informe (lo usa
+// assemble-release; el flujo de GitHub Actions no hace informe).
+const withReport = process.argv.includes('--with-report');
 for (const entry of entries) {
     if (!publishableSuffixes.some((suffix) => entry.name.endsWith(suffix))) continue;
 
@@ -75,6 +84,14 @@ const required = {
         ['un AppImage de Linux', ({ name }) => name.endsWith('.AppImage')],
     ],
 };
+if (withReport) {
+    for (const platform of ['windows', 'linux']) {
+        const name = platform === 'windows' ? 'Windows' : 'Linux';
+        required[platform].push(
+            [`el informe de ${name} (su zip)`, ({ name: asset }) => REPORT_ZIP.exec(asset)?.[1] === platform],
+        );
+    }
+}
 const missing = [...platforms].flatMap((platform) => required[platform]
     .filter(([, present]) => !assets.some(present))
     .map(([label]) => label));
@@ -84,7 +101,7 @@ if (missing.length) {
 assets.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
 const manifestPath = resolve(releaseDirectory, 'SHA256SUMS.txt');
 const temporaryPath = `${manifestPath}.${process.pid}.${Date.now()}.tmp`;
-const contents = `${assets.map(({ hash, name }) => `${hash}  ${name}`).join('\n')}\n`;
+const contents = `${[...coverageHeader(assets.map(({ name }) => name)), ...assets.map(({ hash, name }) => `${hash}  ${name}`)].join('\n')}\n`;
 
 try {
     await writeFile(temporaryPath, contents, { encoding: 'utf8', mode: 0o644, flag: 'wx' });

@@ -61,19 +61,35 @@ github-target = { path = "crates/github-target", version = "1.0.0" }
 # Lectura directa del Registro: evita arrancar `reg.exe` decenas de veces al
 # construir por primera vez el banner del sistema.
 winreg = "0.56"
+# El servidor de traspaso de consolas (`platform/windows/handoff_server.rs`) es
+# un servidor COM: `#[implement]` e `#[interface]` generan código con rutas
+# `windows_core::…`. Es la versión que ya trae `windows`: no añade un crate.
+windows-core = "0.61"
 # Preflight de WebView2: comprobar la firma Authenticode de su instalador
 # (WinTrust), el aviso nativo de cuando falta (TaskDialog), sin interfaz web, y
 # la consola de quien lanza `--install-webview2`.
 # Es la misma versión que ya trae Tauri: no añade un crate nuevo.
+# La tubería de control (`platform/windows/control_pipe.rs`), el traspaso de
+# consolas (`terminal/handoff.rs`) y el acceso directo de «terminal» en el
+# buscador (`platform/windows_shell_extras.rs`) añaden Pipes, Security,
+# Threading, IO, RemoteDesktop y Com: el mismo crate, sin dependencias nuevas.
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",

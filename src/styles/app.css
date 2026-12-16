@@ -157,14 +157,14 @@ body {
 
 ::-webkit-scrollbar-thumb,
 .xterm-viewport::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18);
+    background: color-mix(in srgb, var(--text) 18%, transparent);
     border-radius: 3px;
     transition: background 0.15s ease;
 }
 
 ::-webkit-scrollbar-thumb:hover,
 .xterm-viewport::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.35);
+    background: color-mix(in srgb, var(--text) 35%, transparent);
 }
 
 /* La preferencia de densidad se aplica a los dos paneles que concentran la
@@ -200,11 +200,18 @@ body[data-density] .settings-form section + section {
     margin-top: var(--density-section-gap);
 }
 
-body[data-density] .footer {
+/* El pie de Ajustes va en el del panel, fuera del scroll (07-12): la densidad
+   le da su relleno al pie del panel; lo de dentro no lleva margen propio (con
+   el margen de cuando era sticky, el pie salía el doble de alto y vacío). El
+   relleno de abajo deja los botones por encima del asa inferior (6 px). */
+body[data-density] .panel .panel-footer {
     gap: var(--density-control-gap);
-    margin-top: var(--density-section-gap);
     padding-top: var(--density-panel-padding-y);
-    padding-bottom: var(--density-panel-padding-y);
+    padding-bottom: max(var(--density-panel-padding-y), 8px);
+}
+
+body[data-density] .panel-footer .footer {
+    gap: var(--density-control-gap);
 }
 
 body[data-density] .sections {

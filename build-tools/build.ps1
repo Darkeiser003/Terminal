@@ -238,8 +238,8 @@ function Show-BackendMenu {
     Write-Host '  2. Compilar ejecutable de desarrollo'
     Write-Host '  0. Volver'
     switch (Read-MenuChoice 'Elige una opción') {
-        '1' { Invoke-MenuAction 'Revisando el backend Rust' 'cargo' @('check', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'winslim-terminal') }
-        '2' { Invoke-MenuAction 'Compilando el backend Rust en modo desarrollo' 'cargo' @('build', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'winslim-terminal') }
+        '1' { Invoke-MenuAction 'Revisando el backend Rust' 'cargo' @('check', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'wterminal') }
+        '2' { Invoke-MenuAction 'Compilando el backend Rust en modo desarrollo' 'cargo' @('build', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'wterminal') }
         '0' { }
         default { Write-Host 'Opción no válida.' }
     }

@@ -16,7 +16,9 @@
     import { fitFloatingTip, placeFloatingTip } from "../lib/floating-tip";
     import { includesLocalized } from "../lib/localization";
     import { panels } from "../lib/panels.svelte";
+    import { changedFields, draftAfterLoad } from "../lib/settings-draft";
     import { settingsSearchVisibility, showSettingsIndex, visibleSettingsRows, type SettingsBlock } from "../lib/settings-search";
+    import { environmentGroupLabel, environmentLabel, formatShortcut } from "../lib/command-palette";
     import {
         normalizeShortcut,
         shortcutConflicts,
@@ -31,6 +33,7 @@
     import { openFirstSteps } from "../lib/first-steps";
     import Panel from "./Panel.svelte";
     import ProgramsSettings from "./ProgramsSettings.svelte";
+    import WindowsIntegrationSettings from "./WindowsIntegrationSettings.svelte";
     import SettingsResetDialog from "./SettingsResetDialog.svelte";
     import { ANSI_COLOR_KEYS, clampUiScale, DEFAULT_ANSI_COLORS, effectivePalette, effectiveUiScale, themePreferencePatch, UI_SCALE_MAX, UI_SCALE_MIN } from "../lib/theme";
 
@@ -40,6 +43,27 @@
     /** Borrador: una copia de las preferencias que solo existe mientras el
      *  panel está abierto. */
     let draft = $state<Preferences | null>(null);
+    /** Lo guardado cuando se cargó el borrador. Al guardar solo se manda lo que
+     *  el borrador cambió: lo demás pudo guardarlo otro control del panel o una
+     *  orden `:set`. Antes iba el borrador entero, y el `onchange` del
+     *  formulario devolvía «Aplicar los valores recomendados» (Programas, que
+     *  se guarda directo) a su valor anterior 360 ms después (01-12). */
+    let draftBase: Preferences | null = null;
+
+    function resetDraft(): void {
+        draft = app.preferences ? { ...app.preferences } : null;
+        draftBase = app.preferences ? { ...app.preferences } : null;
+    }
+
+    function draftChanges(current: Preferences, against: Preferences | null = draftBase): Partial<Preferences> {
+        const base = against;
+        if (!base) return current;
+        return Object.fromEntries(
+            Object.entries(current).filter(
+                ([key, value]) => JSON.stringify(value) !== JSON.stringify(base[key as keyof Preferences]),
+            ),
+        ) as Partial<Preferences>;
+    }
 
     /** Pestañas ocupadas: el color de cada tipo de orden ('' = por turno). */
     function busyCategoryColor(category: BusyCategory): string {
@@ -72,6 +96,22 @@
     let status = $state("");
     let statusError = $state(false);
     let saving = $state(false);
+    /** El guardado de este panel que está en vuelo, para esperarlo al cerrar. */
+    let saveInFlight: Promise<void> = Promise.resolve();
+    /** El borrador entero que deja en el backend lo último que este panel
+     *  puso en la cola de guardados: la base de lo que se mande detrás. */
+    let lastQueuedDraft: Preferences | null = null;
+    /** Guardados de este panel que aún no han llegado al backend. */
+    let queuedSaves = 0;
+    /** Pone un guardado en la cola de la app y recuerda lo que deja. */
+    function enqueueSave(changes: Partial<Preferences>, queued: Preferences): Promise<void> {
+        queuedSaves += 1;
+        lastQueuedDraft = queued;
+        return app.savePreferences(changes).finally(() => {
+            queuedSaves -= 1;
+            if (queuedSaves === 0) lastQueuedDraft = null;
+        });
+    }
     let autoSaveTimer: ReturnType<typeof setTimeout> | undefined;
     let autoSaveQueued = $state(false);
     let autoSaveState = $state<'idle' | 'pending' | 'saving' | 'saved' | 'error'>('idle');
@@ -157,8 +197,19 @@
         return basename.replace(/\.(?:exe|cmd)$/iu, "") || "wterminal";
     }
 
+    /** Abre una pestaña concreta (la guía avanzada, 04-12). */
+    export function showSection(id: string): void {
+        if (sections.some((tab) => tab.id === id)) section = id as Section;
+    }
+
     export async function load(): Promise<void> {
         const serial = ++loadSerial;
+        // Lo que se toque mientras carga cuenta (09-12): se compara con esto.
+        const draftAtStart = draft ? { ...draft } : null;
+        // Y lo que la sesión anterior cambió sin llegar a guardarse: aquí
+        // abajo se cancela su guardado automático (cerrar y volver a abrir en
+        // menos de 360 ms, o con otro guardado en vuelo). Antes se perdía.
+        const unsavedAtStart = draft && (lastQueuedDraft ?? draftBase) ? changedFields(lastQueuedDraft ?? draftBase!, draft) : {};
         if (autoSaveTimer !== undefined) {
             clearTimeout(autoSaveTimer);
             autoSaveTimer = undefined;
@@ -169,6 +220,12 @@
         status = "";
         statusError = false;
         section = "appearance";
+        // Un cambio de la sesión anterior puede seguir guardándose (cerrar y
+        // volver a abrir enseguida): se espera a que llegue al backend. Si no,
+        // el borrador enseñaba el valor de antes del cambio y, al tocarlo, se
+        // «cambiaba» a lo que ya estaba guardado (build 120, intermitentes).
+        await app.preferencesQueuedSoFar();
+        if (serial !== loadSerial) return;
         // Se piden al backend en vez de reutilizar las que ya hay en memoria:
         // el archivo puede haber cambiado por fuera.
         await app.reloadPreferences();
@@ -185,7 +242,16 @@
         plugins = nextPlugins;
         windowsIntegration = nextWindowsIntegration;
         pathIntegration = nextPathIntegration;
-        draft = app.preferences ? { ...app.preferences } : null;
+        if (!app.preferences) {
+            resetDraft();
+            return;
+        }
+        // Lo recién leído, con lo tocado mientras cargaba encima: si no, el
+        // clic de ese rato se perdía sin decir nada (build 121).
+        const merged = draftAfterLoad(app.preferences, draftAtStart, draft, unsavedAtStart);
+        draftBase = { ...app.preferences };
+        draft = merged.draft;
+        if (merged.edited) scheduleAutoSave();
     }
 
     /** Elegir un tema no lo aplica: rellena los colores del borrador con su
@@ -231,7 +297,7 @@
                 text: draft.uiTextColor,
                 muted: draft.uiMutedColor,
                 accent: draft.accentColor,
-                accentSoft: current?.accentSoft ?? draft.uiSurfaceColor,
+                accentSoft: draft.accentSoftColor || current?.accentSoft || draft.uiSurfaceColor,
                 terminalBackground: draft.terminalBackground,
                 terminalForeground: draft.terminalForeground,
                 selection: draft.terminalSelectionColor,
@@ -298,6 +364,27 @@
         return theme.label;
     }
 
+    /** La descripción de un tema de fábrica en el idioma de la interfaz (la del
+     *  backend está en español); un tema propio enseña la suya. */
+    function translateThemeDescription(theme: ThemePreset): string {
+        if (theme.id === "silver") return app.t("themeHint.silver", theme.description);
+        if (theme.id === "slate") return app.t("themeHint.slate", theme.description);
+        if (theme.id === "winslim") return app.t("themeHint.winslim", theme.description);
+        if (theme.id === "ocean") return app.t("themeHint.ocean", theme.description);
+        if (theme.id === "nordic") return app.t("themeHint.nordic", theme.description);
+        if (theme.id === "teal") return app.t("themeHint.teal", theme.description);
+        if (theme.id === "mint") return app.t("themeHint.mint", theme.description);
+        if (theme.id === "forest") return app.t("themeHint.forest", theme.description);
+        if (theme.id === "matrix") return app.t("themeHint.matrix", theme.description);
+        if (theme.id === "amber") return app.t("themeHint.amber", theme.description);
+        if (theme.id === "contrast") return app.t("themeHint.contrast", theme.description);
+        if (theme.id === "crimson") return app.t("themeHint.crimson", theme.description);
+        if (theme.id === "ruby") return app.t("themeHint.ruby", theme.description);
+        if (theme.id === "violet") return app.t("themeHint.violet", theme.description);
+        if (theme.id === "plum") return app.t("themeHint.plum", theme.description);
+        return theme.description;
+    }
+
     function setEnvironmentEnabled(environmentId: string, enabled: boolean): void {
         if (!draft) return;
         const hidden = new Set(draft.hiddenEnvironmentIds.split(',').filter(Boolean));
@@ -349,7 +436,7 @@
         const needle = environmentQuery.trim();
         return app.environments.filter((environment) =>
             (environmentGroup === 'all' || environment.group === environmentGroup) &&
-            (!needle || includesLocalized(`${environment.label} ${environment.group}`, needle, app.catalog.language))
+            (!needle || includesLocalized(`${environment.label} ${environment.group} ${environmentGroupLabel(environment.group, app.t.bind(app))}`, needle, app.catalog.language))
         );
     });
 
@@ -401,7 +488,9 @@
         const hidden = new Set(draft.bannerHiddenItems.split(",").filter(Boolean));
         if (enabled) hidden.delete(id);
         else hidden.add(id);
-        draft.bannerHiddenItems = [...hidden].join(",");
+        // En el orden del banner, no en el de los clics: ocultar y volver a
+        // mostrar un elemento deja el ajuste exactamente como estaba.
+        draft.bannerHiddenItems = bannerItems.map((item) => item.id).filter((itemId) => hidden.has(itemId)).join(",");
         scheduleAutoSave();
     }
 
@@ -413,17 +502,36 @@
         scheduleAutoSave();
     }
 
+    /** Los atajos repetidos no se pueden guardar. */
+    function shortcutConflict(current: Preferences): boolean {
+        const shortcuts = SHORTCUT_PREFERENCE_KEYS.map((key) =>
+            normalizeShortcut(current[key]) || current[key].trim().toLowerCase()
+        ).filter(Boolean);
+        return new Set(shortcuts).size !== shortcuts.length;
+    }
+
+    /** Lo cambiado en el borrador, con los atajos normalizados; `null` si
+     *  no se puede guardar (atajos repetidos). */
+    function pendingDraftChanges(): { changes: Partial<Preferences>; queued: Preferences } | null {
+        if (!draft || shortcutConflict(draft)) return null;
+        const normalizedDraft = { ...draft };
+        for (const key of SHORTCUT_PREFERENCE_KEYS) {
+            const normalized = normalizeShortcut(normalizedDraft[key]);
+            if (normalized) normalizedDraft[key] = normalized;
+        }
+        // Contra lo último que ya va en la cola, no contra la base de antes:
+        // volver a encender una casilla que un guardado en vuelo apaga es un
+        // cambio aunque coincida con la base vieja (11-12, se perdía).
+        return { changes: draftChanges(normalizedDraft, lastQueuedDraft ?? draftBase), queued: normalizedDraft };
+    }
+
     async function saveDraft(): Promise<void> {
         if (!draft) return;
         if (saving) {
             autoSaveQueued = true;
             return;
         }
-        const currentDraft = draft;
-        const shortcuts = SHORTCUT_PREFERENCE_KEYS.map((key) =>
-            normalizeShortcut(currentDraft[key]) || currentDraft[key].trim().toLowerCase()
-        ).filter(Boolean);
-        if (new Set(shortcuts).size !== shortcuts.length) {
+        if (shortcutConflict(draft)) {
             statusError = true;
             status = app.t("settings.shortcutConflict", "Dos acciones no pueden usar el mismo atajo.");
             autoSaveState = 'error';
@@ -433,18 +541,22 @@
         autoSaveState = 'saving';
         const savingRevision = draftRevision;
         const savingLoadSerial = loadSerial;
+        let saveDone = () => {};
+        saveInFlight = new Promise<void>((resolve) => (saveDone = resolve));
         try {
             const normalizedDraft = { ...draft };
             for (const key of SHORTCUT_PREFERENCE_KEYS) {
                 const normalized = normalizeShortcut(normalizedDraft[key]);
                 if (normalized) normalizedDraft[key] = normalized;
             }
-            await app.savePreferences(normalizedDraft);
+            // Lo que quedará guardado cuando acabe: la base de lo que se mande
+            // detrás mientras tanto (`flushPendingSave`).
+            await enqueueSave(draftChanges(normalizedDraft, lastQueuedDraft ?? draftBase), normalizedDraft);
             if (loadSerial !== savingLoadSerial) return;
             if (draftRevision === savingRevision) {
                 // Solo se aplica la normalización del backend si el usuario
                 // no ha editado el formulario durante este IPC.
-                draft = app.preferences ? { ...app.preferences } : null;
+                resetDraft();
                 statusError = false;
                 status = app.t(
                     "settings.autoSavedNote",
@@ -452,6 +564,9 @@
                 );
                 autoSaveState = 'saved';
             } else {
+                // Lo editado durante el IPC sigue en el borrador; la base pasa
+                // a ser lo ya guardado para que el próximo guardado lo mande.
+                draftBase = app.preferences ? { ...app.preferences } : null;
                 autoSaveQueued = true;
                 autoSaveState = 'pending';
             }
@@ -467,11 +582,54 @@
                 String(cause);
         } finally {
             saving = false;
+            saveDone();
             if (autoSaveQueued) {
                 autoSaveQueued = false;
                 scheduleAutoSave();
             }
         }
+    }
+
+    /** Al cerrar Ajustes (09-12): lo que el guardado automático aún tenía
+     *  esperando (sus 360 ms, o detrás de un guardado en vuelo) se manda ya.
+     *  Antes se quedaba aquí dentro, fuera de la cola de preferencias: al
+     *  volver a abrir, la foto «de antes» no lo tenía y el aviso de guardar en
+     *  el perfil comparaba mal (builds 120-122). Termina cuando este panel ya
+     *  no tiene nada por mandar, o al volver a abrirse (lo que quede lo sigue
+     *  esa sesión). */
+    export function flushPendingSave(): Promise<void> {
+        const serial = loadSerial;
+        // Con un guardado en vuelo, lo que esperaba detrás de él (otro cambio
+        // de esta sesión) entra YA en la cola de la app, que los guarda en
+        // orden. Esperar a que acabara el primero no bastaba: al volver a
+        // abrir enseguida, la carga lo cancelaba y la foto «de antes» de la
+        // sesión siguiente no lo tenía (build 123, intermitentes 1 de 3).
+        let sentBehind: Promise<void> = Promise.resolve();
+        if (saving && draft && (autoSaveQueued || autoSaveTimer !== undefined)) {
+            const pending = pendingDraftChanges();
+            if (pending) {
+                if (autoSaveTimer !== undefined) {
+                    clearTimeout(autoSaveTimer);
+                    autoSaveTimer = undefined;
+                }
+                autoSaveQueued = false;
+                sentBehind = enqueueSave(pending.changes, pending.queued).catch(() => undefined);
+            }
+        }
+        return (async () => {
+            await sentBehind;
+            for (let round = 0; round < 8 && serial === loadSerial; round += 1) {
+                if (autoSaveTimer !== undefined) {
+                    clearTimeout(autoSaveTimer);
+                    autoSaveTimer = undefined;
+                    await saveDraft();
+                } else if (saving) {
+                    await saveInFlight;
+                } else {
+                    return;
+                }
+            }
+        })();
     }
 
     function save(event: SubmitEvent): void {
@@ -549,13 +707,22 @@
         const visible = settingsSearchVisibility(blocks, query);
         elements.forEach((element, index) => element.classList.toggle("search-hidden", !visible[index]));
         settingsMatches = visibleSettingsRows(blocks, visible);
-        for (const row of form.querySelectorAll<HTMLElement>("label.check:not([title])")) {
+        // El título es la explicación de la fila. Los que se pusieron así
+        // (data-auto-title) se recalculan siempre: si no, al cambiar de idioma
+        // se quedaban en el de antes (barrido de idiomas, 13-12).
+        for (const row of form.querySelectorAll<HTMLElement>("label.check:not([title]), label.check[data-auto-title]")) {
             const hint = row.querySelector("small")?.textContent?.trim();
-            if (hint) row.title = hint;
+            if (hint) {
+                row.title = hint;
+                row.dataset.autoTitle = "";
+            }
         }
-        for (const field of form.querySelectorAll<HTMLElement>("label.field:not([title])")) {
+        for (const field of form.querySelectorAll<HTMLElement>("label.field:not([title]), label.field[data-auto-title]")) {
             const hint = field.nextElementSibling?.matches(".field-hint") ? field.nextElementSibling.textContent?.trim() : "";
-            if (hint) field.title = hint;
+            if (hint) {
+                field.title = hint;
+                field.dataset.autoTitle = "";
+            }
         }
         sectionHeadings = query
             ? []
@@ -569,6 +736,7 @@
         const form = settingsForm;
         void section;
         void draft;
+        void app.catalog.language;
         if (!form) return;
         void tick().then(() => {
             if (settingsForm === form) refreshSettingsView(form, query);
@@ -625,7 +793,7 @@
         autoSaveState = 'saving';
         try {
             await app.resetPreferences(keys);
-            draft = app.preferences ? { ...app.preferences } : null;
+            resetDraft();
             statusError = false;
             status = app.t("settings.resetDoneCount", "Restablecidos {count} apartados.").replace("{count}", String(groups));
             autoSaveState = 'saved';
@@ -728,7 +896,7 @@
             return;
         }
         await app.reloadPreferences();
-        draft = app.preferences ? { ...app.preferences } : null;
+        resetDraft();
         status = app.t("settings.profileImported", "Perfil importado, validado y aplicado.");
     }
 
@@ -1111,9 +1279,11 @@
     }
 
     // Se mide al entrar en Comportamiento y otra vez cuando el guardado
-    // automático confirma un cambio de activación o de carpeta.
+    // automático confirma un cambio de activación o de carpeta. También al
+    // cambiar de idioma: los nombres y explicaciones vienen del backend ya
+    // traducidos (barrido de idiomas, 13-12).
     const toolchainStorePreferenceKey = $derived(
-        app.preferences ? `${app.preferences.toolchainStoreEnabled}|${app.preferences.toolchainStoreDir}` : "",
+        app.preferences ? `${app.preferences.toolchainStoreEnabled}|${app.preferences.toolchainStoreDir}|${app.catalog.language}` : "",
     );
     $effect(() => {
         if (section !== "behavior" || !toolchainStorePreferenceKey) return;
@@ -1263,6 +1433,31 @@
 
 <svelte:window bind:innerWidth={viewportWidth} />
 
+<!-- El pie va en el del panel, fuera del scroll: dentro y `sticky`, en un
+     equipo con gráfica AMD se quedó pintado a media pantalla encima de las
+     filas de Programas (07-12). -->
+{#snippet settingsFooter()}
+    <div class="footer">
+        <span class="autosave-state" data-testid="settings-autosave" data-state={autoSaveState} aria-live="polite">
+            {#if autoSaveState === 'saving' || autoSaveState === 'pending'}
+                {app.t("settings.autoSaving", "Guardando automáticamente…")}
+            {:else if autoSaveState === 'error'}
+                {app.t("settings.autoSaveError", "No se pudo guardar automáticamente.")}
+            {:else}
+                {app.t("settings.autoSaved", "Cambios guardados automáticamente")}
+            {/if}
+        </span>
+        <button
+            type="button"
+            class="secondary"
+            disabled={saving}
+            onclick={() => { resetDialogOpen = true; }}
+        >
+            <span data-testid="settings-reset-label">{app.t("settings.reset", "Restablecer")}</span>
+        </button>
+    </div>
+{/snippet}
+
 <Panel
     id="settings"
     title={`${app.appInfo?.name ?? "Terminal"} · ${app.t("settings.title", "Preferencias")}`}
@@ -1274,6 +1469,7 @@
     error={statusError}
     width={760}
     height={640}
+    footer={draft ? settingsFooter : undefined}
 >
     {#snippet header()}
         <div
@@ -1352,7 +1548,7 @@
                             <label
                                 class="theme-card"
                                 class:selected={draft.themeId === theme.id}
-                                title={theme.description}
+                                title={translateThemeDescription(theme)}
                             >
                                 <input
                                     type="radio"
@@ -1504,6 +1700,14 @@
                                 bind:value={draft.terminalForeground}
                             />
                         </label>
+                        <!-- 04-12: el fondo de lo activo y los colores de estado,
+                             editables como los demás (antes fijos del tema). -->
+                        <label class="field" title={app.t("settings.accentSoftHint", "Fondo de la pestaña, el botón o el tema elegidos.")}><span>{app.t("settings.accentSoft", "Fondo de lo activo")}</span><input data-testid="settings-accent-soft" type="color" bind:value={draft.accentSoftColor} /></label>
+                        <label class="field"><span>{app.t("settings.uiDanger", "Color de error")}</span><input data-testid="settings-ui-danger" type="color" bind:value={draft.uiDangerColor} /></label>
+                        <label class="field"><span>{app.t("settings.uiWarning", "Color de aviso")}</span><input data-testid="settings-ui-warning" type="color" bind:value={draft.uiWarningColor} /></label>
+                        <label class="field"><span>{app.t("settings.uiSuccess", "Color de correcto")}</span><input data-testid="settings-ui-success" type="color" bind:value={draft.uiSuccessColor} /></label>
+                        <label class="field"><span>{app.t("settings.uiFavorite", "Color de favoritos")}</span><input data-testid="settings-ui-favorite" type="color" bind:value={draft.uiFavoriteColor} /></label>
+                        <label class="field"><span>{app.t("settings.uiOnline", "Color de disponible")}</span><input data-testid="settings-ui-online" type="color" bind:value={draft.uiOnlineColor} /></label>
                         <label class="field">
                             <span
                                 >{app.t(
@@ -2777,6 +2981,15 @@
                             <small>{app.t("settings.agentTabGuideHint", "Una vez, al empezar su sesión: Claude Code y Codex la reciben como instrucciones de arranque (no sale en la conversación); Gemini y Qwen, como su primer mensaje (lo verás y contestarán «Listo»).")}</small>
                         </span>
                     </label>
+                    <label class="field">
+                        <span>{app.t("settings.agentGuideLanguage", "Idioma de la guía para las IA")}</span>
+                        <select data-testid="settings-agent-guide-language" bind:value={draft.agentGuideLanguage}>
+                            <option value="en">{app.t("settings.agentGuideLanguageEn", "Inglés (recomendado)")}</option>
+                            <option value="es">{app.t("settings.agentGuideLanguageEs", "Español")}</option>
+                            <option value="auto">{app.t("settings.agentGuideLanguageAuto", "Automático: español si la interfaz está en español")}</option>
+                        </select>
+                        <small>{app.t("settings.agentGuideLanguageHint", "El idioma de las instrucciones que WTerminal le da a la IA, no el de su respuesta: la guía le dice tu idioma y te contesta en él. En inglés la siguen mejor y gastan menos.")}</small>
+                    </label>
                     <label class="check">
                         <input type="checkbox" data-testid="settings-agent-control" bind:checked={draft.agentControl} />
                         <span>
@@ -3012,10 +3225,10 @@
                     <label class="check"><input data-testid="settings-show-environment-selector" type="checkbox" bind:checked={draft.showEnvironmentSelector} /><span><strong>{app.t("settings.showEnvironmentSelector", "Selector de entorno")}</strong><small>{app.t("settings.showEnvironmentSelectorHint", "Muestra la shell activa, los REPL favoritos y el botón de refresco.")}</small></span></label>
                     <label class="check"><input data-testid="settings-show-refresh" type="checkbox" bind:checked={draft.showRefreshButton} /><span><strong>{app.t("settings.showRefreshButton", "Refrescar entornos")}</strong><small>{app.t("settings.showRefreshButtonHint", "Botón para volver a detectar shells, intérpretes y contenedores.")}</small></span></label>
                     <label class="check"><input data-testid="settings-show-language" type="checkbox" bind:checked={draft.showLanguageButton} /><span><strong>{app.t("settings.showLanguageButton", "Selector de idioma")}</strong><small>{app.t("settings.showLanguageButtonHint", "Botón de la barra para cambiar el idioma de la interfaz.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-terminal-only" type="checkbox" bind:checked={draft.terminalOnlyMode} /><span><strong>{app.t("settings.terminalOnlyMode", "Modo terminal limpia")}</strong><small>{app.t("settings.terminalOnlyModeHint", "Oculta la barra superior y las pestañas para dejar la ventana dedicada a la terminal. Se recupera con el atajo configurado.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-terminal-only" type="checkbox" bind:checked={draft.terminalOnlyMode} /><span><strong>{app.t("settings.terminalOnlyMode", "Modo de terminal limpia")}</strong><small>{app.t("settings.terminalOnlyModeHint", "Oculta la barra superior y las pestañas para dejar la ventana dedicada a la terminal. Se recupera con el atajo configurado.")}</small></span></label>
                     <label class="check"><input data-testid="settings-terminal-only-guide" type="checkbox" bind:checked={draft.showTerminalOnlyGuide} /><span><strong>{app.t("settings.terminalOnlyGuide", "Guía visible en pantalla limpia")}</strong><small>{app.t("settings.terminalOnlyGuideHint", "Muestra el atajo actual para volver al modo normal mientras la pantalla limpia está activa.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-first-steps" type="checkbox" bind:checked={draft.showFirstSteps} /><span><strong>{app.t("settings.showFirstSteps", "Guía de primeros pasos al arrancar")}</strong><small>{app.t("settings.showFirstStepsHint", "Sale sola hasta que la terminas o pulsas «No volver a mostrar».")}</small></span></label>
-                    <div class="update-row"><button type="button" class="secondary" data-testid="settings-open-first-steps" onclick={() => { panels.close(); openFirstSteps(); }}>{app.t("settings.openFirstSteps", "Ver los primeros pasos ahora")}</button></div>
+                    <label class="check"><input data-testid="settings-show-first-steps" type="checkbox" bind:checked={draft.showFirstSteps} /><span><strong>{app.t("settings.showFirstSteps", "Guía de primeros pasos al arrancar")}</strong><small>{app.t("settings.showFirstStepsHint", "Sale sola al arrancar hasta que la terminas o la saltas.")}</small></span></label>
+                    <div class="update-row"><button type="button" class="secondary" data-testid="settings-open-first-steps" onclick={() => { panels.close(); openFirstSteps(); }}>{app.t("settings.openFirstSteps", "Ver los primeros pasos ahora")}</button><button type="button" class="secondary" data-testid="settings-open-advanced-guide" onclick={() => { panels.close(); openFirstSteps("advanced"); }}>{app.t("settings.openAdvancedGuide", "Ver la guía avanzada")}</button></div>
                     <label class="check"><input data-testid="settings-start-maximized" type="checkbox" bind:checked={draft.startMaximized} onchange={scheduleAutoSave} /><span><strong>{app.t("settings.startMaximized", "Iniciar maximizada")}</strong><small>{app.t("settings.startMaximizedHint", "Abre la ventana ocupando todo el espacio disponible al iniciar.")}</small></span></label>
                     <div class="heading">
                         <strong>{app.t("settings.enabledEnvironments", "Entornos habilitados")}</strong>
@@ -3025,7 +3238,7 @@
                         <input type="search" bind:value={environmentQuery} placeholder={app.t("env.search", "Buscar shell, REPL o contenedor…")} aria-label={app.t("settings.environmentSearch", "Buscar entornos")} />
                         <select bind:value={environmentGroup} aria-label={app.t("settings.environmentFilter", "Filtrar entornos por grupo")}>
                             <option value="all">{app.t("settings.allGroups", "Todos los grupos")}</option>
-                            {#each environmentGroups as group (group)}<option value={group}>{group}</option>{/each}
+                            {#each environmentGroups as group (group)}<option value={group}>{environmentGroupLabel(group, app.t.bind(app))}</option>{/each}
                         </select>
                         <button type="button" class="secondary" onclick={() => setVisibleEnvironmentsEnabled(true)}>{app.t("settings.enableVisible", "Activar visibles")}</button>
                         <button type="button" class="secondary" onclick={() => setVisibleEnvironmentsEnabled(false)}>{app.t("settings.disableVisible", "Desactivar visibles")}</button>
@@ -3041,7 +3254,7 @@
                                         (event.currentTarget as HTMLInputElement).checked
                                     )}
                                 />
-                                <span><strong>{environment.label}</strong><small>{environment.group}</small></span>
+                                <span><strong>{environmentLabel(environment.label, app.t.bind(app))}</strong><small>{environmentGroupLabel(environment.group, app.t.bind(app))}</small></span>
                             </label>
                         {/each}
                     </div>
@@ -3278,7 +3491,7 @@
                                         data-testid={`shortcut-${shortcut.key}`}
                                         readonly
                                         spellcheck="false"
-                                        value={draft[shortcut.key]}
+                                        value={formatShortcut(draft[shortcut.key])}
                                         placeholder={app.t("settings.shortcutUnset", "Sin asignar")}
                                         aria-label={app.t(shortcut.labelKey, shortcut.fallback)}
                                         onkeydown={(event) => captureShortcut(event, shortcut.key)}
@@ -3356,6 +3569,8 @@
                             <input type="checkbox" checked={windowsIntegration.contextMenuRegistered} onchange={toggleWindowsIntegration} />
                             <span><strong>{app.t("settings.windowsContext", "Menús «Abrir con WTerminal», App Paths y protocolo wterminal://")}</strong><small>{app.t("settings.windowsUserScope", "Se registra únicamente en HKCU para el usuario actual.")}</small></span>
                         </label>
+                        <!-- 11-12: abrir desde otros programas, administrador, buscador, scripts y terminal predeterminada. -->
+                        <WindowsIntegrationSettings status={windowsIntegration} {draft} onstatus={(next) => (windowsIntegration = next)} />
                         <div class="heading" data-testid="settings-admin">
                             <strong>{app.t("settings.admin", "Permisos de administrador")}</strong>
                             <span>{app.t("settings.adminHint", "WTerminal no necesita ser administrador. Las shells TrustedInstaller de NSudo sí: o se reinicia toda la app como administrador, o gsudo o el sudo de Windows piden el UAC solo para esa pestaña.")}</span>
@@ -3463,6 +3678,13 @@
                         <span>
                             <strong>{app.t("settings.offerProfileUpdate", "Ofrecer guardar en el perfil los ajustes que cambies")}</strong>
                             <small>{app.t("settings.offerProfileUpdateHint", "Al cerrar Ajustes con cambios, si ya tienes un perfil, un aviso ofrece guardarlos en él o en uno nuevo.")}</small>
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-profile-auto-save" bind:checked={draft.profileAutoSave} />
+                        <span>
+                            <strong>{app.t("settings.profileAutoSave", "Guardar mis ajustes en un perfil automático")}</strong>
+                            <small>{app.t("settings.profileAutoSaveHint", "Cada vez que cambias un ajuste, se guarda solo en un perfil fijo de la carpeta de los perfiles: siempre hay una copia de tu configuración más reciente. Tus perfiles van aparte y el aviso de guardar solo cuenta los tuyos.")}</small>
                         </span>
                     </label>
                     <div class="heading">
@@ -3674,26 +3896,6 @@
                     </div>
                 </section>
             {/if}
-
-            <div class="footer">
-                <span class="autosave-state" data-testid="settings-autosave" data-state={autoSaveState} aria-live="polite">
-                    {#if autoSaveState === 'saving' || autoSaveState === 'pending'}
-                        {app.t("settings.autoSaving", "Guardando automáticamente…")}
-                    {:else if autoSaveState === 'error'}
-                        {app.t("settings.autoSaveError", "No se pudo guardar automáticamente.")}
-                    {:else}
-                        {app.t("settings.autoSaved", "Cambios guardados automáticamente")}
-                    {/if}
-                </span>
-                <button
-                    type="button"
-                    class="secondary"
-                    disabled={saving}
-                    onclick={() => { resetDialogOpen = true; }}
-                >
-                    <span data-testid="settings-reset-label">{app.t("settings.reset", "Restablecer")}</span>
-                </button>
-            </div>
         </form>
     {/if}
 </Panel>
@@ -4496,11 +4698,7 @@
     }
 
     .storage-tip .storage-safety span {
-        color: #111;
-    }
-
-    .storage-tip .storage-safety.keep span {
-        color: #fff;
+        color: var(--app-bg);
     }
 
     .store-link:hover {
@@ -4688,35 +4886,20 @@
         padding: 4px 0;
     }
 
+    /* El pie va en el del panel, fuera del scroll (`Panel.svelte`): ya no es
+       sticky ni tapa la franja inferior de la lista. */
     .footer {
-        position: sticky;
-        /* Anula el relleno inferior del scroll: con menos, quedaba una franja
-           bajo el pie por la que se veía pasar el formulario. */
-        bottom: calc(-1 * var(--panel-scroll-bottom, 14px));
         display: flex;
+        flex: 1 1 auto;
+        align-items: center;
         justify-content: flex-end;
         gap: 8px;
-        margin-top: 10px;
-        padding: 9px 4px;
-        border-top: 1px solid var(--border);
-        background: var(--surface);
+        min-width: 0;
     }
 
-    /* El pie sticky va en el flujo del formulario, así que el último control
-       siempre queda encima de él al final del scroll. El margen negativo
-       absorbe el relleno inferior del scroll: sin él, al llegar abajo el pie
-       subía y dejaba una franja vacía debajo. */
-    .settings-form {
-        padding-bottom: 0;
-        margin-bottom: calc(-1 * var(--panel-scroll-bottom, 14px));
-    }
-
-    /* El pie sticky tapa la franja inferior del scroll. Un control al que se
-       llega con Tab quedaba justo debajo del pie, enfocado pero sin verse
-       (la casilla de LTools tras reordenar «Comportamiento»). Este margen hace
-       que el desplazamiento del foco lo deje por encima del pie. */
+    /* Un control al que se llega con Tab no queda pegado al borde de abajo. */
     .settings-form :global(section *) {
-        scroll-margin-bottom: 64px;
+        scroll-margin-bottom: 12px;
     }
 
     /* Al saltar a un apartado desde el índice, su título queda con aire por

@@ -25,8 +25,8 @@ use crate::stream::{ClearSplitter, PtyEvent, Utf8Decoder};
 /// En Windows la app no usa el ConPTY del sistema, sino una `conpty.dll`
 /// propia que va junto al ejecutable: con el backend del sistema la shell
 /// muere al nacer con `STATUS_DLL_INIT_FAILED` en los Windows recortados para
-/// los que está pensada esta terminal. El porqué completo está en la sección
-/// «conpty.dll» del README raíz.
+/// los que está pensada esta terminal. El porqué completo está en
+/// documentacion/uso/instalacion/conpty-dll.md.
 ///
 /// Devuelve la ruta si está donde `portable-pty` la va a buscar. Que falte no
 /// impide arrancar —el sistema puede tener un ConPTY que funcione— pero deja
@@ -113,6 +113,8 @@ pub(crate) struct ReadControl {
     /// Retener la salida hasta este instante o hasta ver tantos saltos de
     /// línea (el Intro de la orden), lo que llegue antes.
     echo_hold: Mutex<Option<(Instant, usize)>>,
+    /// Cuándo se pidió la retención: lo leído antes no es el eco de la orden.
+    echo_hold_requested: Mutex<Instant>,
     /// Lo leído y lo entregado: el aviso de fin espera a que esté todo
     /// entregado ([`OutputActivity::wait_drained`]).
     activity: Arc<OutputActivity>,
@@ -176,15 +178,29 @@ impl ReadControl {
         ReadControl {
             coalesce: AtomicBool::new(coalesce),
             echo_hold: Mutex::new(None),
+            echo_hold_requested: Mutex::new(Instant::now()),
             activity: Arc::new(OutputActivity::new()),
         }
     }
 
     /// La retención pendiente, si sigue en plazo. Se consume: la recoge la
-    /// primera lectura que llega después de pedirla.
-    fn take_echo_hold(&self) -> Option<(Instant, usize)> {
-        let (until, newlines) = self.echo_hold.lock().take()?;
-        (until > Instant::now()).then_some((until, newlines))
+    /// primera lectura hecha (`read_at`) después de pedirla. Una leída antes
+    /// (el repintado del prompt anterior, aún en la cola) no la recoge y se
+    /// entrega como siempre: antes se la llevaba, la retención esperaba a la
+    /// siguiente solo `ECHO_HOLD_GAP` y, con el equipo cargado, Clink tardaba
+    /// más en empezar y la orden llegaba en 10-11 trozos (build 91, 3 de 6).
+    fn take_echo_hold(&self, read_at: Instant) -> Option<(Instant, usize)> {
+        let mut hold = self.echo_hold.lock();
+        let (until, newlines) = (*hold)?;
+        if until <= Instant::now() {
+            *hold = None;
+            return None;
+        }
+        if read_at < *self.echo_hold_requested.lock() {
+            return None;
+        }
+        *hold = None;
+        Some((until, newlines))
     }
 }
 
@@ -207,6 +223,15 @@ enum PtyBackend {
         writer: Mutex<ChildStdin>,
         child: Arc<Mutex<ProcessChild>>,
     },
+    /// Una consola que creó otro y se la traspasó a WTerminal (11-12,
+    /// `terminal/handoff.rs`): las mismas tuberías VT que da ConPTY, pero la
+    /// pseudoconsola es del sistema. El tamaño va por su tubería de señales;
+    /// cerrar la pestaña suelta las tuberías y la consola termina sola.
+    Adopted {
+        writer: Mutex<Option<std::fs::File>>,
+        signal: Mutex<Option<std::fs::File>>,
+        reference: Mutex<Option<std::fs::File>>,
+    },
 }
 
 impl PtySession {
@@ -227,6 +252,16 @@ impl PtySession {
                 writer.write_all(data.as_bytes())?;
                 writer.flush()
             }
+            PtyBackend::Adopted { writer, .. } => match writer.lock().as_mut() {
+                Some(writer) => {
+                    writer.write_all(data.as_bytes())?;
+                    writer.flush()
+                }
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "la consola traspasada ya se cerró",
+                )),
+            },
         }
     }
 
@@ -238,6 +273,15 @@ impl PtySession {
             // puede enviar resize durante el arranque y se ignora solo en el
             // entorno Wine de validación.
             PtyBackend::Pipe { .. } => {}
+            // Sin tubería de señales la consola se queda con su tamaño.
+            PtyBackend::Adopted { signal, .. } => {
+                if let Some(signal) = signal.lock().as_mut() {
+                    signal.write_all(&crate::terminal::handoff::resize_signal(
+                        viewport.cols,
+                        viewport.rows,
+                    ))?;
+                }
+            }
         }
         Ok(())
     }
@@ -263,7 +307,10 @@ impl PtySession {
     /// algo sale antes de tiempo, se entrega igual: nunca se pierde nada,
     /// como mucho se ve como antes.
     pub fn hold_echo(&self, max: Duration, newlines: usize) {
-        *self.control.echo_hold.lock() = Some((Instant::now() + max, newlines.max(1)));
+        let mut hold = self.control.echo_hold.lock();
+        let now = Instant::now();
+        *self.control.echo_hold_requested.lock() = now;
+        *hold = Some((now + max, newlines.max(1)));
     }
 
     /// Vuelve cuando todo lo leído está entregado a la pestaña y la shell lleva
@@ -297,6 +344,17 @@ impl PtySession {
             }
             PtyBackend::Pipe { child, .. } => {
                 let _ = child.lock().kill();
+            }
+            // Como `ClosePseudoConsole`: se sueltan las tuberías y la consola
+            // del sistema cierra a sus clientes.
+            PtyBackend::Adopted {
+                writer,
+                signal,
+                reference,
+            } => {
+                drop(signal.lock().take());
+                drop(writer.lock().take());
+                drop(reference.lock().take());
             }
         }
     }
@@ -577,6 +635,72 @@ where
     })
 }
 
+/// Una consola traspasada (`terminal/handoff.rs`) como sesión de pestaña: la
+/// salida se lee igual que la de ConPTY; la pestaña termina cuando termina el
+/// proceso cliente o, si no se dijo cuál es, cuando la consola cierra su
+/// salida.
+pub fn adopt<E, X>(
+    console: crate::terminal::handoff::AdoptedConsole,
+    viewport: Viewport,
+    mut on_event: E,
+    on_exit: X,
+) -> anyhow::Result<PtySession>
+where
+    E: FnMut(PtyEvent) + Send + 'static,
+    X: FnOnce(Option<i32>) + Send + 'static,
+{
+    let crate::terminal::handoff::AdoptedConsole {
+        input,
+        output,
+        mut signal,
+        reference,
+        client_pid,
+    } = console;
+    // El tamaño de la pestaña desde el primer momento.
+    if let Some(signal) = signal.as_mut() {
+        let _ = signal.write_all(&crate::terminal::handoff::resize_signal(
+            viewport.cols,
+            viewport.rows,
+        ));
+    }
+    // Una consola traspasada usa el ancho exacto, como un programa a
+    // pantalla completa: su salida se agrupa igual.
+    let control = Arc::new(ReadControl::new(true));
+    let reader_control = Arc::clone(&control);
+    let (ended_tx, ended_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("handoff-reader".into())
+        .spawn(move || {
+            read_loop(Box::new(output), &reader_control, &mut on_event);
+            let _ = ended_tx.send(());
+        })?;
+    let activity = Arc::clone(&control.activity);
+    std::thread::Builder::new()
+        .name("handoff-waiter".into())
+        .spawn(move || {
+            let code = match client_pid.and_then(crate::terminal::handoff::wait_for_process) {
+                Some(code) => Some(code),
+                None => {
+                    let _ = ended_rx.recv();
+                    Some(0)
+                }
+            };
+            activity.wait_drained(EXIT_QUIET, EXIT_DRAIN_MAX);
+            on_exit(code);
+        })?;
+    Ok(PtySession {
+        backend: PtyBackend::Adopted {
+            writer: Mutex::new(Some(input)),
+            signal: Mutex::new(signal),
+            reference: Mutex::new(reference),
+        },
+        process_id: client_pid,
+        operation: Mutex::new(()),
+        kill_tree: std::sync::atomic::AtomicBool::new(false),
+        control,
+    })
+}
+
 /// Tras una lectura, cuánto se espera a la siguiente para entregarlas juntas
 /// (solo con [`PtySession::set_coalesce`]). Las de pyreadline3 llegan con 0,2 ms
 /// de hueco medio y 2,5 ms como mucho; un eco suelto solo se retrasa esto.
@@ -617,7 +741,10 @@ where
     let shared = Arc::new(Mutex::new(Some(reader)));
     let for_reader = Arc::clone(&shared);
     let reader_activity = Arc::clone(&control.activity);
-    let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<u8>>(COALESCE_QUEUE_CHUNKS);
+    // Cada lectura, con su hora: la retención del eco solo recoge lo leído
+    // después de pedirla (`ReadControl::take_echo_hold`).
+    let (sender, receiver) =
+        std::sync::mpsc::sync_channel::<(Instant, Vec<u8>)>(COALESCE_QUEUE_CHUNKS);
     let spawned = std::thread::Builder::new()
         .name("pty-read-raw".into())
         .spawn(move || {
@@ -633,7 +760,10 @@ where
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
                         reader_activity.note_read();
-                        if sender.send(buffer[..read].to_vec()).is_err() {
+                        if sender
+                            .send((Instant::now(), buffer[..read].to_vec()))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -650,10 +780,10 @@ where
     let mut decoder = Utf8Decoder::new();
     let mut splitter = ClearSplitter::new();
     let mut batch = Vec::with_capacity(READ_BUFFER_BYTES);
-    while let Ok(first) = receiver.recv() {
+    while let Ok((read_at, first)) = receiver.recv() {
         // Cuántas lecturas van en esta entrega, para el aviso de fin.
         let mut chunks = 1u64;
-        if let Some((_, newlines)) = control.take_echo_hold() {
+        if let Some((_, newlines)) = control.take_echo_hold(read_at) {
             batch.clear();
             batch.extend_from_slice(&first);
             let mut missing = newlines.saturating_sub(count_newlines(&first));
@@ -669,7 +799,7 @@ where
                     break;
                 }
                 match receiver.recv_timeout(ECHO_HOLD_GAP.min(ECHO_HOLD_TOTAL - elapsed)) {
-                    Ok(more) => {
+                    Ok((_, more)) => {
                         chunks += 1;
                         missing = missing.saturating_sub(count_newlines(&more));
                         batch.extend_from_slice(&more);
@@ -695,7 +825,7 @@ where
                 break;
             }
             match receiver.recv_timeout(COALESCE_GAP.min(COALESCE_MAX_DELAY - waited)) {
-                Ok(more) => {
+                Ok((_, more)) => {
                     chunks += 1;
                     batch.extend_from_slice(&more);
                 }
@@ -945,8 +1075,35 @@ mod tests {
             .checked_sub(Duration::from_millis(1))
             .unwrap_or_else(Instant::now);
         *control.echo_hold.lock() = Some((past, 1));
-        assert!(control.take_echo_hold().is_none());
+        assert!(control.take_echo_hold(Instant::now()).is_none());
         assert!(control.echo_hold.lock().is_none());
+    }
+
+    /// Build 91 (3 de 6 con Clink): un trozo leído antes de pedir la
+    /// retención (el repintado del prompt anterior, aún en la cola) se la
+    /// llevaba; la retención esperaba al siguiente solo `ECHO_HOLD_GAP` y la
+    /// orden llegaba en 10-11 entregas. Ese trozo sale como siempre y la
+    /// retención sigue esperando al eco de verdad.
+    #[test]
+    fn lo_leido_antes_de_pedir_la_retencion_no_se_la_lleva() {
+        let control = ReadControl::new(false);
+        let stale = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        let requested = Instant::now();
+        *control.echo_hold_requested.lock() = requested;
+        *control.echo_hold.lock() = Some((requested + Duration::from_secs(5), 1));
+        assert!(control.take_echo_hold(stale).is_none());
+        assert!(
+            control.echo_hold.lock().is_some(),
+            "la retención sigue pendiente"
+        );
+        assert_eq!(
+            control
+                .take_echo_hold(Instant::now())
+                .map(|(_, newlines)| newlines),
+            Some(1)
+        );
+        assert!(control.echo_hold.lock().is_none(), "y ahora sí se consume");
     }
 
     fn redraw_chunks(count: usize) -> std::collections::VecDeque<Vec<u8>> {

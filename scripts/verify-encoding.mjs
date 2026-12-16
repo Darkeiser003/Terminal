@@ -18,7 +18,9 @@ function isTextFile(file) {
 }
 
 function scanSourceFiles(directory = '.') {
-    const ignoredDirectories = new Set(['.git', '.pnpm-store', 'node_modules', 'dist', 'target']);
+    // `.claude`: lo local de Claude Code (ignorado por git), donde viven sus
+    // worktrees, que son otra copia entera del repositorio (11-12).
+    const ignoredDirectories = new Set(['.git', '.claude', '.pnpm-store', 'node_modules', 'dist', 'target']);
     const files = [];
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
         const path = join(directory, entry.name);

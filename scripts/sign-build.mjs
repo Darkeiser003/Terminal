@@ -14,9 +14,12 @@ import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 import { defaultKeysDir, findSigningKeys, run, trustEnv } from './dev-test.mjs';
+import { coverageHeader } from './lib/release-coverage.mjs';
 
-const SIGNABLE = /\.(exe|zip|appimage|deb|rpm|msi|msix|dmg|tar\.gz)$/iu;
+// El informe de la versión (`.html`, con su zip) va firmado con los paquetes.
+const SIGNABLE = /\.(exe|zip|appimage|deb|rpm|msi|msix|dmg|tar\.gz|html)$/iu;
 
 export function parseSignArgs(argv) {
     const options = { files: [] };
@@ -73,7 +76,8 @@ async function main() {
     const lines = [];
     for (const file of files) lines.push(`${await sha256(file)}  ${basename(file)}`);
     const manifest = join(out, 'SHA256SUMS.txt');
-    await writeFile(manifest, `${lines.join('\n')}\n`);
+    // Delante, qué cubre (Windows, Linux o los dos; con informe o sin él).
+    await writeFile(manifest, `${[...coverageHeader(files.map((file) => basename(file))), ...lines].join('\n')}\n`);
     const trust = await trustEnv(keys);
     const env = {
         ...trust,
@@ -91,7 +95,10 @@ async function main() {
     return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/u, '$1'))) {
+// Como en prepare-conpty: `pathToFileURL` codifica igual que import.meta.url.
+// Comparar con `new URL(...).pathname` dejaba `%20` en una ruta con espacios
+// («WTerminal Projects», 28-11) y el script salía con 0 sin firmar nada.
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
     main().then((code) => process.exit(code), (error) => {
         process.stderr.write(`${error.message}\n`);
         process.exit(1);

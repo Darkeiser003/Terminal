@@ -253,6 +253,21 @@ pub fn run() {
     }
     install_async_runtime();
     apply_runtime_argument_overrides();
+    // El contrato público (11-12, `app/open_contract.rs`): `wterminal open|run|
+    // edit|ping|adopt|handoff-launch|integration`, `--open-path` de los menús
+    // y `wterminal://`. Si hay una WTerminal escuchando, la petición va a ella
+    // y esta copia sale; si no, esta abre la ventana con la petición.
+    let (startup_request, startup_adopt) = {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match app::open_contract::parse_cli(&args) {
+            None => (None, None),
+            Some(cli) => match app::external_open::dispatch(cli) {
+                app::external_open::Dispatch::Exit(code) => std::process::exit(code),
+                app::external_open::Dispatch::StartWindow(request) => (Some(request), None),
+                app::external_open::Dispatch::StartWindowAdopt(request) => (None, Some(request)),
+            },
+        }
+    };
     let startup_started = Instant::now();
     let migration_started = Instant::now();
     migrate_local_data();
@@ -279,7 +294,6 @@ pub fn run() {
     if relaunch_elevated_on_start() {
         return;
     }
-    let open_path = commands::open_path_argument();
     let migration_ms = migration_started.elapsed().as_millis();
     system_info::prewarm_hardware_info();
 
@@ -319,8 +333,8 @@ pub fn run() {
     if platform::host().is_windows() && conpty.is_none() {
         // Sin ella la app arranca igual, pero en un Windows recortado las
         // pestañas se quedarán en blanco varios minutos antes de fallar. Ver
-        // La explicación completa se mantiene en la sección «conpty.dll» del
-        // README raíz, junto con los pasos de la build.
+        // La explicación completa se mantiene en
+        // documentacion/uso/instalacion/conpty-dll.md, junto con los pasos de la build.
         log_error!(
             "Falta conpty.dll (junto al ejecutable o embebida en el portable): se usará \
              el ConPTY del sistema, que en algunos Windows no consigue arrancar la shell"
@@ -354,7 +368,7 @@ pub fn run() {
         if path_refresh.changed {
             log_info!(
                 "PATH del proceso actualizado al arrancar",
-                serde_json::json!({ "added": path_refresh.added })
+                serde_json::json!({ "added": path_refresh.added, "removed": path_refresh.removed })
             );
         }
     }
@@ -481,6 +495,14 @@ pub fn run() {
             platform::windows_integration::app_restart_as_admin,
             platform::windows_integration::app_restart_unelevated,
             platform::windows_integration::windows_run_as_admin_set,
+            platform::windows_integration::windows_integration_item_set,
+            platform::windows_integration::windows_default_terminal_settings,
+            platform::windows_integration::windows_sudo_status,
+            platform::windows_integration::windows_sudo_enable,
+            platform::windows_integration::windows_sudo_disable,
+            platform::default_terminal::windows_default_terminal_status,
+            platform::default_terminal::windows_default_terminal_set,
+            platform::default_terminal::windows_default_terminal_set_admin,
             terminal::banner_image::banner_image_read,
             platform::path_integration::path_integration_status,
             toolchain_store::toolchain_store_status,
@@ -629,6 +651,8 @@ pub fn run() {
             state.tabs.attach_app(app.handle());
             // El control de las IA (`wterminal --ctl`, 14-11), si está encendido.
             app::agent_control::start(app.handle().clone());
+            // La tubería de control: otros programas piden pestañas (11-12).
+            app::external_open::start_server(app.handle().clone());
 
             // Lo elegido en la página de componentes del instalador, una vez
             // por usuario y antes de añadirse al PATH de fábrica.
@@ -636,6 +660,26 @@ pub fn run() {
             if let Err(error) = platform::path_integration::ensure_default_enabled() {
                 log_warn!(
                     "No se pudo añadir WTerminal automáticamente al PATH",
+                    serde_json::json!({ "error": error })
+                );
+            }
+            // Terminal predeterminada de Windows: si está encendida y lo
+            // registrado apunta a una copia que ya no existe, se repara con
+            // esta; y se repone el paso del banner si alguien lo quitó.
+            #[cfg(windows)]
+            {
+                let _ = std::thread::Builder::new()
+                    .name("default-terminal-repair".into())
+                    .spawn(platform::default_terminal::repair_at_startup);
+            }
+            // El perfil automático, al día también al arrancar (una
+            // instalación de antes lo tiene sin esperar a cambiar un ajuste).
+            commands::schedule_auto_profile();
+            // Igual con los menús «Abrir con WTerminal», App Paths y
+            // wterminal:// (04-12): de fábrica, salvo que se hayan apagado.
+            if let Err(error) = platform::windows_integration::ensure_default_enabled() {
+                log_warn!(
+                    "No se pudieron activar los menús de WTerminal",
                     serde_json::json!({ "error": error })
                 );
             }
@@ -652,18 +696,33 @@ pub fn run() {
             // prepara aliases y el banner esencial para imprimirlo una sola vez
             // dentro del xterm cuando el frontend confirme el tamaño real.
             let tab_started = Instant::now();
-            match state.default_environment() {
+            // Abierta por el servidor de traspaso (`wterminal adopt --start`):
+            // la primera pestaña es la consola traspasada y no se abre la
+            // shell de siempre. Si no se pudo adoptar, sigue como siempre.
+            let adopted_first = startup_adopt
+                .as_ref()
+                .is_some_and(|request| app::external_open::adopt_at_startup(app.handle(), request));
+            // Abierta con una petición (`wterminal open …`, un menú del
+            // Explorador): la primera pestaña ya nace con su carpeta y, si se
+            // conoce ya, su entorno; lo demás lo termina `apply_startup_request`.
+            let first_env = startup_request
+                .as_ref()
+                .and_then(|request| app::external_open::startup_environment(&state, request))
+                .or_else(|| state.default_environment());
+            match first_env {
+                _ if adopted_first => {}
                 Some(env) => {
-                    let initial_cwd = open_path.as_deref().and_then(|path| {
-                        if path.is_dir() {
-                            Some(path)
-                        } else {
-                            path.parent()
-                        }
-                    });
-                    state
-                        .tabs
-                        .create_tab(&app.handle().clone(), &env, initial_cwd);
+                    let initial_cwd = startup_request
+                        .as_ref()
+                        .and_then(app::external_open::request_directory);
+                    let first =
+                        state
+                            .tabs
+                            .create_tab(&app.handle().clone(), &env, initial_cwd.as_deref());
+                    if let Some(request) = startup_request.clone() {
+                        state.tabs.set_title(&first.id, request.title.as_deref());
+                        app::external_open::apply_startup_request(app.handle().clone(), request);
+                    }
                 }
                 None => log_error!("No se detectó ninguna shell en el sistema"),
             }

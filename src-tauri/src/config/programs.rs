@@ -180,12 +180,121 @@ fn powershell_settings() -> Vec<ProgramSetting> {
         setting(
             "utf8Output",
             "Salida en UTF-8",
-            "Que los programas que lanza PowerShell escriban tildes y símbolos bien (Python, Node, git…).",
+            "Que los programas que lanza PowerShell escriban tildes y símbolos bien (Python, Node, git…), también fuera de WTerminal: en sus pestañas ya va en UTF-8.",
+            SettingKind::Toggle,
+            "false",
+            Vec::new(),
+        ),
+        setting(
+            PS_INTEGRATION_ID,
+            "Perfil .ps1 de WTerminal (Open-WTerminal)",
+            "Carga el perfil propio de WTerminal: Open-WTerminal abre una pestaña (carpeta, shell, orden, administrador con UAC) e Invoke-WTerminalScript ejecuta un script en WTerminal, también desde un PowerShell fuera de WTerminal. WTerminal lo pone al día solo; tu profile.ps1 solo lleva una línea que lo carga.",
             SettingKind::Toggle,
             "false",
             Vec::new(),
         ),
     ]
+}
+
+/// El ajuste que carga el perfil `.ps1` propio de WTerminal (11-12, Romen:
+/// «integración por un perfil .ps1 propio»). El `profile.ps1` del usuario
+/// solo lleva, dentro del bloque de WTerminal, la línea que lo carga; lo
+/// demás vive en un archivo de WTerminal que se reescribe al arrancar.
+pub const PS_INTEGRATION_ID: &str = "wterminalIntegration";
+
+/// Dónde está el perfil `.ps1` de WTerminal.
+pub fn ps_integration_path() -> PathBuf {
+    crate::paths::user_data_dir()
+        .join("integracion")
+        .join("wterminal-profile.ps1")
+}
+
+fn ps_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// El perfil `.ps1` de WTerminal: las funciones que usan el contrato público
+/// (`wterminal open|run`, `app/open_contract.rs`) desde cualquier PowerShell.
+pub fn ps_integration_script() -> String {
+    let exe = std::env::current_exe()
+        .map(|exe| exe.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lines = [
+        "# WTerminal: perfil de integración con PowerShell. Lo genera WTerminal y lo",
+        "# reescribe al arrancar: no lo edites a mano. Lo carga el bloque «WTerminal»",
+        "# de tu profile.ps1 (Ajustes › Programas › PowerShell lo quita).",
+        "# Contrato completo: wterminal help, y la documentación de WTerminal,",
+        "# documentacion/sistema/integracion-con-windows.",
+        "",
+        &format!("$script:WTerminalExe = {}", ps_quote(&exe)),
+        "",
+        "function Get-WTerminalExe {",
+        "    if ($script:WTerminalExe -and (Test-Path -LiteralPath $script:WTerminalExe)) { return $script:WTerminalExe }",
+        "    $found = Get-Command wterminal.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
+        "    if ($found) { return $found.Source }",
+        "    return $null",
+        "}",
+        "",
+        "# Abre una pestaña de WTerminal: en la ventana abierta o en otra (-Window new).",
+        "# -Admin siempre pide el UAC de Windows.",
+        "function Open-WTerminal {",
+        "    [CmdletBinding()]",
+        "    param(",
+        "        [Parameter(Position = 0)][string]$Path = (Get-Location).ProviderPath,",
+        "        [string]$Shell,",
+        "        [string]$Command,",
+        "        [string]$Title,",
+        "        [switch]$Admin,",
+        "        [ValidateSet('auto', 'tab', 'new')][string]$Window = 'auto'",
+        "    )",
+        "    $exe = Get-WTerminalExe",
+        "    if (-not $exe) { Write-Error 'No se encuentra wterminal.exe.'; return }",
+        "    $arguments = @('open', '--cwd', $Path, '--window', $Window)",
+        "    if ($Shell) { $arguments += @('--shell', $Shell) }",
+        "    if ($Command) { $arguments += @('--command', $Command) }",
+        "    if ($Title) { $arguments += @('--title', $Title) }",
+        "    if ($Admin) { $arguments += '--admin' }",
+        "    & $exe @arguments",
+        "}",
+        "",
+        "# Ejecuta un script en una pestaña de WTerminal, con la regla de WTerminal",
+        "# (.bat/.cmd con cmd, .ps1 con PowerShell, .py con Python, .sh con bash…).",
+        "function Invoke-WTerminalScript {",
+        "    [CmdletBinding()]",
+        "    param(",
+        "        [Parameter(Mandatory = $true, Position = 0)][string]$Path,",
+        "        [switch]$Admin,",
+        "        [Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments",
+        "    )",
+        "    $exe = Get-WTerminalExe",
+        "    if (-not $exe) { Write-Error 'No se encuentra wterminal.exe.'; return }",
+        "    $full = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath",
+        "    $call = @('run')",
+        "    if ($Admin) { $call += '--admin' }",
+        "    $call += $full",
+        "    if ($Arguments) { $call += $Arguments }",
+        "    & $exe @call",
+        "}",
+        "",
+    ];
+    lines.join("\r\n")
+}
+
+/// Escribe (o pone al día) el perfil `.ps1` de WTerminal, con BOM para que
+/// Windows PowerShell 5 lea bien las tildes. Devuelve su ruta.
+pub fn write_ps_integration_script() -> Result<PathBuf, String> {
+    let path = ps_integration_path();
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(ps_integration_script().as_bytes());
+    if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
+        return Ok(path);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(&path, bytes)
+        .map_err(|error| format!("No se pudo escribir {}: {error}", path.display()))?;
+    Ok(path)
 }
 
 /// Valores guardados en el bloque del perfil: `# wt:<id>=<valor>`.
@@ -227,9 +336,20 @@ fn powershell_line(id: &str, value: &str) -> Option<String> {
         "bellStyle" if matches!(value, "None" | "Visual" | "Audible") => {
             Some(psrl(&format!("-BellStyle {value}")))
         }
+        // Sin BOM, como las pestañas de WTerminal (`aliases.rs`): con
+        // `[Text.Encoding]::UTF8`, Windows PowerShell 5 ponía un BOM delante
+        // de lo que se pasa por tubería a otro programa.
         "utf8Output" if value == "true" => Some(
-            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8".to_string(),
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Text.UTF8Encoding]::new($false)".to_string(),
         ),
+        // La única línea que va al perfil del usuario: carga el de WTerminal
+        // si existe (tras desinstalar, no hace nada).
+        PS_INTEGRATION_ID if value == "true" => {
+            let path = ps_quote(&ps_integration_path().to_string_lossy());
+            Some(format!(
+                "if (Test-Path -LiteralPath {path}) {{ . {path} }}"
+            ))
+        }
         _ => None,
     }
 }
@@ -255,6 +375,22 @@ pub fn profile_with_block(profile: &str, values: &BTreeMap<String, String>) -> S
             outside.replace_range(start..end, "");
         }
     }
+    let Some(block) = block_text(values, newline) else {
+        return outside;
+    };
+    let mut result = outside.trim_end_matches(['\r', '\n']).to_string();
+    if !result.is_empty() {
+        result.push_str(newline);
+        result.push_str(newline);
+    }
+    result.push_str(&block);
+    result.push_str(newline);
+    result
+}
+
+/// El bloque de WTerminal con sus marcas, sin el salto final. Sin ningún
+/// valor válido, ninguno.
+fn block_text(values: &BTreeMap<String, String>, newline: &str) -> Option<String> {
     let lines: Vec<String> = values
         .iter()
         .filter_map(|(id, value)| {
@@ -262,22 +398,38 @@ pub fn profile_with_block(profile: &str, values: &BTreeMap<String, String>) -> S
         })
         .collect();
     if lines.is_empty() {
-        return outside;
+        return None;
     }
-    let mut result = outside.trim_end_matches(['\r', '\n']).to_string();
-    if !result.is_empty() {
-        result.push_str(newline);
-        result.push_str(newline);
-    }
-    result.push_str(PROFILE_BLOCK_START);
-    result.push_str(newline);
+    let mut block = String::from(PROFILE_BLOCK_START);
+    block.push_str(newline);
     for line in lines {
-        result.push_str(&line);
-        result.push_str(newline);
+        block.push_str(&line);
+        block.push_str(newline);
     }
-    result.push_str(PROFILE_BLOCK_END);
-    result.push_str(newline);
-    result
+    block.push_str(PROFILE_BLOCK_END);
+    Some(block)
+}
+
+/// El perfil con el bloque de WTerminal reescrito, en su sitio, con las
+/// órdenes de esta versión para los mismos valores. `None` si no hay bloque o
+/// ya está al día. 07-12: «Salida en UTF-8» dejaba `[Text.Encoding]::UTF8`
+/// (con BOM) en los perfiles; al arrancar se cambia sin que el usuario tenga
+/// que volver a marcar la casilla.
+pub fn refreshed_profile(profile: &str) -> Option<String> {
+    let start = profile.find(PROFILE_BLOCK_START)?;
+    let end = start + profile[start..].find(PROFILE_BLOCK_END)? + PROFILE_BLOCK_END.len();
+    let newline = if profile.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let block = block_text(&profile_block_values(profile), newline)?;
+    if profile[start..end] == block {
+        return None;
+    }
+    let mut next = profile.to_string();
+    next.replace_range(start..end, &block);
+    Some(next)
 }
 
 /// `profile.ps1` de «todos los hosts» del usuario: Windows PowerShell 5 en
@@ -608,6 +760,11 @@ mod system {
                     values.insert(id.to_string(), value.to_string());
                 }
                 let next = profile_with_block(&current, &values);
+                // El perfil de WTerminal tiene que existir antes que la
+                // línea que lo carga.
+                if values.get(PS_INTEGRATION_ID).map(String::as_str) == Some("true") {
+                    write_ps_integration_script()?;
+                }
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                 }
@@ -640,10 +797,52 @@ mod system {
             other => super::super::programs_more::write(other, id, value),
         }
     }
+
+    /// Pone al día el bloque de WTerminal en los dos `profile.ps1`
+    /// ([`refreshed_profile`]). Un perfil sin bloque no se toca.
+    pub fn refresh_profile_blocks() {
+        for pwsh in [false, true] {
+            let Some(path) = powershell_profile_path(pwsh) else {
+                continue;
+            };
+            let Ok(current) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // El perfil .ps1 de WTerminal, al día con este ejecutable.
+            if profile_block_values(&current)
+                .get(PS_INTEGRATION_ID)
+                .map(String::as_str)
+                == Some("true")
+            {
+                if let Err(error) = write_ps_integration_script() {
+                    crate::log_warn!(
+                        "No se pudo poner al día el perfil .ps1 de WTerminal",
+                        serde_json::json!({ "error": error })
+                    );
+                }
+            }
+            let Some(next) = refreshed_profile(&current) else {
+                continue;
+            };
+            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            bytes.extend_from_slice(next.trim_start_matches('\u{feff}').as_bytes());
+            match std::fs::write(&path, bytes) {
+                Ok(()) => crate::log_info!(
+                    "Bloque de WTerminal del perfil de PowerShell puesto al día",
+                    serde_json::json!({ "profile": path.display().to_string() })
+                ),
+                Err(error) => crate::log_warn!(
+                    "No se pudo poner al día el bloque del perfil de PowerShell",
+                    serde_json::json!({ "profile": path.display().to_string(), "error": error.to_string() })
+                ),
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod system {
+    pub fn refresh_profile_blocks() {}
     pub fn program_available(_id: &str) -> bool {
         false
     }
@@ -661,10 +860,25 @@ mod system {
 /// telemetría). Cada uno UNA vez y solo si el usuario no lo tenía puesto: si
 /// luego lo cambia, no se vuelve a tocar. Se apaga con
 /// `applyProgramDefaults` (casilla en Ajustes › Programas).
+///
+/// 07-12 (Romen, que las ponía a mano en su equipo): salida en UTF-8 en
+/// Windows PowerShell 5 y PowerShell 7 (las pestañas de WTerminal ya van en
+/// UTF-8; esto es para PowerShell fuera de ella), el modo UTF-8 de Python (lo
+/// que Python 3.15 trae de serie, PEP 686) y las rutas largas de Git
+/// (`node_modules` profundos). Los demás ajustes de Git cambian cómo se
+/// trabaja (rebase, ramas, limpieza) y se quedan como estén.
 pub const RECOMMENDED: &[(&str, &str, &str)] = &[
     ("gitbash", "completionIgnoreCase", "true"),
     ("npm", "fund", "false"),
     ("winget", "telemetry.disable", "true"),
+    ("powershell", "utf8Output", "true"),
+    ("pwsh", "utf8Output", "true"),
+    ("python", "PYTHONUTF8", "true"),
+    ("git", "core.longpaths", "true"),
+    // 11-12: el perfil .ps1 de WTerminal (Open-WTerminal) es la vía de
+    // integración con PowerShell; como los demás, una vez y si no estaba.
+    ("powershell", PS_INTEGRATION_ID, "true"),
+    ("pwsh", PS_INTEGRATION_ID, "true"),
 ];
 
 fn applied_path() -> PathBuf {
@@ -779,6 +993,9 @@ fn patch_cache(updated: &[ProgramSection]) {
 /// la pestaña Programas abre ya al día.
 pub fn warm_up() {
     std::thread::sleep(std::time::Duration::from_secs(45));
+    // Es el bloque de WTerminal, no una preferencia: se pone al día aunque
+    // los recomendados estén apagados.
+    system::refresh_profile_blocks();
     apply_recommended();
     let _ = list();
 }
@@ -937,7 +1154,78 @@ mod tests {
     fn un_perfil_vacio_solo_lleva_el_bloque() {
         let with = profile_with_block("", &values(&[("utf8Output", "true")]));
         assert!(with.starts_with(PROFILE_BLOCK_START));
-        assert!(with.contains("[Console]::OutputEncoding = [Text.Encoding]::UTF8"));
+        // UTF-8 sin BOM, como las pestañas de WTerminal.
+        assert!(with.contains("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)"));
+        assert!(!with.contains("[Text.Encoding]::UTF8"));
+    }
+
+    /// 07-12: el bloque escrito por una versión anterior («Salida en UTF-8»
+    /// con BOM) se reescribe en su sitio al arrancar, sin tocar lo de fuera ni
+    /// cambiar los valores; uno al día, o un perfil sin bloque, se deja.
+    #[test]
+    fn el_bloque_antiguo_del_perfil_se_pone_al_dia_en_su_sitio() {
+        let old = format!(
+            "Import-Module posh-git\r\n\r\n{PROFILE_BLOCK_START}\r\n# wt:utf8Output=true\r\n[Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8\r\n{PROFILE_BLOCK_END}\r\nSet-Alias ll Get-ChildItem\r\n"
+        );
+        let next = refreshed_profile(&old).expect("el bloque antiguo se reescribe");
+        assert!(next.starts_with("Import-Module posh-git\r\n\r\n"));
+        assert!(next.ends_with(&format!(
+            "{PROFILE_BLOCK_END}\r\nSet-Alias ll Get-ChildItem\r\n"
+        )));
+        assert!(next.contains("[Text.UTF8Encoding]::new($false)"));
+        assert!(!next.contains("[Text.Encoding]::UTF8"));
+        assert_eq!(profile_block_values(&next), profile_block_values(&old));
+        assert_eq!(refreshed_profile(&next), None);
+        assert_eq!(refreshed_profile("Import-Module posh-git\r\n"), None);
+    }
+
+    /// 07-12: los recomendados nuevos (UTF-8 de PowerShell y Python, rutas
+    /// largas de Git) están, y la coautoría de Claude no: declarar que un
+    /// commit lo hizo una IA lo decide cada usuario.
+    #[test]
+    fn los_recomendados_incluyen_utf8_y_rutas_largas_y_no_tocan_la_coautoria() {
+        for expected in [
+            ("powershell", "utf8Output", "true"),
+            ("pwsh", "utf8Output", "true"),
+            ("python", "PYTHONUTF8", "true"),
+            ("git", "core.longpaths", "true"),
+        ] {
+            assert!(RECOMMENDED.contains(&expected), "{expected:?}");
+        }
+        assert!(!RECOMMENDED
+            .iter()
+            .any(|(program, _, _)| *program == "claude"));
+    }
+
+    /// 11-12: el perfil .ps1 propio es la vía de integración. Al profile.ps1
+    /// del usuario solo va la línea que lo carga, protegida con Test-Path.
+    #[test]
+    fn el_perfil_de_wterminal_se_carga_con_una_sola_linea() {
+        let with = profile_with_block(
+            "Import-Module posh-git\r\n",
+            &values(&[(PS_INTEGRATION_ID, "true"), ("utf8Output", "true")]),
+        );
+        let path = ps_integration_path().to_string_lossy().into_owned();
+        let line = format!("if (Test-Path -LiteralPath '{path}') {{ . '{path}' }}");
+        assert!(with.contains(&line), "{with}");
+        assert_eq!(with.matches("wterminal-profile.ps1").count(), 2);
+        assert!(powershell_line(PS_INTEGRATION_ID, "false").is_none());
+        assert!(valid_value("powershell", PS_INTEGRATION_ID, "true").is_ok());
+        assert!(valid_value("pwsh", PS_INTEGRATION_ID, "quizá").is_err());
+        assert!(RECOMMENDED.contains(&("powershell", PS_INTEGRATION_ID, "true")));
+        assert!(RECOMMENDED.contains(&("pwsh", PS_INTEGRATION_ID, "true")));
+        let script = ps_integration_script();
+        for expected in [
+            "function Open-WTerminal",
+            "function Invoke-WTerminalScript",
+            "@('open', '--cwd', $Path, '--window', $Window)",
+            "$arguments += '--admin'",
+            "$call = @('run')",
+            "Get-Command wterminal.exe",
+        ] {
+            assert!(script.contains(expected), "{expected}");
+        }
+        assert!(script.contains("\r\n") && !script.contains("\r\r"));
     }
 
     #[test]

@@ -38,6 +38,9 @@ const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
 /// Lo que necesita la terminal para usar su propio ConPTY.
 pub const CONPTY_FILES: [&str; 2] = ["conpty.dll", "OpenConsole.exe"];
+/// El proxy COM del traspaso de consolas (terminal predeterminada de Windows,
+/// `platform/default_terminal.rs`). Se saca solo si se usa.
+pub const HANDOFF_FILES: [&str; 1] = ["WTerminalHandoffProxy.dll"];
 /// Instalador de WebView2 que se ejecuta solo si falta el runtime.
 pub const WEBVIEW2_INSTALLER: &str = "MicrosoftEdgeWebView2Setup.exe";
 

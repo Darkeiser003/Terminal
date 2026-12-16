@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::i18n::Translator;
 use crate::projects::gh_cli::{self, GhResult};
 use crate::projects::gh_manage::{clean_body, valid_ref_name};
 
@@ -23,6 +24,13 @@ const MAX_MESSAGE_CHARS: usize = 5_000;
 /// Git nunca pregunta: sin terminal ni ventanas de credenciales.
 const GIT_ENVIRONMENT: [(&str, &str); 2] =
     [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")];
+
+/// Los mensajes de Proyectos salen en el idioma de la interfaz (13-12:
+/// salían en español en los 15). El error que da git tal cual no se traduce:
+/// es la salida de un programa.
+fn tr() -> Translator {
+    Translator::new(&crate::i18n::active_language())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,7 +104,10 @@ fn parse_branch_header(header: &str, status: &mut LocalGitStatus) {
 pub fn commit_message(message: &str) -> Result<String, String> {
     let message = clean_body(message, MAX_MESSAGE_CHARS);
     if message.is_empty() {
-        return Err("Escribe un mensaje para el commit.".into());
+        return Err(tr().t(
+            "git.local.messageRequired",
+            "Escribe un mensaje para el commit.",
+        ));
     }
     Ok(message)
 }
@@ -125,7 +136,11 @@ impl BranchAction {
 pub fn branch_args(action: BranchAction, name: &str) -> Result<Vec<String>, String> {
     let name = name.trim();
     if !valid_ref_name(name) {
-        return Err(format!("Nombre de rama no válido: {name}"));
+        return Err(tr().tp(
+            "git.local.invalidBranch",
+            &[("name", name.to_string())],
+            "Nombre de rama no válido: {name}",
+        ));
     }
     let args: &[&str] = match action {
         BranchAction::Create => &["switch", "-c"],
@@ -143,9 +158,16 @@ fn git(path: &Path, args: &[String]) -> Result<String, String> {
     let path = path.to_string_lossy().into_owned();
     let mut full: Vec<&str> = vec!["-C", &path];
     full.extend(args.iter().map(String::as_str));
-    let output =
+    // Lo pide el usuario en Proyectos: sin esperar turno de las sondas.
+    let output = crate::process::interactive(|| {
         crate::process::run_with_timeout_capture("git", &full, GIT_TIMEOUT, &GIT_ENVIRONMENT)
-            .ok_or_else(|| "git no respondió a tiempo (¿está instalado?).".to_string())?;
+    })
+    .ok_or_else(|| {
+        tr().t(
+            "git.local.timeout",
+            "git no respondió a tiempo (¿está instalado?).",
+        )
+    })?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     if output.status.success() {
         return Ok(stdout);
@@ -191,18 +213,22 @@ pub fn commit_at(path: &Path, message: &str) -> GhResult {
         return failed(error);
     }
     match git(path, &["commit".to_string(), "-m".to_string(), message]) {
-        Ok(_) => done("Commit hecho. Súbelo con «Subir (push)»."),
+        Ok(_) => done(tr().t(
+            "git.local.committed",
+            "Commit hecho. Súbelo con «Subir (push)».",
+        )),
         Err(error)
             if error.contains("nothing to commit") || error.contains("nada para hacer commit") =>
         {
-            failed("No hay cambios que guardar.")
+            failed(tr().t("git.local.nothingToCommit", "No hay cambios que guardar."))
         }
         Err(error)
             if error.contains("user.email") || error.contains("Please tell me who you are") =>
         {
-            failed(
+            failed(tr().t(
+                "git.local.identityMissing",
                 "git no sabe quién eres: configura user.name y user.email (git config --global).",
-            )
+            ))
         }
         Err(error) => failed(error),
     }
@@ -214,11 +240,25 @@ pub fn branch_at(path: &Path, action: BranchAction, name: &str) -> GhResult {
         Err(error) => return failed(error),
     };
     match git(path, &args) {
-        Ok(_) => done(match action {
-            BranchAction::Create => format!("Rama {} creada; ahora estás en ella.", name.trim()),
-            BranchAction::Switch => format!("Ahora estás en {}.", name.trim()),
-            BranchAction::Delete => format!("Rama {} borrada.", name.trim()),
-        }),
+        Ok(_) => {
+            let t = tr();
+            let values = [("name", name.trim().to_string())];
+            done(match action {
+                BranchAction::Create => t.tp(
+                    "git.local.branchCreated",
+                    &values,
+                    "Rama {name} creada; ahora estás en ella.",
+                ),
+                BranchAction::Switch => t.tp(
+                    "git.local.branchSwitched",
+                    &values,
+                    "Ahora estás en {name}.",
+                ),
+                BranchAction::Delete => {
+                    t.tp("git.local.branchDeleted", &values, "Rama {name} borrada.")
+                }
+            })
+        }
         Err(error) => failed(error),
     }
 }
@@ -242,15 +282,28 @@ fn done(message: impl Into<String>) -> GhResult {
 /// La copia local de un repositorio de la cuenta, si está clonada.
 pub fn local_clone(full_name: &str) -> Result<PathBuf, String> {
     let repository = gh_cli::own(full_name)
-        .ok_or_else(|| "El repositorio no está en el listado de tu cuenta.".to_string())?
+        .ok_or_else(|| {
+            tr().t(
+                "git.local.notInAccount",
+                "El repositorio no está en el listado de tu cuenta.",
+            )
+        })?
         .repository;
     let state = crate::projects::github::local_repository_state(
         &crate::projects::github::projects_folder(),
         &repository,
     )
-    .ok_or_else(|| "No se pudo resolver su carpeta.".to_string())?;
+    .ok_or_else(|| {
+        tr().t(
+            "git.local.folderUnresolved",
+            "No se pudo resolver su carpeta.",
+        )
+    })?;
     if !state.repository_exists {
-        return Err("Todavía no está clonado: pulsa «Clonar» primero.".into());
+        return Err(tr().t(
+            "git.local.notCloned",
+            "Todavía no está clonado: pulsa «Clonar» primero.",
+        ));
     }
     Ok(PathBuf::from(state.local_path))
 }
@@ -259,7 +312,7 @@ pub fn local_clone(full_name: &str) -> Result<PathBuf, String> {
 pub async fn git_local_status(full_name: String) -> Result<LocalGitStatus, String> {
     tauri::async_runtime::spawn_blocking(move || status_at(&local_clone(&full_name)?))
         .await
-        .unwrap_or_else(|_| Err("git no terminó.".to_string()))
+        .unwrap_or_else(|_| Err(tr().t("git.local.unfinished", "git no terminó.")))
 }
 
 /// La carpeta de un repositorio de Descargados, clonado o importado. Sale de la
@@ -273,7 +326,12 @@ fn downloaded_path(full_name: &str) -> Result<PathBuf, String> {
         .chain(crate::projects::github::list_imported_repositories())
         .find(|local| local.full_name.eq_ignore_ascii_case(full_name))
         .map(|local| PathBuf::from(local.path))
-        .ok_or_else(|| "El repositorio ya no está en Descargados.".to_string())
+        .ok_or_else(|| {
+            tr().t(
+                "git.local.notDownloaded",
+                "El repositorio ya no está en Descargados.",
+            )
+        })
 }
 
 /// Estado de Git de un repositorio de Descargados, para verlos todos de un
@@ -282,7 +340,7 @@ fn downloaded_path(full_name: &str) -> Result<PathBuf, String> {
 pub async fn git_downloaded_status(full_name: String) -> Result<LocalGitStatus, String> {
     tauri::async_runtime::spawn_blocking(move || status_at(&downloaded_path(&full_name)?))
         .await
-        .unwrap_or_else(|_| Err("git no terminó.".to_string()))
+        .unwrap_or_else(|_| Err(tr().t("git.local.unfinished", "git no terminó.")))
 }
 
 #[tauri::command]
@@ -292,20 +350,23 @@ pub async fn git_local_commit(full_name: String, message: String) -> GhResult {
         Err(error) => failed(error),
     })
     .await
-    .unwrap_or_else(|_| failed("git no terminó."))
+    .unwrap_or_else(|_| failed(tr().t("git.local.unfinished", "git no terminó.")))
 }
 
 #[tauri::command]
 pub async fn git_local_branch(full_name: String, action: String, name: String) -> GhResult {
     let Some(action) = BranchAction::parse(&action) else {
-        return failed("Acción de rama desconocida.");
+        return failed(tr().t(
+            "git.local.unknownBranchAction",
+            "Acción de rama desconocida.",
+        ));
     };
     tauri::async_runtime::spawn_blocking(move || match local_clone(&full_name) {
         Ok(path) => branch_at(&path, action, &name),
         Err(error) => failed(error),
     })
     .await
-    .unwrap_or_else(|_| failed("git no terminó."))
+    .unwrap_or_else(|_| failed(tr().t("git.local.unfinished", "git no terminó.")))
 }
 
 #[cfg(test)]

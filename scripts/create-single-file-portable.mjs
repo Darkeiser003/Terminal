@@ -23,6 +23,9 @@ const FORMAT = 1;
 export const EMBEDDED_FILES = [
     { name: 'conpty.dll', required: true },
     { name: 'OpenConsole.exe', required: true },
+    // El proxy COM de la terminal predeterminada de Windows: lo compila la build
+    // de Windows (scripts/build-handoff-proxy.mjs); la cruzada no lo tiene.
+    { name: 'WTerminalHandoffProxy.dll', required: false },
     // Solo en las builds `-WebView2 Offline`: de serie, si falta WebView2, el
     // portable usa uno junto al .exe o lo descarga de Microsoft.
     { name: 'MicrosoftEdgeWebView2Setup.exe', required: false },

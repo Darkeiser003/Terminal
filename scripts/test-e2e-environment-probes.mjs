@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
+    elevationIsSilent,
     environmentProbe,
     languageIdForEnvironment,
     parseWslDistroList,
@@ -127,8 +128,8 @@ for (const id of ['nu', 'xonsh', 'elvish']) {
     }, `${id}: debe esperar el prompt de su REPL y no el banner POSIX`);
 }
 for (const [id, reasonPart] of [
-    ['nsudo:cmd', 'runner E2E elevado'],
-    ['nsudo:powershell', 'runner E2E elevado'],
+    ['nsudo:cmd', 'UAC'],
+    ['nsudo:powershell', 'UAC'],
     ['gsudo:cmd', 'UAC'],
     ['gsudo:powershell', 'UAC'],
     ['adb:DEVICE-1', 'dispositivo real'],
@@ -148,11 +149,24 @@ for (const [id, shellCommand] of [
     ['nsudo:powershell', (marker) => `whoami /user; echo ${marker}`],
 ]) {
     const marker = safeEnvironmentMarker(id);
-    const probe = environmentProbe({ id }, marker, { allowNsudo: true });
-    assert.equal(probe.kind, 'shell', `${id}: runner elevado ejecuta la shell TrustedInstaller`);
+    const probe = environmentProbe({ id }, marker, { allowElevated: true });
+    assert.equal(probe.kind, 'shell', `${id}: donde elevar no pregunta, se abre la shell TrustedInstaller`);
     assert.equal(probe.command, shellCommand(marker), `${id}: sonda inocua comprueba identidad y salida`);
     assert.equal(probe.expectedIdentity, 'TrustedInstaller');
 }
+// 14-12: gsudo también se prueba donde elevar no pregunta, y tiene que dar
+// administrador (ALTO), no solo abrirse.
+for (const id of ['gsudo:cmd', 'gsudo:powershell']) {
+    const marker = safeEnvironmentMarker(id);
+    const probe = environmentProbe({ id }, marker, { allowElevated: true });
+    assert.equal(probe.kind, 'shell', `${id}: donde elevar no pregunta, se abre`);
+    assert.equal(probe.expectedIdentity, `${marker}_ALTO`);
+    assert(!probe.command.includes(`${marker}_ALTO`), `${id}: el eco de la orden no puede pasar por la respuesta`);
+}
+assert.equal(elevationIsSilent({ isAdminMember: true, enableLua: 1, consentPromptBehaviorAdmin: 0 }), true, 'el equipo de pruebas: eleva sin preguntar');
+assert.equal(elevationIsSilent({ isAdminMember: true, enableLua: 1, consentPromptBehaviorAdmin: 5 }), false, 'Windows de serie: pregunta');
+assert.equal(elevationIsSilent({ isAdminMember: true, enableLua: 0, consentPromptBehaviorAdmin: 5 }), true, 'UAC apagado');
+assert.equal(elevationIsSilent({ isAdminMember: false, enableLua: 1, consentPromptBehaviorAdmin: 0 }), false, 'sin ser administrador pediría credenciales');
 assert.match(safeEnvironmentMarker('wsl:Ubuntu:lang:python'), /^LTERMINAL_ENV_WSL_UBUNTU_LANG_PYTHON$/);
 assert.match(safeEnvironmentMarker('..\n'), /^LTERMINAL_ENV_UNKNOWN$/);
 assert.equal(environmentProbe({ id: 'fish' }, 'bad marker').kind, 'skip');

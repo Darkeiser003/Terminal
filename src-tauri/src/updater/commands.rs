@@ -79,13 +79,20 @@ fn local_status(app: &AppHandle) -> UpdateStatus {
     }
 }
 
+/// Los mensajes que ve la persona salen en el idioma de la interfaz (13-12:
+/// salían en español en los 15). El detalle técnico de una comprobación honda
+/// (firma, hash, contenido del paquete) va tal cual detrás de su frase.
+fn tr() -> crate::i18n::Translator {
+    crate::i18n::Translator::new(&crate::i18n::active_language())
+}
+
 /// Selecciona el paquete de esta plataforma y autentica el manifiesto que lo
 /// describe. La comprobación automática descarga solo los dos archivos pequeños
 /// de metadatos; el paquete se baja únicamente cuando la persona pulsa
 /// «Actualizar» y vuelve a pasar la verificación SHA-256 antes de instalarse.
 fn verified_release_manifest(release: &Release) -> Result<(&Asset, Vec<u8>), String> {
     if release.prerelease || stable_release_core(&release.tag).is_none() {
-        return Err("La última publicación es una versión preliminar; no se ofrecerá como actualización estable.".into());
+        return Err(tr().t("update.err.prerelease", "La última publicación es una versión preliminar; no se ofrecerá como actualización estable."));
     }
     let names: Vec<&str> = release
         .assets
@@ -93,44 +100,57 @@ fn verified_release_manifest(release: &Release) -> Result<(&Asset, Vec<u8>), Str
         .map(|asset| asset.name.as_str())
         .collect();
     let name = self_update::asset_for_platform(&names).ok_or_else(|| {
-        format!(
-            "La release {} no trae ningún paquete para esta plataforma.",
-            release.tag
+        tr().tp(
+            "update.err.noPackage",
+            &[("tag", release.tag.clone())],
+            "La release {tag} no trae ningún paquete para esta plataforma.",
         )
     })?;
     let asset = release
         .assets
         .iter()
         .find(|asset| asset.name == name)
-        .ok_or_else(|| "El adjunto elegido ya no está en la release.".to_string())?;
+        .ok_or_else(|| {
+            tr().t(
+                "update.err.assetGone",
+                "El adjunto elegido ya no está en la release.",
+            )
+        })?;
     if !safe_asset_file_name(&asset.name) {
-        return Err("El nombre del paquete publicado no es un nombre de archivo seguro.".into());
+        return Err(tr().t(
+            "update.err.unsafeName",
+            "El nombre del paquete publicado no es un nombre de archivo seguro.",
+        ));
     }
     if !asset_matches_release_version(&asset.name, &release.tag) {
-        return Err("El nombre del paquete no coincide con la versión de la release; no se ofrecerá por seguridad.".into());
+        return Err(tr().t("update.err.nameMismatch", "El nombre del paquete no coincide con la versión de la release; no se ofrecerá por seguridad."));
     }
     let manifest_asset = release
         .assets
         .iter()
         .find(|asset| asset.name == "SHA256SUMS.txt")
         .ok_or_else(|| {
-            "La release no publica SHA256SUMS.txt; por seguridad no se ofrecerá.".to_string()
+            tr().t(
+                "update.err.noSums",
+                "La release no publica SHA256SUMS.txt; por seguridad no se ofrecerá.",
+            )
         })?;
     let signature_asset = release
         .assets
         .iter()
         .find(|asset| asset.name == "SHA256SUMS.txt.sig")
         .ok_or_else(|| {
-            "La release no publica la firma de SHA256SUMS.txt; por seguridad no se ofrecerá."
-                .to_string()
+            tr().t(
+                "update.err.noSumsSig",
+                "La release no publica la firma de SHA256SUMS.txt; por seguridad no se ofrecerá.",
+            )
         })?;
     let ssh_signature_asset = release
         .assets
         .iter()
         .find(|asset| asset.name == "SHA256SUMS.txt.sshsig")
         .ok_or_else(|| {
-            "La release no publica la firma SSHSIG de SHA256SUMS.txt; por seguridad no se ofrecerá."
-                .to_string()
+            tr().t("update.err.noSumsSshsig", "La release no publica la firma SSHSIG de SHA256SUMS.txt; por seguridad no se ofrecerá.")
         })?;
 
     let manifest = crate::commands_projects::download_asset_bytes_limited(
@@ -138,23 +158,50 @@ fn verified_release_manifest(release: &Release) -> Result<(&Asset, Vec<u8>), Str
         RELEASE_MANIFEST_MAX_BYTES,
         RELEASE_METADATA_TIMEOUT,
     )
-    .map_err(|error| format!("No se pudo descargar el manifiesto de checksums: {error}"))?;
+    .map_err(|error| {
+        tr().tp(
+            "update.err.sumsDownload",
+            &[("error", error.to_string())],
+            "No se pudo descargar el manifiesto de checksums: {error}",
+        )
+    })?;
     let signature = crate::commands_projects::download_asset_bytes_limited(
         &signature_asset.download_url,
         RELEASE_SIGNATURE_MAX_BYTES,
         RELEASE_METADATA_TIMEOUT,
     )
-    .map_err(|error| format!("No se pudo descargar la firma de la release: {error}"))?;
+    .map_err(|error| {
+        tr().tp(
+            "update.err.sigDownload",
+            &[("error", error.to_string())],
+            "No se pudo descargar la firma de la release: {error}",
+        )
+    })?;
     let ssh_signature = crate::commands_projects::download_asset_bytes_limited(
         &ssh_signature_asset.download_url,
         16 * 1024,
         RELEASE_METADATA_TIMEOUT,
     )
-    .map_err(|error| format!("No se pudo descargar la firma SSH de la release: {error}"))?;
+    .map_err(|error| {
+        tr().tp(
+            "update.err.sshsigDownload",
+            &[("error", error.to_string())],
+            "No se pudo descargar la firma SSH de la release: {error}",
+        )
+    })?;
 
-    security::verify_signature(&manifest, &signature)?;
-    security::verify_ssh_signature(&manifest, &ssh_signature)?;
-    security::manifest_checksum(&manifest, &asset.name)?;
+    // El detalle de estas tres es técnico (firma, formato del manifiesto):
+    // va tal cual detrás de la frase traducida.
+    let verification = |detail: String| {
+        tr().tp(
+            "update.err.verification",
+            &[("detail", detail)],
+            "La verificación de seguridad de la actualización falló: {detail}",
+        )
+    };
+    security::verify_signature(&manifest, &signature).map_err(verification)?;
+    security::verify_ssh_signature(&manifest, &ssh_signature).map_err(verification)?;
+    security::manifest_checksum(&manifest, &asset.name).map_err(verification)?;
     Ok((asset, manifest))
 }
 
@@ -268,7 +315,12 @@ pub fn check(app: &AppHandle) -> UpdateStatus {
     let release = match client().latest_release(&repo) {
         Ok((Some(release), _)) => release,
         Ok((None, _)) => {
-            status.error = Some("El repositorio todavía no ha publicado releases.".to_string());
+            status.error = Some(
+                crate::i18n::Translator::new(&crate::i18n::active_language()).t(
+                    "update.noReleases",
+                    "El repositorio todavía no ha publicado releases.",
+                ),
+            );
             return status;
         }
         Err(error) => {
@@ -404,11 +456,20 @@ fn extract(archive: &Path, into: &Path) -> Result<(), String> {
         ],
         EXTRACT_TIMEOUT,
     )
-    .ok_or("No se pudo ejecutar tar para extraer la actualización.")?;
+    .ok_or_else(|| {
+        tr().t(
+            "update.err.tarMissing",
+            "No se pudo ejecutar tar para extraer la actualización.",
+        )
+    })?;
     if !salida.status.success() {
-        return Err(format!(
-            "La extracción falló: {}",
-            String::from_utf8_lossy(&salida.stderr).trim()
+        return Err(tr().tp(
+            "update.err.extractFailed",
+            &[(
+                "detail",
+                String::from_utf8_lossy(&salida.stderr).trim().to_string(),
+            )],
+            "La extracción falló: {detail}",
         ));
     }
     Ok(())
@@ -423,11 +484,22 @@ fn make_appimage_executable(path: &Path) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
 
         let mut permissions = std::fs::metadata(path)
-            .map_err(|error| format!("No se pudieron leer los permisos del AppImage: {error}"))?
+            .map_err(|error| {
+                tr().tp(
+                    "update.err.appimagePerms",
+                    &[("error", error.to_string())],
+                    "No se pudieron leer los permisos del AppImage: {error}",
+                )
+            })?
             .permissions();
         permissions.set_mode(0o755);
-        std::fs::set_permissions(path, permissions)
-            .map_err(|error| format!("No se pudo habilitar la ejecución del AppImage: {error}"))?;
+        std::fs::set_permissions(path, permissions).map_err(|error| {
+            tr().tp(
+                "update.err.appimageExec",
+                &[("error", error.to_string())],
+                "No se pudo habilitar la ejecución del AppImage: {error}",
+            )
+        })?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -446,7 +518,7 @@ fn make_appimage_executable(path: &Path) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> UpdateResult {
     let Some(_update_guard) = UpdateInstallGuard::acquire() else {
-        return failed("Ya hay una actualización en curso.");
+        return failed(tr().t("update.err.busy", "Ya hay una actualización en curso."));
     };
     // La limpieza de restos de un arranque anterior no puede retirar un `.old`
     // o un archivo de staging mientras se descarga, aplica o hace rollback.
@@ -458,13 +530,22 @@ pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> Update
         install_dir::staging()
     };
     let Some(staging) = staging else {
-        return failed("Esta copia no se puede actualizar sola: es una compilación de desarrollo.");
+        return failed(tr().t(
+            "update.err.devBuild",
+            "Esta copia no se puede actualizar sola: es una compilación de desarrollo.",
+        ));
     };
     let Some(install) = install_dir::current() else {
-        return failed("No se pudo determinar dónde está instalada la aplicación.");
+        return failed(tr().t(
+            "update.err.installDirUnknown",
+            "No se pudo determinar dónde está instalada la aplicación.",
+        ));
     };
     let Some(repo) = crate::github::default_catalog().self_repository else {
-        return failed("La actualización automática no está configurada para esta compilación.");
+        return failed(tr().t(
+            "update.err.notConfigured",
+            "La actualización automática no está configurada para esta compilación.",
+        ));
     };
     if let Some(problem) = security::release_signing_problem() {
         return failed(problem);
@@ -472,30 +553,47 @@ pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> Update
 
     let release = match client().latest_release(&repo) {
         Ok((Some(release), _)) => release,
-        Ok((None, _)) => return failed("El repositorio todavía no ha publicado releases."),
+        Ok((None, _)) => {
+            return failed(
+                crate::i18n::Translator::new(&crate::i18n::active_language()).t(
+                    "update.noReleases",
+                    "El repositorio todavía no ha publicado releases.",
+                ),
+            )
+        }
         Err(error) => return failed(error.message),
     };
     if !is_newer_release(&release.tag, &current_version(&app)) {
-        return failed("La release publicada no es más nueva que esta instalación.");
+        return failed(tr().t(
+            "update.err.notNewer",
+            "La release publicada no es más nueva que esta instalación.",
+        ));
     }
 
     // Se parte de cero: restos de un intento anterior podrían mezclarse con
     // esta descarga y acabar instalando una mitad de cada versión.
     match std::fs::symlink_metadata(&staging) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return failed("La carpeta temporal de actualización no es un directorio seguro.");
+            return failed(tr().t(
+                "update.err.stagingUnsafe",
+                "La carpeta temporal de actualización no es un directorio seguro.",
+            ));
         }
         Ok(_) => {
             if let Err(error) = std::fs::remove_dir_all(&staging) {
-                return failed(format!(
-                    "No se pudo limpiar la actualización anterior: {error}"
+                return failed(tr().tp(
+                    "update.err.stagingCleanup",
+                    &[("error", error.to_string())],
+                    "No se pudo limpiar la actualización anterior: {error}",
                 ));
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
-            return failed(format!(
-                "No se pudo comprobar la carpeta temporal de actualización: {error}"
+            return failed(tr().tp(
+                "update.err.stagingCheck",
+                &[("error", error.to_string())],
+                "No se pudo comprobar la carpeta temporal de actualización: {error}",
             ))
         }
     }
@@ -538,7 +636,11 @@ pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> Update
         return failed(error);
     }
     if let Err(error) = security::verify_checksum(&manifest, &asset.name, &descarga) {
-        return failed(error);
+        return failed(tr().tp(
+            "update.err.verification",
+            &[("detail", error)],
+            "La verificación de seguridad de la actualización falló: {detail}",
+        ));
     }
     if kind.uses_system_installer() {
         return launch_installer(&app, &state, &descarga, &staging, &release.tag);
@@ -561,11 +663,19 @@ pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> Update
         .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"));
     let raiz = if es_appimage || self_update::PackageKind::current().is_single_file() {
         if let Err(error) = std::fs::create_dir_all(&extraido) {
-            return failed(format!("No se pudo preparar el ejecutable nuevo: {error}"));
+            return failed(tr().tp(
+                "update.err.prepareExe",
+                &[("error", error.to_string())],
+                "No se pudo preparar el ejecutable nuevo: {error}",
+            ));
         }
         let ejecutable = extraido.join(&binario);
         if let Err(error) = std::fs::rename(&descarga, &ejecutable) {
-            return failed(format!("No se pudo preparar el ejecutable nuevo: {error}"));
+            return failed(tr().tp(
+                "update.err.prepareExe",
+                &[("error", error.to_string())],
+                "No se pudo preparar el ejecutable nuevo: {error}",
+            ));
         }
         if es_appimage {
             if let Err(error) = make_appimage_executable(&ejecutable) {
@@ -580,14 +690,22 @@ pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> Update
         self_update::payload_root(&extraido)
     };
     if let Err(error) = self_update::validate_payload_tree(&raiz) {
-        return failed(error);
+        return failed(tr().tp(
+            "update.err.verification",
+            &[("detail", error)],
+            "La verificación de seguridad de la actualización falló: {detail}",
+        ));
     }
     if let Err(error) = self_update::apply(&raiz, &install, &binario) {
         log_error!(
             "No se pudo aplicar la actualización",
-            serde_json::json!({ "error": error })
+            serde_json::json!({ "error": &error })
         );
-        return failed(error);
+        return failed(tr().tp(
+            "update.err.installFailed",
+            &[("detail", error)],
+            "No se pudo instalar la actualización: {detail}",
+        ));
     }
     let _ = app.emit(
         "update-progress",
@@ -684,10 +802,7 @@ fn launch_installer(
         package,
         crate::path_env::which,
     ) else {
-        return failed(format!(
-            "No se encontró pkexec o el gestor de paquetes. El paquete verificado está en {}: instálalo con apt, dnf o zypper y reinicia la app.",
-            package.display()
-        ));
+        return failed(tr().tp("update.err.noPkexec", &[("path", package.display().to_string())], "No se encontró pkexec o el gestor de paquetes. El paquete verificado está en {path}: instálalo con apt, dnf o zypper y reinicia la app."));
     };
     let _ = app.emit(
         "update-progress",
@@ -706,21 +821,26 @@ fn launch_installer(
     let Some(salida) =
         crate::process::run_with_timeout(&orden[0], &args, std::time::Duration::from_secs(15 * 60))
     else {
-        return failed(
+        return failed(tr().t(
+            "update.err.pmTimeout",
             "El gestor de paquetes no respondió a tiempo; la versión instalada no cambió.",
-        );
+        ));
     };
     if !salida.status.success() {
         // 126 y 127: `pkexec` sin autorización (diálogo cancelado o denegado).
         if matches!(salida.status.code(), Some(126 | 127)) {
-            return failed("Se canceló la autorización; la versión instalada no cambió.");
+            return failed(tr().t(
+                "update.err.authCancelled",
+                "Se canceló la autorización; la versión instalada no cambió.",
+            ));
         }
         // Las últimas líneas de error son las que dicen qué pasó.
         let detalle = String::from_utf8_lossy(&salida.stderr);
         let lineas: Vec<&str> = detalle.trim().lines().collect();
-        return failed(format!(
-            "El gestor de paquetes no pudo instalar la actualización: {}",
-            lineas[lineas.len().saturating_sub(4)..].join(" ")
+        return failed(tr().tp(
+            "update.err.pmFailed",
+            &[("detail", lineas[lineas.len().saturating_sub(4)..].join(" "))],
+            "El gestor de paquetes no pudo instalar la actualización: {detail}",
         ));
     }
     log_info!(

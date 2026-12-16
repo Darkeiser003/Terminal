@@ -16,6 +16,25 @@ async function isFile(path) {
     }
 }
 
+/** El `ssh-keygen` del Git para Windows que esté en el PATH (`<git>\cmd`,
+ *  `<git>\bin` o `<git>\mingw64\bin`), aunque Git no viva en sus carpetas de
+ *  siempre: en la VM nueva (28-11) estaba en la carpeta propia de WTerminal y
+ *  se acababa usando el de Win32-OpenSSH, que no lee la clave Ed25519 en PEM
+ *  (PKCS#8) con la que se firma («invalid format»); el de Git sí. */
+export function gitSshKeygenCandidates(pathValue = process.env.PATH ?? process.env.Path ?? '') {
+    const candidates = [];
+    for (const entry of pathValue.split(';').map((item) => item.trim().replace(/^"|"$/g, '')).filter(Boolean)) {
+        const dir = entry.replace(/[\\/]+$/u, '');
+        const leaf = basename(dir).toLowerCase();
+        const parent = dirname(dir);
+        let root = null;
+        if (leaf === 'cmd' || (leaf === 'bin' && basename(parent).toLowerCase() !== 'mingw64' && basename(parent).toLowerCase() !== 'usr')) root = parent;
+        else if (leaf === 'bin' && basename(parent).toLowerCase() === 'mingw64') root = dirname(parent);
+        if (root) candidates.push({ git: join(dir, 'git.exe'), keygen: join(root, 'usr', 'bin', 'ssh-keygen.exe') });
+    }
+    return candidates;
+}
+
 export async function resolveSshKeygen() {
     const explicit = process.env.LTERMINAL_SSH_KEYGEN;
     const candidates = [explicit];
@@ -26,6 +45,9 @@ export async function resolveSshKeygen() {
             process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'usr', 'bin', 'ssh-keygen.exe'),
             process.env['ProgramFiles(x86)'] && join(process.env['ProgramFiles(x86)'], 'Git', 'usr', 'bin', 'ssh-keygen.exe'),
         );
+        for (const { git, keygen } of gitSshKeygenCandidates()) {
+            if (await isFile(git)) candidates.push(keygen);
+        }
     } else {
         candidates.push('/usr/bin/ssh-keygen', '/bin/ssh-keygen');
     }

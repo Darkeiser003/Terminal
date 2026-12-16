@@ -44,7 +44,8 @@ export const RESET_GROUPS: readonly ResetGroup[] = [
         hint: 'Vuelve al tema de fábrica y quita los colores que cambiaste a mano (interfaz, terminal y los 16 colores ANSI).',
         keys: ['themeId', 'themeRecolorAll', 'accentColor', 'uiBackgroundColor', 'uiSurfaceColor', 'uiSurfaceAltColor', 'uiBorderColor',
             'uiTextColor', 'uiMutedColor', 'terminalSelectionColor', 'fastfetchColor', 'terminalCursorColor', 'terminalBackground',
-            'terminalForeground', 'terminalAnsiColors'],
+            'terminalForeground', 'accentSoftColor', 'uiDangerColor', 'uiWarningColor', 'uiSuccessColor', 'uiFavoriteColor',
+            'uiOnlineColor', 'terminalAnsiColors'],
     },
     {
         id: 'customThemes', tab: 'appearance', risk: 'danger',
@@ -89,13 +90,13 @@ export const RESET_GROUPS: readonly ResetGroup[] = [
         id: 'ai', tab: 'terminal', risk: 'caution',
         label: 'IA y chat',
         hint: 'El chat lateral, el consejero, la memoria y si los agentes pueden editar archivos u omitir permisos. No borra las claves de API guardadas.',
-        keys: ['aiKeyOffer', 'agentChat', 'agentChatAdvisor', 'agentChatAdvisorSend', 'showAgentChatButton', 'agentChatRemember', 'agentChatHistory', 'agentChatRestore', 'agentChatNativeSessions', 'agentChatAutoTitle', 'agentChatShowResumed', 'agentChatPinHelp', 'agentChatForgetNative', 'agentChatCleanup', 'agentChatCleanupDays', 'agentChatHelpMaxDays', 'agentChatHelpMaxMessages', 'agentChatCanEdit', 'agentChatAllowBypass', 'agentChatGuide', 'agentTabGuide', 'agentControl'],
+        keys: ['aiKeyOffer', 'agentChat', 'agentChatAdvisor', 'agentChatAdvisorSend', 'showAgentChatButton', 'agentChatRemember', 'agentChatHistory', 'agentChatRestore', 'agentChatNativeSessions', 'agentChatAutoTitle', 'agentChatShowResumed', 'agentChatPinHelp', 'agentChatForgetNative', 'agentChatCleanup', 'agentChatCleanupDays', 'agentChatHelpMaxDays', 'agentChatHelpMaxMessages', 'agentChatCanEdit', 'agentChatAllowBypass', 'agentChatGuide', 'agentTabGuide', 'agentGuideLanguage', 'agentControl'],
     },
     {
         id: 'banner', tab: 'terminal', risk: 'caution',
         label: 'Banner',
         hint: 'Qué enseña el banner y su imagen. Si pusiste una imagen propia, deja de usarse (el archivo no se borra).',
-        keys: ['showSystemBanner', 'clearReprintBanner', 'bannerHiddenItems', 'bannerImage', 'bannerImageColumns', 'bannerImagePath'],
+        keys: ['showSystemBanner', 'clearReprintBanner', 'handoffBanner', 'bannerHiddenItems', 'bannerImage', 'bannerImageColumns', 'bannerImagePath'],
     },
     {
         id: 'assist', tab: 'terminal', risk: 'caution',
@@ -121,7 +122,7 @@ export const RESET_GROUPS: readonly ResetGroup[] = [
         keys: ['showDependenciesPanel', 'showProjectsPanel', 'showScriptsPanel', 'showExplorerPanel', 'showQuickActions',
             'showTabBar', 'showEnvironmentSelector', 'showRefreshButton', 'showLanguageButton', 'terminalOnlyMode',
             'showTerminalOnlyGuide', 'lowPowerMode', 'lowPowerSuggest', 'probeLowPriority', 'probeMaxParallel', 'suggestRepositoryImport',
-            'suggestMissingTools', 'offerPortableProfile', 'offerProfileUpdate', 'showFirstSteps'],
+            'suggestMissingTools', 'offerPortableProfile', 'offerProfileUpdate', 'profileAutoSave', 'showFirstSteps'],
     },
     {
         id: 'privacy', tab: 'behavior', risk: 'caution',
@@ -162,6 +163,12 @@ export const RESET_GROUPS: readonly ResetGroup[] = [
         label: 'Permisos de administrador',
         hint: 'WTerminal deja de arrancar como administrador y las pestañas nuevas dejan de abrirse elevadas, si lo tenías así.',
         keys: ['startAsAdmin', 'terminalAdminByDefault', 'offerGsudo'],
+    },
+    {
+        id: 'windows', tab: 'behavior', risk: 'safe',
+        label: 'Integración con Windows',
+        hint: 'Las pestañas de otros programas vuelven a abrirse en la ventana abierta y las órdenes de «Abrir con WTerminal» y de otras extensiones vuelven a las de fábrica. Los menús y asociaciones del registro no se tocan.',
+        keys: ['externalControl', 'externalOpenTarget', 'associationEditor', 'scriptRunCommands'],
     },
     {
         id: 'ltools', tab: 'behavior', risk: 'safe',

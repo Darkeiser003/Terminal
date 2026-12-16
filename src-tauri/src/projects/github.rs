@@ -749,11 +749,15 @@ pub fn github_full_name_from_remote(url: &str) -> Option<String> {
 /// El `origin` de un repositorio local, leído con git.
 fn origin_url(root: &Path) -> Option<String> {
     let root_text = root.to_string_lossy().to_string();
-    crate::process::output_text(
-        "git",
-        &["-C", &root_text, "remote", "get-url", "origin"],
-        Duration::from_secs(5),
-    )
+    // La sugerencia de importar sale al hacer `cd`: sin esperar turno de las
+    // sondas del arranque (build 91, se agotaban los 5 s antes de correr).
+    crate::process::interactive(|| {
+        crate::process::output_text(
+            "git",
+            &["-C", &root_text, "remote", "get-url", "origin"],
+            Duration::from_secs(5),
+        )
+    })
     .map(|text| text.trim().to_string())
     .filter(|text| !text.is_empty())
 }

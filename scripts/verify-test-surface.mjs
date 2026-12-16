@@ -1,11 +1,14 @@
 import { accessSync, constants, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { docsCorpus } from './lib/docs.mjs';
 
 // Contrato de mantenimiento de la batería de pruebas. Este script no arranca
 // la aplicación ni instala nada: comprueba que el smoke y los tests siguen
 // cubriendo las superficies que más veces se rompieron durante la migración.
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+// La documentación: el README raíz (índice) y documentacion/ (13-12).
+const docs = docsCorpus(root);
 const read = (relative) => readFileSync(resolve(root, relative), 'utf8');
 const failures = [];
 const checks = [];
@@ -90,7 +93,11 @@ check('GitHub vuelve a escanear en cambios y publica resultados SARIF de zizmor'
         && read('.github/workflows/workflow-security.yml').includes('security-events: write')
         && read('.github/workflows/workflow-security.yml').includes('zizmorcore/zizmor-action@'));
 check('npm check ancla documentación y flujo al código', scripts.check.includes('check:flows') && read('scripts/verify-flow-documentation.mjs').includes('security::verify_signature'));
-check('npm check concentra la documentación en README', !scripts.check.includes('check:source-index') && !scripts.check.includes('generate:source-index') && read('scripts/verify-flow-documentation.mjs').includes("read('README.md')"));
+check('npm check concentra la documentación en documentacion/ y comprueba la referencia generada y los diagramas',
+    !scripts.check.includes('check:source-index') && !scripts.check.includes('generate:source-index')
+    && read('scripts/verify-flow-documentation.mjs').includes('docsCorpus(root)')
+    && scripts.check.includes('check:docs-reference') && scripts.check.includes('check:diagrams')
+    && scripts['check:local'].includes('check:docs-reference'));
 check('npm check incluye la política de codificación UTF-8', scripts.check.includes('check:encoding') && scripts['check:encoding'].includes('verify-encoding.mjs'));
 check('npm check incluye la verificación de traducciones dinámicas', scripts.check.includes('check:i18n') && read('scripts/verify-i18n.mjs').includes('dynamicActionIds'));
 check('npm check prueba contratos cruzados y lógica frontend ejecutable', scripts.check.includes('check:contracts') && scripts.check.includes('test:frontend-logic'));
@@ -433,6 +440,22 @@ check('Paneles estrechos usan el ancho real para reordenar controles', [
     read('src/components/DependenciesPanel.svelte').includes('overflow-wrap: anywhere'),
     read('src/components/Toolbar.svelte').includes('width: min(480px, calc(100vw / var(--ui-scale, 1) - 20px))')
 ].every(Boolean));
+// «Actualizar» no decía si subía, bajaba o solo miraba (01-12): el botón de la
+// fila nombra el pull y los de git dicen dónde actúan y qué orden lanzan.
+check('Los botones de git de Proyectos nombran la operación y enseñan la orden', (() => {
+    const projectsPanel = read('src/components/ProjectsPanel.svelte');
+    const manager = read('src/components/GithubRepoManager.svelte');
+    const spanish = JSON.parse(read('src-tauri/locales/es.json'));
+    return projectsPanel.includes("'git pull --ff-only'")
+        && projectsPanel.includes('git clone https://github.com/${fullName}.git')
+        && projectsPanel.includes("app.t('projects.pullHint'")
+        && manager.includes("'git push'")
+        && manager.includes('git push -u origin ${git.branch}')
+        && manager.includes('git branch -d ${branch}')
+        && /pull/.test(spanish['projects.update'])
+        && /pull/.test(spanish['ghm.pull'])
+        && /push/.test(spanish['ghm.push']);
+})());
 check('Todos los paneles redimensionables responden al ancho del panel', [
     read('src/components/SettingsPanel.svelte').includes('@container (max-width: 480px)'),
     read('src/components/ScriptsPanel.svelte').includes('@container (max-width: 420px)'),
@@ -456,6 +479,12 @@ check('Linux y Windows comparten la geometría base de ventana', (() => {
         && inheritedGeometry(linux.app.windows[0])
         && inheritedGeometry(windows.app.windows[0]);
 })());
+// 01-12: con el borrador entero, el `onchange` del formulario devolvía a su
+// valor anterior lo que otro control del panel (Programas) guardaba directo.
+check('Ajustes guarda solo lo que cambió en su borrador',
+    read('src/components/SettingsPanel.svelte').includes('await enqueueSave(draftChanges(normalizedDraft, lastQueuedDraft ?? draftBase), normalizedDraft);')
+        && !read('src/components/SettingsPanel.svelte').includes('app.savePreferences(normalizedDraft)')
+        && read('src/components/ProgramsSettings.svelte').includes('app.savePreferences({ applyProgramDefaults:'));
 check('Ajustes normaliza atajos antes de guardarlos', read('src/components/SettingsPanel.svelte').includes('normalizeShortcut') && read('src/components/SettingsPanel.svelte').includes('normalizedDraft'));
 check('El entorno de scripts respeta noAutoSelect', read('src-tauri/src/app/panel_commands.rs').includes('!env.no_auto_select'));
 check('La Biblioteca no inyecta scripts operativos heredados', (() => {
@@ -647,8 +676,64 @@ check('Los idiomas propios del instalador van sin BOM (Tauri pone el suyo al cop
 check('La integración Windows registra y consume rutas de archivos',
     windowsIntegration.includes('Software\\Classes\\*\\shell\\WTerminal')
         && windowsIntegration.includes('--open-path')
-        && read('src-tauri/src/app/commands.rs').includes('pub fn open_path_argument')
-        && read('src-tauri/src/lib.rs').includes('commands::open_path_argument()'));
+        && read('src-tauri/src/app/open_contract.rs').includes('"--open-path"')
+        && read('src-tauri/src/lib.rs').includes('app::open_contract::parse_cli('));
+// 11-12: la integración de la terminal con Windows y su contrato público
+// (documentacion/sistema/integracion-con-windows).
+{
+    const contract = read('src-tauri/src/app/open_contract.rs');
+    const external = read('src-tauri/src/app/external_open.rs');
+    const pipe = read('src-tauri/src/platform/windows/control_pipe.rs');
+    const handoff = read('src-tauri/src/terminal/handoff.rs');
+    const pty = read('src-tauri/src/terminal/pty.rs');
+    const tabs = read('src-tauri/src/terminal/tabs.rs');
+    const extras = read('src-tauri/src/platform/windows_shell_extras.rs');
+    const programs = read('src-tauri/src/config/programs.rs');
+    const readme = docs;
+    check('El contrato público tiene versión, órdenes estables y una URL que nunca ejecuta ni eleva',
+        contract.includes('pub const CONTRACT_VERSION: u32 = 1;')
+        && ['"open" =>', '"run" =>', '"edit" =>', '"ping" =>', '"adopt" =>', '"handoff-launch" =>', '"integration" =>'].every((verb) => contract.includes(verb))
+        && contract.includes('// Lo que ejecutaría o elevaría: nunca desde una URL.')
+        && contract.includes('fn una_url_abre_pestanas_pero_nunca_ejecuta_ni_eleva()')
+        && contract.includes('fn las_lineas_json_de_la_tuberia_van_y_vuelven()'));
+    check('La tubería de control es solo del usuario, la elevada es de integridad alta y el cliente comprueba al servidor',
+        pipe.includes('format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})")')
+        && pipe.includes('sddl.push_str("S:(ML;;NWNR;;;HI)");')
+        && pipe.includes('PIPE_REJECT_REMOTE_CLIENTS')
+        && pipe.includes('FILE_FLAG_FIRST_PIPE_INSTANCE')
+        && pipe.includes('verify_server(&file)?;')
+        && pipe.includes('.security_qos_flags(SECURITY_IDENTIFICATION_QOS)')
+        && pipe.includes('fn una_peticion_va_y_vuelve_por_una_tuberia_de_verdad()'));
+    check('La elevación del contrato siempre pasa por el UAC y las pruebas no se quedan la tubería real',
+        external.includes('if request.admin && !elevated {')
+        && external.includes('if request.admin && !is_elevated() {')
+        && external.includes('crate::platform::run_elevated(&exe, &args, &directory)')
+        && external.includes('if automated() && std::env::var_os(control_pipe::PIPE_ENV).is_none() {')
+        && external.includes('pub const EXTERNAL_OPEN_EVENT: &str = "external-open";'));
+    check('La terminal recibe consolas traspasadas (handoff) con la señal de tamaño de ConPTY, probado con una pseudoconsola de verdad',
+        handoff.includes('pub const PTY_SIGNAL_RESIZE_WINDOW: u16 = 8;')
+        && handoff.includes('startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;')
+        && handoff.includes('fn una_consola_de_verdad_se_traspasa_a_una_sesion_de_pestana()')
+        && pty.includes('Adopted {') && pty.includes('pub fn adopt<E, X>(')
+        && tabs.includes('pub fn create_adopted_tab(')
+        && read('tests/e2e/smoke.mjs').includes("'handoff-launch', '--title', 'Traspaso E2E'"));
+    check('Explorador, buscador y scripts: cada verbo por separado, escudo en administrador y limpieza al desinstalar',
+        extras.includes('pub const SCRIPT_EXTENSIONS: &[&str] = &["bat", "cmd", "ps1", "py", "sh", "mysh"];')
+        && extras.includes('Software\\Classes\\SystemFileAssociations\\.{ext}\\shell\\{verb}')
+        && extras.includes('key.set_value("HasLUAShield", &"")')
+        && extras.includes('pub const SEARCH_SHORTCUT: &str = "WTerminal.lnk";')
+        && read('src-tauri/src/platform/windows_integration.rs').includes('super::windows_shell_extras::uninstall_cleanup();')
+        && read('src/components/WindowsIntegrationSettings.svelte').includes('settings-integration-assoc-'));
+    check('El perfil .ps1 propio de WTerminal es la vía de integración con PowerShell',
+        programs.includes('pub const PS_INTEGRATION_ID: &str = "wterminalIntegration";')
+        && programs.includes('("powershell", PS_INTEGRATION_ID, "true"),')
+        && programs.includes('fn el_perfil_de_wterminal_se_carga_con_una_sola_linea()'));
+    check('La documentación describe el contrato para el sistema y el E2E lo recorre',
+        readme.includes('## Integración con Windows: contrato para el sistema')
+        && ['wterminal open', 'wterminal adopt', 'ITerminalHandoff', 'DelegationConsole', 'PTY_SIGNAL_RESIZE_WINDOW', 'WTERMINAL_PIPE'].every((marker) => readme.includes(marker))
+        && read('tests/e2e/suites.mjs').includes("id: 'external-open'")
+        && read('tests/e2e/smoke.mjs').includes("process.env.E2E_EXTERNAL_OPEN_ONLY === '1' && process.platform === 'win32'"));
+}
 
 const smoke = read('tests/e2e/smoke.mjs');
 const e2eReportVerifier = read('scripts/verify-e2e-report.mjs');
@@ -736,8 +821,9 @@ check('La matriz reconoce prompts especiales de shells y REPLs, con edición de 
     read('scripts/e2e-environment-probes.mjs').includes('interactiveReplShellIds')
         && smoke.includes("probe?.kind === 'repl'")
         && smoke.includes("id === 'lang:forth'")
-        && smoke.includes("id === 'lang:groovy'")
+        && smoke.includes("replLanguage === 'groovy'")
         && smoke.includes('input-ready-no-prompt')
+        && read('src/lib/terminal-prompt.ts').includes('export function replLanguageId')
         && smoke.includes('startupHintVisible')
         && e2eReportVerifier.includes('startupHintCapture === \'shell-lang-forth-startup-help\'')
         && read('src/components/TerminalPane.svelte').includes('interactiveReplPromptIsVisible')
@@ -785,9 +871,33 @@ check('El E2E no deja ventanas grises huérfanas y valida el cierre de su grupo 
         && smoke.includes("recordEvent('e2e-process-cleanup'")
         && e2eReportVerifier.includes("type === 'e2e-process-cleanup'")
         && smoke.includes('await sendTerminalLine(reclaimScriptCommand, horizontalCell)')
-        && smoke.includes('posixPrintfLinesScript(reclaimOutputLines)')
+        && smoke.includes('const reclaimScriptCommand = await printLinesCommand(reclaimOutputLines)')
         && smoke.includes('probeOutputMarkerRows(terminalText, reclaimScriptCommand, newestReclaimLine)')
         && smoke.includes('row.markerAfterEchoRemoval'));
+check('Las sondas de reflow imprimen sus líneas sin arrancar otra PowerShell (type en Windows, /bin/sh fuera)', (() => {
+    const helper = smoke.slice(smoke.indexOf('async function printLinesCommand('),
+        smoke.indexOf('\n}\n', smoke.indexOf('async function printLinesCommand(')));
+    return helper.includes("`${lines.join('\\r\\n')}\\r\\n`")
+        && helper.includes('return `type "${reflowSimulationTextPath')
+        && helper.includes('posixPrintfLinesScript(lines)')
+        && smoke.includes('await sendTerminalLine(await printLinesCommand(REFLOW_SHELL_LINES))')
+        && smoke.includes('await printLinesCommand([numericOutput])')
+        && smoke.includes('await printLinesCommand([rangeOutput])')
+        && smoke.includes('await sendTerminalLine(await printLinesCommand([output]))')
+        && !smoke.includes('powershell.exe -NoLogo -NoProfile -File');
+})());
+check('Al terminar una salida, la reserva horizontal se decide con las filas del buffer y no con el DOM aún sin repintar', (() => {
+    const terminal = read('src/components/TerminalPane.svelte');
+    const idleStart = terminal.indexOf('function onTerminalOutputIdle(event: Event): void {');
+    const idle = terminal.slice(idleStart, terminal.indexOf('\n    function ', idleStart + 1));
+    const helperStart = terminal.indexOf('function viewportRowTexts(): string[] {');
+    const helper = terminal.slice(helperStart, terminal.indexOf('\n    }\n', helperStart));
+    return idleStart > 0 && helperStart > 0
+        && helper.includes('buffer.getLine(row)?.translateToString(true)')
+        && helper.includes('row < buffer.viewportY + term.rows')
+        && idle.includes('const visibleRows = viewportRowTexts().map((text) => {')
+        && !idle.includes(".xterm-rows > div");
+})());
 check('La matriz E2E detecta errores de sintaxis en el bootstrap de shells alternativas',
     smoke.includes('defining function based on alias')
         && smoke.includes('parse error near')
@@ -804,7 +914,7 @@ check('Smoke E2E reproduce ADB con dispositivo falso y valida varios repintados 
         && smoke.includes('pty-output-idle')
         && smoke.includes('layoutUnchanged: true')
         && smoke.includes("captureScreenshot(`adb-refresh-frame-${index + 1}`)")
-        && read('README.md').includes('E2E_ADB_REFRESH_ONLY=1 npm run e2e'));
+        && docs.includes('E2E_ADB_REFRESH_ONLY=1 npm run e2e'));
 check('Smoke E2E valida una respuesta real de la shell', smoke.includes('LTERMINAL_E2E_COMMAND_OK') && smoke.includes('xterm-rows'));
 check('Smoke E2E prueba refrescos consecutivos de entornos', smoke.includes('refresh-environments') && smoke.includes('for (let attempt') && smoke.includes('fin de refrescos concurrentes'));
 check('Smoke E2E prueba clics concurrentes de división', smoke.includes('burstCount') && smoke.includes('crearon demasiados paneles'));
@@ -1224,8 +1334,11 @@ check('Los guardados simultáneos de settings.json se serializan y no pierden cl
     && read('src-tauri/src/config/settings.rs').includes('fn guardados_simultaneos_no_se_pisan_ni_pierden_claves'));
 // El pie sticky de Ajustes no puede tapar el control al que se desplaza el
 // foco o el clic de WebDriver (la casilla de LTools quedó debajo del pie).
+// 07-12: el pie va fuera del scroll (`Panel.svelte`), así que ningún control
+// puede quedar debajo de él; antes era sticky y hacía falta un margen de 64 px.
 check('Los controles de Ajustes quedan por encima del pie fijo al desplazarse a ellos',
-    /\.settings-form :global\(section \*\) \{\s*scroll-margin-bottom: 64px;/u.test(read('src/components/SettingsPanel.svelte'))
+    read('src/components/Panel.svelte').includes('<div class="panel-footer" data-testid="panel-footer">')
+    && read('src/components/SettingsPanel.svelte').includes('footer={draft ? settingsFooter : undefined}')
     && smoke.includes("await findWhenReady('[data-testid=\"settings-ltools-enabled\"]')")
     && smoke.includes("if (!/element click intercepted/iu.test(String(error?.message ?? error))) throw error;")
     && smoke.includes("recordEvent('driver-click-scrolled',"));
@@ -1257,6 +1370,259 @@ check(`ai-real abre todas las IA del catálogo instaladas (${aiCatalog.length}),
     && smoke.includes("const detailedAi = new Set(['claude', 'gemini', 'codex', 'opencode', 'qwen', 'amp']);")
     && smoke.includes('/^ai:[a-z0-9-]+$/u.test(String(environment.id))')
     && smoke.includes("'[data-testid=\"ai-key-offer\"]'"));
+// Builds 96 y 97: una de 140 pruebas cayó porque EdgeDriver no creó la sesión
+// (no llegó a conectar con el WebView2). Se reintenta una vez, tras cerrar lo
+// que dejó el intento y borrar el DevToolsActivePort viejo.
+check('La E2E de Windows reintenta una vez la sesión WebDriver que no se crea',
+    smoke.includes('async function createWebDriverSession(')
+    && smoke.includes('created = await createWebDriverSession(tauriOptions);')
+    && smoke.includes("recordEvent('webdriver-session-retry'")
+    && smoke.includes('const cleanup = await stopApplicationProcessTree();')
+    && smoke.includes('async function resetWebViewDevToolsPort(')
+    && smoke.includes("process.env.E2E_SIMULATE_SESSION_NOT_CREATED === '1'"));
+// 04-12: el fondo de lo activo y los colores de estado salían fijos del tema
+// o de app.css; ahora son preferencias editables en Apariencia, y la prueba
+// de lógica falla si un componente vuelve a pintar con un color fijo.
+check('Todos los colores del tema se personalizan y ningún componente usa colores fijos',
+    read('src-tauri/default_settings.toml').includes('accentSoftColor = ')
+    && read('src-tauri/src/config/preferences.rs').includes('fn todos_los_colores_del_tema_se_pueden_cambiar()')
+    && read('src/components/SettingsPanel.svelte').includes('data-testid="settings-accent-soft"')
+    && read('src/lib/theme.ts').includes('export function searchDecorations(')
+    && read('scripts/test-frontend-logic.mjs').includes('colores fijos en los estilos (usa las variables del tema)'));
+// 04-12: la guía de primeros pasos solo se montaba con Ajustes y en un primer
+// arranque no salía hasta abrirlo. Va montada siempre, apunta cuándo se vio y
+// la E2E `first-start` lo mide con un perfil vacío.
+check('La guía de primeros pasos sale la primera en un primer arranque y su E2E mide cuándo',
+    read('src/components/FirstSteps.svelte').includes("perf.timeToOnce('first-steps-visible', 'first-steps.visible'")
+    && read('src/components/FirstSteps.svelte').includes('data-shown-ms={shownMs}')
+    && read('src-tauri/src/app/commands.rs').includes('LTERMINAL_E2E_FIRST_STEPS')
+    && smoke.includes("if (firstStartOnly) process.env.LTERMINAL_E2E_FIRST_STEPS = '1';")
+    && smoke.includes("recordEvent('first-start-guide'")
+    && read('tests/e2e/suites.mjs').includes("{ id: 'first-start',"));
+// 04-12, intermitente de la build 99: el consejero no se ofrecía si la orden
+// fallaba antes de detectarse las IA. Ahora espera a la lista, y `command-marks`
+// retrasa el inventario para que el fallo caiga siempre antes.
+check('El consejero espera a la lista de agentes si la orden falla antes del inventario',
+    read('src/lib/appState.svelte.ts').includes('whenInventory(timeoutMs: number): Promise<boolean>')
+    && read('src/components/TerminalPane.svelte').includes('await app.whenInventory(30_000)')
+    && read('src/components/Toolbar.svelte').includes("data-inventory={app.inventory ? 'detected' : 'quick'}")
+    && read('src-tauri/src/app/state.rs').includes('fn el_retraso_del_inventario_solo_se_alarga_en_e2e()')
+    && read('tests/e2e/suites.mjs').includes("LTERMINAL_E2E_DETECTION_DELAY_MS: '20000'")
+    && smoke.includes('la prueba del aviso temprano no probaría nada'));
+// 05-12, intermitente de la build 106: la segunda tanda del inventario llegó
+// con el menú de entornos abierto y el clic en NSudo cayó en «WSL: Ubuntu ·
+// fish». Lo ya pintado se queda quieto (selector y paleta), y `admin-real`
+// retrasa el inventario para que esa tanda llegue siempre con el menú abierto.
+check('El menú de entornos y la paleta no mueven lo ya pintado cuando llega otra tanda del inventario',
+    read('src/lib/command-palette.ts').includes('export function keepShownOrder<T>(')
+    && read('src/components/Toolbar.svelte').includes('keepShownOrder(app.environments, (item) => item.id, shownIds)')
+    && read('src/components/CommandPalette.svelte').includes('keepShownOrder(ranked, (entry) => entry.id, shownOrder.ids)')
+    && read('tests/e2e/suites.mjs').includes("E2E_ADMIN_REAL_ONLY: '1', LTERMINAL_E2E_DETECTION_DELAY_MS: '15000'")
+    && smoke.includes('la prueba del menú estable no probaría nada')
+    && smoke.includes("recordEvent('environment-menu-stable'"));
+// 05-12 (Romen: «no probaste las acciones elevadas… se podrían ejecutar, así
+// como que la terminal tiene gsudo»): se ejecutan de verdad, sin elevar
+// WTerminal y sin UAC. Al pasarlas salió que «Desinstalar cliente SSH» se
+// ofrecía con un ssh de WinGet en el PATH y sin la capacidad de Windows.
+check('Las acciones de administrador se ejecutan de verdad con gsudo y sin UAC, y ninguna queda sin clasificar',
+    read('tests/e2e/suites.mjs').includes("'admin-actions': {")
+    && read('tests/e2e/suites.mjs').includes("env: { E2E_ADMIN_ACTIONS_ONLY: '1' }")
+    && smoke.includes('async function exerciseAdminActions()')
+    && smoke.includes("process.env.E2E_ADMIN_ACTIONS_ONLY === '1' && process.platform === 'win32'")
+    && smoke.includes('gsudo net session >nul 2>&1')
+    && smoke.includes("line.includes('Accion de instalacion ejecutada') && line.includes(`\"actionId\":\"${actionId}\"`)")
+    && smoke.includes("hint = item?.querySelector('[data-testid=\"deps-admin-hint\"]')")
+    && smoke.includes("gsudoInLog: /gsudo/iu.test(String(launch.command ?? ''))")
+    && smoke.includes('Acciones de administrador sin clasificar en la prueba')
+    && smoke.includes("? ['choco-ant', 'choco-maven']")
+    && smoke.includes("if (sshCheck.uninstallOffered !== (capability === 'Installed')) {")
+    && smoke.includes("recordEvent(destructive ? 'destructive-actions' : 'admin-actions'")
+    && read('src-tauri/src/packages/actions.rs').includes('.requires(Some(OPENSSH_CLIENT_CAPABILITY_ONLY))')
+    && read('src-tauri/src/packages/actions.rs').includes('fn desinstalar_ssh_solo_se_ofrece_con_la_capacidad_de_windows()')
+    && read('src-tauri/src/packages/commands.rs').includes('if !command.is_empty() && crate::path_env::is_tool_installed(command)')
+    && (() => {
+        // Y que tras quitar o poner algo la comprobación no use un `which`
+        // de hace menos de un minuto (Ant seguía «instalado» tras quitarlo).
+        const commands = read('src-tauri/src/packages/commands.rs');
+        const check = commands.slice(commands.indexOf('pub fn install_check('),
+            commands.indexOf('let catalog = install_actions::get_install_actions(&context, &t);', commands.indexOf('pub fn install_check(')));
+        const invalidate = commands.slice(commands.indexOf('fn invalidate_detection_caches() {'),
+            commands.indexOf('\n}\n', commands.indexOf('fn invalidate_detection_caches() {')));
+        return check.includes('crate::path_env::clear_which_cache();')
+            && invalidate.includes('crate::path_env::clear_which_cache();');
+    })()
+    // Y que al reabrir el panel se compruebe de nuevo lo que se acaba de
+    // tocar, con las acciones que antes no aplicaban («Instalar Ant»).
+    && read('src/components/DependenciesPanel.svelte').includes('async function recheckRanFamilies()')
+    && read('src/components/DependenciesPanel.svelte').includes('rememberRanFamily(action);')
+    && read('src/components/DependenciesPanel.svelte').includes('void recheckRanFamilies();')
+    && read('src/components/DependenciesPanel.svelte').includes('function checkIds(requested: string[], addNew = false)')
+    && docs.includes('E2E_ADMIN_ACTIONS_ONLY'));
+// 05-12, tras la build 110: con Ant quitado, su tarjeta seguía ofreciendo
+// «Ver versión instalada». Un diagnóstico que el backend ofrece con
+// `requires` se va cuando la comprobación confirma que la herramienta falta.
+check('Dependencias: tras quitar una herramienta no queda su «Ver versión» y admin-actions mira la tarjeta', (() => {
+    const panel = read('src/components/DependenciesPanel.svelte');
+    const rules = read('src/lib/dependency-check.ts');
+    const smoke = read('tests/e2e/smoke.mjs');
+    const logic = read('scripts/test-frontend-logic.mjs');
+    const merge = rules.slice(rules.indexOf('export function mergeConfirmedCheck('));
+    return rules.includes('return isDiagnosticAction(action) && !action.requiresCmd;')
+        && merge.includes('|| keepsWhenAbsent(action))')
+        && merge.includes('(isInstallAction(action) || keepsWhenAbsent(action))')
+        && !merge.includes('isDiagnosticAction(action)')
+        && panel.includes('actions = mergeConfirmedCheck(actions, familyIds, result.actions, addNew);')
+        && logic.includes("importTypeScript('src/lib/dependency-check.ts')")
+        && smoke.includes('const panelShows = async (base, step) =>')
+        && smoke.includes("hidden: [`${base}-update`, `${base}-uninstall`, `${base}-version`]")
+        && smoke.includes('entry.panelAfter = await panelShows(base, step);')
+        && docs.includes('`keepsWhenAbsent`');
+})());
+// 06-12 (Romen): suites opcionales (destructiva y entornos omitidos), las
+// intermitentes tres veces y solo en releases verdes, los programas que su
+// instalador deja fuera del PATH y la instalación real que exige poder usar.
+// 06-12 (Romen): el informe de la build se sube con la release: una página
+// que no carga nada de fuera, con los datos dentro, y un zip de adjuntos.
+{
+    const report = await import('./build-report.mjs');
+    const page = read('scripts/build-report-page.html');
+    const inlined = report.inlineJson({ text: '</script><script>alert(1)</script>' });
+    check('El informe de la build es una página autocontenida con los datos dentro y adjuntos en zip',
+        !/(?:src|href)=["']?https?:/iu.test(page) && !page.includes('fetch(')
+        && page.includes('<!--DATOS-->') && page.includes("document.getElementById('report-data')")
+        && !inlined.includes('</script>')
+        && report.renderPage(page, { label: '1', version: '1.0.0' }, {}).includes('<script id="report-data" type="application/json">')
+        && report.parseArgs(['--label', '111', '--no-zip']).zip === false
+        && report.parseStages(['larga codigo 0 2026-12-05T16:17:40']).at(0)?.code === 0
+        && read('package.json').includes('"report:build": "node scripts/build-report.mjs"')
+        && docs.includes('npm run report:build -- --label <etiqueta>'));
+}
+check('Suites opcionales, intermitentes ×3 y programas fuera del PATH', (() => {
+    const suites = read('tests/e2e/suites.mjs');
+    const probes = read('scripts/e2e-environment-probes.mjs');
+    const paths = read('src-tauri/src/packages/program_paths.rs');
+    const process = read('src-tauri/src/infrastructure/process.rs');
+    return suites.includes('export const INTERMITTENT_REPEAT = 3;')
+        && suites.includes("    destructiva: {")
+        && suites.includes("E2E_DESTRUCTIVE_HYPERV: 'activar'")
+        && suites.includes("'destructiva-tras-reinicio': {")
+        && suites.includes("'entornos-opcionales': {")
+        && smoke.includes('async function exerciseOptionalEnvironments()')
+        && smoke.includes("if (probe.kind !== 'ai') await captureScreenshot(")
+        && smoke.includes("versionOk = (await runAction({ ...versionAction, family: sameFamily(base) }, 'button')).ok;")
+        && smoke.includes("if (hypervStep === 'activar') {")
+        && smoke.includes("process.env.E2E_REAL_INSTALL_VERIFY_INSTALLED === '1'")
+        && smoke.includes('const unusable = usable.filter((item) => item.version && !item.ok);')
+        && probes.includes('export function optionalEnvironmentProbe(')
+        && paths.includes('pub fn program_bin_dirs_from(')
+        && paths.includes('fn encuentra_cada_programa_por_su_registro_su_carpeta_propia_o_program_files()')
+        && process.includes('fn las_carpetas_de_programas_fuera_del_path_van_detras_sin_repetirse()')
+        && read('src-tauri/src/packages/commands.rs').includes('crate::packages::program_paths::refresh();')
+        && read('src-tauri/src/config/toolchain_store.rs').includes('crate::packages::program_paths::refresh();')
+        // Chocolatey elevado con gsudo y la carpeta propia (suite destructiva).
+        && read('src-tauri/src/packages/commands.rs').includes('elevated_environment_prefix(&crate::process::extra_environment())')
+        && read('src-tauri/src/packages/commands.rs').includes('fn is_version_action(')
+        && read('src-tauri/src/packages/commands.rs').includes('if listed == Some(true) && inventory.targeted_allowed && command != "__package__" {')
+        && read('src-tauri/src/packages/commands.rs').includes('fn la_accion_ve_las_carpetas_que_la_app_acaba_de_anadir()')
+        && read('src/components/TerminalPane.svelte').includes('horizontalScrollAfterResize(scrollBeforeResize, currentMaximum)')
+        && !read('src/components/TerminalPane.svelte').includes('restoreAtHorizontalEnd')
+        && read('scripts/test-frontend-logic.mjs').includes('escribiendo no se salta al extremo')
+        && read('src-tauri/src/packages/actions.rs').includes('fn actualizar_todo_reintenta_elevado_solo_lo_que_pide_administrador()')
+        && read('src-tauri/src/packages/actions.rs').includes('"winget-upgrade",\n            "Actualizar todo con winget",\n            WINGET_UPGRADE_ALL,')
+        && read('src-tauri/src/packages/commands.rs').includes('if let Some(rest) = command.strip_prefix("<# ") {')
+        && read('src-tauri/src/packages/actions.rs').includes('$wtPending = @($wtSeen | Where-Object { $wtDone -notcontains $_ -and -not $wtDeferred.Contains($_) } |')
+        && read('src-tauri/src/config/programs.rs').includes('fn el_bloque_antiguo_del_perfil_se_pone_al_dia_en_su_sitio()')
+        && read('src-tauri/src/config/programs.rs').includes('fn los_recomendados_incluyen_utf8_y_rutas_largas_y_no_tocan_la_coautoria()')
+        && read('src-tauri/src/config/programs.rs').includes('system::refresh_profile_blocks();')
+        // 07-12: el pie de Ajustes fuera del scroll, su E2E y el informe solo.
+        && read('src/components/Panel.svelte').includes('<div class="panel-footer" data-testid="panel-footer">')
+        && read('src/components/SettingsPanel.svelte').includes('footer={draft ? settingsFooter : undefined}')
+        && !/position:\s*sticky/u.test(read('src/components/SettingsPanel.svelte'))
+        && suites.includes("{ id: 'settings-nav'")
+        && smoke.includes('const settingsNavOnly = process.env.E2E_SETTINGS_NAV_ONLY')
+        && read('windows/build-stages.ps1').includes("Invoke-Logged 'informe de la versión'")
+        // 08-12: el informe lo firma Darkeiser003 (coautores aparte) y compara con lo
+        // publicado en GitHub, no con otras builds; QuickLook se nombra si WinGet lo salta.
+        && read('scripts/build-report.mjs').includes("export const DEFAULT_AUTHOR = 'Darkeiser003';")
+        && read('scripts/release-changes.mjs').includes('export function latestPublication(releases)')
+        // 14-12: el informe explica (funciones, ajustes y pruebas de la
+        // plantilla rellenada), no cuenta commits ni líneas; abre los vídeos
+        // del zip y dice qué campos faltan.
+        && read('scripts/build-report-page.html').includes('function functionsSection(c)')
+        && read('scripts/build-report-page.html').includes('function settingsSection(c)')
+        && read('scripts/build-report-page.html').includes('function pendingBanner(d)')
+        && read('scripts/build-report-page.html').includes('function openVideo(path, seconds, caption)')
+        && !read('scripts/build-report-page.html').includes('function changesSection(c)')
+        && read('scripts/build-report.mjs').includes("import { collectTemplate, contentPath, mergeContent, PENDING, pendingFields } from './report-content.mjs';")
+        && read('scripts/assemble-release.mjs').includes('campos por rellenar')
+        && read('scripts/publish-github-release.mjs').includes('no se publica una plantilla')
+        && read('windows/build-stages.ps1').includes('<meta name="wterminal-report-pending" content="(\\d+)">')
+        && read('scripts/build-report.mjs').includes('AVISO: el informe es una plantilla con')
+        && !/orquestador de la VM|desde la build anterior/u.test(read('scripts/build-report-page.html'))
+        && read('src-tauri/src/packages/actions.rs').includes('WinGet las lista pero no las aplica al actualizar todo')
+        // Build 120: la huella al abrir Ajustes espera al guardado en vuelo, y
+        // settings-search corre con los guardados retrasados para que la
+        // carrera se dé siempre.
+        && read('src/App.svelte').includes('fingerprintWhenSettled(app.preferencesQueuedSoFar()')
+        // 09-12: al cerrar Ajustes, su guardado automático pendiente sale ya a
+        // la cola, y la comprobación del perfil lo espera.
+        && read('src/components/SettingsPanel.svelte').includes('export function flushPendingSave(): Promise<void>')
+        && read('src/App.svelte').includes("considerProfileUpdate(before, settings?.flushPendingSave() ?? Promise.resolve());")
+        && read('src/App.svelte').includes('before = await beforeSettled;')
+        // 11-12: gsudo fuera del PATH del proceso se busca donde lo deja cada
+        // instalación (Christian), y el mensaje del commit no se aplasta.
+        && read('src-tauri/src/infrastructure/path_env.rs').includes('return crate::platform::gsudo_known_location();')
+        && read('src-tauri/src/platform/windows/elevation.rs').includes('fn gsudo_fuera_del_path_se_busca_donde_lo_deja_cada_instalacion()')
+        && read('src/components/GithubRepoManager.svelte').includes('data-testid="gh-manage-git-files"')
+        // 11-12: gsudo registrado sin archivos se repara; «Actualizar todo» da
+        // siempre su veredicto; lo que espera tras un guardado en vuelo entra
+        // en la cola al cerrar Ajustes, y la prueba fuerza esa carrera.
+        && read('src-tauri/src/packages/actions.rs').includes('format!("{}; {GSUDO_REPAIR}", winget_install_command(tool.pkg))')
+        && read('src-tauri/src/platform/windows/elevation.rs').includes('fn sin_la_union_current_vale_la_version_mas_alta_de_su_carpeta()')
+        && read('src-tauri/src/packages/actions.rs').includes("Se aplican al volver a abrirlas")
+        && read('src-tauri/src/packages/actions.rs').includes('$LASTEXITCODE -eq 0 -and $wtList -match [regex]::Escape($_)')
+        && read('src-tauri/src/packages/actions.rs').includes("'\\b(1303|1304|1310|1925|1926|1730)\\.'")
+        && read('src/components/SettingsPanel.svelte').includes('sentBehind = enqueueSave(pending.changes, pending.queued)')
+        && read('src/components/SettingsPanel.svelte').includes('await enqueueSave(draftChanges(normalizedDraft, lastQueuedDraft ?? draftBase), normalizedDraft);')
+        && smoke.includes("'el apagado de la casilla, guardándose'")
+        && /\.manage > \*\s*\{\s*flex-shrink: 0;/u.test(read('src/components/GithubRepoManager.svelte'))
+        && read('src/components/SettingsPanel.svelte').includes('const merged = draftAfterLoad(app.preferences, draftAtStart, draft, unsavedAtStart);')
+        && read('src/App.svelte').includes("perf.mark('profile.update.check'")
+        && smoke.includes('No salió el aviso de guardar en el perfil:')
+        && read('scripts/test-frontend-logic.mjs').includes('lo tocado mientras carga se pone encima de lo recién leído')
+        && /await app\.preferencesQueuedSoFar\(\);\s*if \(serial !== loadSerial\) return;[\s\S]{0,200}await app\.reloadPreferences\(\);/u.test(read('src/components/SettingsPanel.svelte'))
+        && suites.includes("E2E_SETTINGS_SEARCH_ONLY: '1', LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS: '3000'")
+        // 12-12: `:ui-scale` y `:keys` existen (la paleta enseñaba `:ui-scale +`
+        // sin que el parser lo conociera), la E2E de la paleta los usa, y las
+        // respuestas de las órdenes internas y la ayuda salen del catálogo.
+        && read('src-tauri/src/terminal/internal_commands.rs').includes('"ui-scale" | "uiscale" | "scale" | "zoom" | "escala" => "uiScale"')
+        && read('src-tauri/src/terminal/internal_commands.rs').includes('fn el_tamano_de_la_interfaz_y_los_atajos_tienen_su_orden()')
+        && smoke.includes("await filterPalette(':ui-scale 110', 'internal:raw');")
+        && smoke.includes("await filterPalette(':keys newtab', 'internal:raw');")
+        && read('scripts/test-frontend-logic.mjs').includes('pero el parser Rust no reconoce :${verb}')
+        && read('scripts/verify-i18n.mjs').includes('respuesta interna sin traducir')
+        && read('src-tauri/src/terminal/aliases.rs').includes('fn la_ayuda_sale_en_el_idioma_de_la_interfaz_con_las_ordenes_nuevas()')
+        && read('src-tauri/src/environments/agent_guide.rs').includes('fn el_tema_atajos_lleva_todos_los_atajos_y_solo_ellos()')
+        && read('src-tauri/src/app/commands.rs').includes('fn el_retraso_de_guardar_ajustes_solo_existe_en_e2e()')
+        && read('windows/build-stages.ps1').includes('--git-snapshot')
+        && read('package.json').includes('run test:build-report')
+        && read('package.json').includes('run test:e2e-footer-paint')
+        && process.includes('Some(output) if winget_answered(&output.status) => {')
+        && process.includes('fn la_lista_de_winget_sin_coincidencias_es_una_respuesta_y_no_un_fallo()')
+        && read('src-tauri/src/config/toolchain_store.rs').includes('let Ok(kind) = entry.file_type() else {')
+        && read('src-tauri/src/infrastructure/path_env.rs').includes('fn el_path_del_proceso_sigue_al_persistente_sin_tocar_lo_del_lanzador()')
+        && (() => { const c = read('src-tauri/src/packages/commands.rs'); const check = c.slice(c.indexOf('pub fn install_check('), c.indexOf('let catalog = install_actions::get_install_actions(&context, &t);', c.indexOf('pub fn install_check('))); return check.includes('crate::path_env::refresh_system_path();'); })()
+        && read('src-tauri/src/packages/actions.rs').includes('let package_only = format!("chocolatey:{}|__package__", tool.pkg);')
+        && read('src-tauri/src/packages/actions.rs').includes("[Environment]::SetEnvironmentVariable('ChocolateyToolsLocation', $env:ChocolateyToolsLocation, 'User')")
+        && docs.includes('INTERMITTENT_REPEAT');
+})());
+// 04-12: Git instalado desde el catálogo (carpeta propia) no salía como Git
+// Bash, y Nushell solo era entorno en Linux.
+check('Git Bash se detecta en la carpeta propia y junto al git del PATH, y Nushell es entorno en Windows',
+    read('src-tauri/src/environments/mod.rs').includes('pub fn git_for_windows_root(')
+    && read('src-tauri/src/environments/mod.rs').includes('fn git_bash_tambien_en_la_carpeta_propia_o_junto_al_git_del_path()')
+    && read('src-tauri/src/environments/mod.rs').includes('fn nushell_en_windows_se_abre_en_modo_seguro_de_repl()')
+    && read('scripts/e2e-environment-probes.mjs').includes("const interactiveReplShellIds = new Set(['nu', 'xonsh', 'elvish']);"));
 
 if (failures.length) {
     console.error(`Superficie de tests incompleta (${failures.length}/${checks.length} comprobaciones fallidas):`);

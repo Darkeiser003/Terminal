@@ -33,6 +33,8 @@ use crate::wsl_env::WslContext;
 
 use super::descriptions::action_description;
 
+mod updates;
+
 /// Estado de una sonda que no pudo concluir. Se serializa para que el panel
 /// pueda dejar la acción visible, pero deshabilitada, sin presentarla como una
 /// instalación pendiente.
@@ -50,6 +52,7 @@ pub enum DetectionStatus {
 pub static GROUP_ORDER: &[&str] = &[
     "Actualizaciones",
     "Shells",
+    "Complementos de shell",
     "Sistema y herramientas",
     "Lenguajes",
     "Frameworks",
@@ -77,6 +80,13 @@ const CODE_EDITORS_SUBGROUP: &str = "Editores de código";
 const BLESH_SUBGROUP: &str = "ble.sh · sugerencias y colores en bash";
 const UPDATES_GROUP: &str = "Actualizaciones";
 const SHELLS_GROUP: &str = "Shells";
+/// Lo que se carga dentro de una shell que ya tienes y cambia cómo editas,
+/// sugiere o colorea (Clink en cmd, PSReadLine en PowerShell, ble.sh en bash).
+/// Criterio (15-12): «Shells» es lo que abre una pestaña propia en el selector
+/// de entorno, sola o lanzando otras (gsudo y NSudo abren shells elevadas);
+/// «Complementos de shell», lo que no abre nada y mejora una shell; el resto,
+/// programas que se ejecutan dentro de una shell, va a «Sistema y herramientas».
+const SHELL_ADDONS_GROUP: &str = "Complementos de shell";
 const TOOLS_GROUP: &str = "Sistema y herramientas";
 const LANGUAGES_GROUP: &str = "Lenguajes";
 const FRAMEWORKS_GROUP: &str = "Frameworks";
@@ -327,6 +337,13 @@ impl InstallAction {
     /// hay que envolver antes de escribirlos en una shell que no sea esa.
     fn powershell(mut self) -> Self {
         self.shell = Some("powershell".to_string());
+        self
+    }
+
+    /// Necesita administrador aunque su orden no lo delate
+    /// (`windows_command_needs_admin` se queda con lo que sí se ve en ella).
+    fn needs_admin(mut self) -> Self {
+        self.admin = true;
         self
     }
 
@@ -719,17 +736,36 @@ macro_rules! registered_install_dirs {
     };
 }
 
-/// Raíces posibles de MSYS2: las de siempre y la que registró su instalador.
+/// Raíces posibles de MSYS2: las de siempre, la de la carpeta propia
+/// (`centralized_install` la deja en `<WTERMINAL_PROGRAMS>\MSYS2.MSYS2`) y la
+/// que registró su instalador. 28-11, VM nueva: MSYS2 respetó la carpeta
+/// propia y la acción decía «se instaló, pero no se encontró su raíz».
 macro_rules! msys2_roots {
     () => {
         concat!(
-            "$roots = @(@('C:\\msys64', (Join-Path $env:ProgramFiles 'MSYS2'), (Join-Path $env:LOCALAPPDATA 'msys64')) + ",
+            "$roots = @(@('C:\\msys64', (Join-Path $env:ProgramFiles 'MSYS2'), (Join-Path $env:LOCALAPPDATA 'msys64'), $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'MSYS2.MSYS2' })) + ",
             registered_install_dirs!("MSYS2*"),
-            ");"
+            ") | Where-Object { $_ };"
         )
     };
 }
+
+/// `pacman -Syu` de MSYS2 en dos pasadas: si la primera actualiza el núcleo,
+/// MSYS2 cierra todos sus procesos (también esta bash) y sale con error; la
+/// segunda termina la actualización. Sin ella, la primera instalación de
+/// OCaml fallaba siempre en un MSYS2 recién instalado (28-11).
+const MSYS2_CORE_UPDATE: &str = "& $bash -lc 'pacman -Syu --noconfirm'; ";
 const MSYS2_ROOTS: &str = msys2_roots!();
+
+/// El SDK de .NET, no solo `dotnet.exe`: otros programas instalan los runtimes
+/// (8, 9 y 10 en la VM nueva, 28-11) y el SDK se daba por instalado sin estar;
+/// nunca se ofrecía y `dotnet tool install` (dotnet-ef, CSharpier, NSwag,
+/// Paket…) fallaba con «No .NET SDKs were found». Y un SDK 10 o posterior: las
+/// herramientas del catálogo (dotnet-ef 11, CSharpier 1.4, Paket 12, ASP.NET
+/// Code Generator 10) solo se publican para net10.0, y con el SDK 8 fallaban
+/// con «DotnetToolSettings.xml no se encontró en el paquete» (29-11). Con solo
+/// el 8, la acción se ofrece para instalar el 10 a su lado.
+const DOTNET_SDK_DETECT: &str = "powershell:$d = (Get-Command dotnet.exe -ErrorAction SilentlyContinue).Source; if (-not $d) { $d = Join-Path $env:ProgramFiles 'dotnet\\dotnet.exe' }; if ((Test-Path $d) -and @((& $d --list-sdks 2>$null) | Where-Object { $_ -match '^(\\d+)\\.' -and [int]$Matches[1] -ge 10 }).Count) { exit 0 } else { exit 1 }";
 
 const QEMU_VERSION: &str = concat!("$qemu = Get-Command qemu-system-x86_64.exe -ErrorAction SilentlyContinue; if ($qemu) { & $qemu.Source --version } else { $path = @(@($env:ProgramFiles, ${env:ProgramFiles(x86)}) | ForEach-Object { Join-Path $_ 'qemu' }) + ", registered_install_dirs!("QEMU*"), " | ForEach-Object { Join-Path $_ 'qemu-system-x86_64.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($path) { & $path --version } else { throw 'QEMU no está instalado.' } }");
 const VIRTUALBOX_VERSION: &str = concat!("$vbox = Get-Command VBoxManage.exe -ErrorAction SilentlyContinue; if ($vbox) { & $vbox.Source --version } else { $path = @(@($env:ProgramFiles, ${env:ProgramFiles(x86)}) | ForEach-Object { Join-Path $_ 'Oracle\\VirtualBox' }) + ", registered_install_dirs!("Oracle VirtualBox*"), " | ForEach-Object { Join-Path $_ 'VBoxManage.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($path) { & $path --version } else { throw 'VirtualBox no está instalado.' } }");
@@ -759,6 +795,22 @@ const MSYS2_OCAML_PACKAGE: &str = "mingw-w64-ucrt-x86_64-ocaml";
 const MSYS2_OCAML_DETECT: &str = concat!("powershell:", msys2_roots!(), " $bins = $roots | ForEach-Object { Join-Path $_ 'ucrt64\\bin' }; if ($bins | Where-Object { Test-Path (Join-Path $_ 'ocaml.exe') }) { exit 0 } else { exit 1 }");
 const GHCUP_TOOLCHAIN_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghci.exe'), 'C:\\ghcup\\bin\\ghci.exe'); if ((Get-Command ghci.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
 const GHCUP_MANAGER_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe'); if ((Get-Command ghcup.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
+/// Tras `cabal install` en Windows: su carpeta de programas al PATH del
+/// usuario. GHCup fija `CABAL_DIR=C:\cabal` y cabal deja hlint, ormolu y
+/// fourmolu en `C:\cabal\bin`, que nadie añadía: se instalaban y la detección
+/// los veía, pero escribirlos en una terminal decía «no se reconoce» (29-11).
+/// Va por cmd: PowerShell entre comillas dobles y sin comillas dobles ni `%`
+/// dentro. Sin `cabal path` (anterior a 3.12), `CABAL_DIR\bin`.
+const CABAL_INSTALLDIR_ON_PATH: &str = " && powershell -NoProfile -ExecutionPolicy Bypass -Command \"$d = (cabal path --installdir 2>$null | Select-Object -First 1); if (-not $d -and $env:CABAL_DIR) { $d = Join-Path $env:CABAL_DIR 'bin' }; if ($d) { $d = $d.Trim(); $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($p -split ';') -contains $d)) { [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';') + ';' + $d).Trim(';')), 'User'); Write-Host ('Carpeta de programas de cabal en el PATH del usuario (abre una pestaña nueva para usarla): ' + $d) } }\"";
+
+/// HLS instalado por GHCup: el wrapper elige el servidor de la versión de GHC
+/// del proyecto entre los que deja GHCup en su carpeta `bin`.
+/// Quitar HLS instalado con GHCup: cada versión instalada, con `ghcup rm hls`
+/// (en la salida en bruto de `ghcup list`, la versión es la palabra con forma
+/// de número de versión).
+const GHCUP_HLS_REMOVE: &str = "$wtGhcup = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $wtGhcup) { $wtGhcup = (Get-Command ghcup.exe -ErrorAction SilentlyContinue).Source }; if (-not $wtGhcup) { throw 'GHCup no está instalado: HLS se instaló por otra vía y no se toca.' }; $wtVersions = @(& $wtGhcup list -t hls -c installed -r | ForEach-Object { @(\"$_\" -split '\\s+') | Where-Object { $_ -match '^\\d+(\\.\\d+)+$' } | Select-Object -First 1 } | Where-Object { $_ }); if ($wtVersions.Count -eq 0) { throw 'GHCup no tiene ninguna versión de HLS instalada.' }; foreach ($wtVersion in $wtVersions) { & $wtGhcup rm hls $wtVersion; if ($LASTEXITCODE -ne 0) { throw ('GHCup no pudo quitar HLS ' + $wtVersion) } }";
+
+const GHCUP_HLS_DETECT: &str ="powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\haskell-language-server-wrapper.exe'), 'C:\\ghcup\\bin\\haskell-language-server-wrapper.exe'); if ((Get-Command haskell-language-server-wrapper.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
 const ERLANG_WINGET_ID: &str = "Erlang.ErlangOTP";
 // El instalador de Clink no siempre añade su carpeta al PATH: se busca en las
 // rutas de instalación habituales (las mismas que usa la inicialización de cmd).
@@ -769,10 +821,16 @@ const CLINK_VERSION: &str = concat!("$paths = @((Join-Path ${env:ProgramFiles(x8
 // lance desde una pestaña de PowerShell 7 (que ya la incluye y tiene su
 // propia carpeta de módulos).
 const PSREADLINE_INSTALL_BLOCK: &str = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null; Install-Module PSReadLine -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber; Write-Host ('PSReadLine ' + (Get-Module -ListAvailable PSReadLine | Sort-Object Version -Descending | Select-Object -First 1).Version)";
+/// Quitar la PSReadLine que instaló `PSREADLINE_INSTALL_BLOCK` (PowerShellGet
+/// solo desinstala lo que instaló él: la de Windows no la toca).
+const PSREADLINE_UNINSTALL_BLOCK: &str = "$wtMine = @(Get-InstalledModule PSReadLine -AllVersions -ErrorAction SilentlyContinue); if ($wtMine.Count -eq 0) { Write-Host 'No hay una PSReadLine instalada para tu usuario: la que queda es la de Windows y no se quita.' -ForegroundColor Yellow; exit 0 }; try { Uninstall-Module PSReadLine -AllVersions -Force -ErrorAction Stop; Write-Host ('PSReadLine quitada; queda la de Windows: ' + (Get-Module -ListAvailable PSReadLine | Sort-Object Version -Descending | Select-Object -First 1).Version) -ForegroundColor Green } catch { Write-Host ('No se pudo quitar: ' + $_.Exception.Message + ' Cierra las pestañas de Windows PowerShell (la tienen cargada) y vuelve a pulsar.') -ForegroundColor Red; exit 1 }";
 const PSREADLINE_DETECT: &str = "powershell:$m = Get-Module -ListAvailable PSReadLine | Sort-Object Version -Descending | Select-Object -First 1; if ($m -and $m.Version -ge [version]'2.2.0') { exit 0 } else { exit 1 }";
 const OLLAMA_HINT: &str = "Ejecuta modelos de IA en tu equipo, sin conexión y sin cuenta. Descarga modelos desde «Modelos locales (Ollama)»; para cualquier otro (incluidas las variantes de la comunidad), escribe `ollama pull <nombre>` en una pestaña. Cada modelo descargado aparece en el selector de pestañas como un chat.";
 const CLAUDE_CODE_HINT: &str = "CLI oficial de Anthropic. Se abre como una pestaña más; inicia sesión con tu cuenta de Claude (Pro o Max) o usa una clave de API de Anthropic. No tiene nivel gratuito.";
 const OPENSSH_CLIENT_CAPABILITY: &str = "windowscapability:OpenSSH.Client~~~~0.0.1.0|ssh";
+/// La capacidad de Windows y nada más: un `ssh` de otro origen en el PATH
+/// (WinGet, Git) no cuenta. Es lo único que «Desinstalar» puede quitar.
+const OPENSSH_CLIENT_CAPABILITY_ONLY: &str = "windowscapability:OpenSSH.Client~~~~0.0.1.0";
 const ZSH_PLUGIN_HINT: &str = "WTerminal lo carga en sus pestañas de zsh si está instalado y la opción «Sugerencias y colores en la línea de órdenes» (y la de zsh) está activa. No hace falta tocar tu .zshrc.";
 
 // ble.sh no está en los repositorios de las distribuciones: se instala para el
@@ -880,7 +938,7 @@ static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
     WindowsTool {
         detect: Some(CLINK_DETECT),
         hint: Some("Añade a cmd sugerencias del historial en gris (→ para aceptarlas), colores para órdenes y argumentos y autocompletado. WTerminal lo carga en sus pestañas de cmd si está instalado y la opción «Sugerencias y colores en la línea de órdenes» está activa."),
-        ..win("winget-clink", "Clink · sugerencias y colores en cmd", "clink", "chrisant996.Clink", Some(CLINK_VERSION), SHELLS_GROUP)
+        ..win("winget-clink", "Clink · sugerencias y colores en cmd", "clink", "chrisant996.Clink", Some(CLINK_VERSION), SHELL_ADDONS_GROUP)
     },
     WindowsTool {
         hint: Some(GSUDO_HINT),
@@ -925,6 +983,10 @@ static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
     win("winget-bat", "bat", "bat", "sharkdp.bat", Some("bat --version"), TOOLS_GROUP),
     win("winget-eza", "eza", "eza", "eza-community.eza", Some("eza --version"), TOOLS_GROUP),
     win("winget-just", "just", "just", "Casey.Just", Some("just --version"), TOOLS_GROUP),
+    // 06-12: los dos escáneres de los workflows que `npm run check` pasa si
+    // están (`scripts/verify-github-security.mjs`); en CI van fijados.
+    win("winget-actionlint", "actionlint · workflows de GitHub", "actionlint", "rhysd.actionlint", Some("actionlint -version"), TOOLS_GROUP),
+    win("winget-zizmor", "zizmor · seguridad de GitHub Actions", "zizmor", "zizmor.zizmor", Some("zizmor --version"), TOOLS_GROUP),
     WindowsTool { label_key: Some("tool.nodeLts"), ..win("winget-node", "Node.js LTS", "node", "OpenJS.NodeJS.LTS", Some("node -v; npm -v"), LANGUAGES_GROUP) },
     WindowsTool {
         detect: Some(AUTOHOTKEY_DETECT),
@@ -939,10 +1001,10 @@ static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
     win("winget-maxima", "Maxima", "maxima", "MaximaTeam.Maxima", Some("maxima --version"), LANGUAGES_GROUP),
     WindowsTool {
         // El manifiesto de WinGet de Racket 9.3 quedó con un hash que no
-        // coincide con el instalador publicado (comprobado el 24-10-2026):
-        // WinGet aborta y Chocolatey es la alternativa.
-        choco_fallback: Some("racket"),
-        hint: Some("Usa WinGet; si su manifiesto falla (hash del instalador desactualizado), intenta el paquete racket de Chocolatey. Comprueba el origen antes de confirmar."),
+        // coincide con el instalador publicado (desde el 24-10-2026; seguía
+        // igual el 29-11). El plan B es el instalador oficial
+        // (`RACKET_OFFICIAL_INSTALL`): el de Chocolatey se quedó en Racket 9.0.
+        hint: Some("Usa WinGet; si su manifiesto falla (hash del instalador desactualizado), descarga el instalador oficial de download.racket-lang.org y solo lo ejecuta si coincide con el SHA-256 que publica Racket."),
         ..win("winget-racket", "Racket", "racket", "Racket.Racket", Some("racket --version"), LANGUAGES_GROUP)
     },
     win("winget-sbcl", "Common Lisp · SBCL", "sbcl", "SBCL.SBCL", Some("sbcl --version"), LANGUAGES_GROUP),
@@ -977,9 +1039,14 @@ static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
     win("winget-deno",   "Deno",            "deno",   "DenoLand.Deno",                  Some("deno --version"),               LANGUAGES_GROUP),
     win("winget-bun",    "Bun",             "bun",    "Oven-sh.Bun",                    Some("bun --version"),                LANGUAGES_GROUP),
     win("winget-julia",  "Julia",           "julia",  "Julialang.Julia",               Some("julia --version"),              LANGUAGES_GROUP),
-    win("winget-r",      "R",               "R",      "RProject.R",                     Some("R --version"),                  LANGUAGES_GROUP),
+    // `R.exe` y no `R`: la acción corre en PowerShell, donde `r` es el alias
+    // de Invoke-History y «R --version» fallaba (06-12, real-install).
+    win("winget-r",      "R",               "R",      "RProject.R",                     Some("R.exe --version"),              LANGUAGES_GROUP),
     win("winget-erlang", "Erlang/OTP", "erl", ERLANG_WINGET_ID, Some("erl -noshell -eval \"erlang:display(erlang:system_info(otp_release)), halt().\""), LANGUAGES_GROUP),
-    win("winget-dotnet", "C#/F# · .NET SDK", "dotnet", "Microsoft.DotNet.SDK.8",        Some("dotnet --info"),                LANGUAGES_GROUP),
+    WindowsTool {
+        detect: Some(DOTNET_SDK_DETECT),
+        ..win("winget-dotnet", "C#/F# · .NET SDK", "dotnet", "Microsoft.DotNet.SDK.10",       Some("dotnet --info"),                LANGUAGES_GROUP)
+    },
     win("winget-llvm",   "C/C++ · Clang/LLVM", "clang", "LLVM.LLVM",                    Some("clang --version; clang++ --version"), LANGUAGES_GROUP),
     win("winget-cmake",  "C/C++ · CMake",   "cmake",  "Kitware.CMake",                  Some("cmake --version"),               LANGUAGES_GROUP),
     win("winget-bazel",  "C/C++ · Bazel",  "bazel",  "Bazel.Bazel",                     Some("bazel --version"),               LANGUAGES_GROUP),
@@ -1044,7 +1111,7 @@ struct ChocolateyTool {
 
 #[rustfmt::skip]
 static WINDOWS_CHOCOLATEY_TOOLS: &[ChocolateyTool] = &[
-    ChocolateyTool { install_id: "choco-nsudo",  label: "NSudo · elevación avanzada", cmd: "NSudoLC", pkg: "nsudo", verify: "NSudoLC -?", group: TOOLS_GROUP },
+    ChocolateyTool { install_id: "choco-nsudo",  label: "NSudo · elevación avanzada", cmd: "NSudoLC", pkg: "nsudo", verify: "NSudoLC -?", group: SHELLS_GROUP },
     ChocolateyTool { install_id: "choco-dart",   label: "Dart",         cmd: "dart",   pkg: "dart-sdk", verify: "dart --version",  group: LANGUAGES_GROUP },
     ChocolateyTool { install_id: "choco-maven",  label: "Java · Maven", cmd: "mvn",     pkg: "maven",  verify: "mvn --version",    group: LANGUAGES_GROUP },
     ChocolateyTool { install_id: "choco-gradle", label: "JVM · Gradle", cmd: "gradle",  pkg: "gradle", verify: "gradle --version", group: LANGUAGES_GROUP },
@@ -1061,13 +1128,30 @@ static WINDOWS_CHOCOLATEY_TOOLS: &[ChocolateyTool] = &[
 /// Con «Programas» en la carpeta propia (`WTERMINAL_PROGRAMS`), Chocolatey se
 /// instala en `<carpeta>\chocolatey` y sus herramientas sueltas (`C:\tools` de
 /// siempre) en `<carpeta>\chocolatey-tools`, salvo que ya estén definidas.
+/// `ChocolateyToolsLocation` se guarda además para el usuario si no la tiene:
+/// los guiones de los paquetes la leen del registro, no de este proceso, y sin
+/// ella Chocolatey guardaba `C:\tools` por su cuenta. Entonces «Desinstalar
+/// Nim» buscaba en `C:\tools\Nim` lo que «Instalar» había dejado en la carpeta
+/// propia y fallaba (06-12, suite destructiva).
+///
+/// `Set-ExecutionPolicy -Scope Process` va en un `try`: si una directiva
+/// (GPO) fija la de Windows PowerShell, lanza `ExecutionPolicyOverride` aunque
+/// los scripts ya puedan ejecutarse, y la acción moría ahí (28-11, VM nueva:
+/// el plan B de Racket por Chocolatey).
+///
+/// Con Chocolatey ya instalado desde otra pestaña, `ChocolateyInstall` no
+/// está en el entorno de esta: se deduce de dónde está `choco.exe`. Sin ello,
+/// el paso de Elixir (`ELIXIR_PATH_SETUP`) hacía `Join-Path` sobre una ruta
+/// nula (28-11).
 fn chocolatey_command(arguments: &str) -> String {
     format!(
         "if ($env:WTERMINAL_PROGRAMS) {{ \
          if (-not $env:ChocolateyInstall -and -not (Get-Command choco.exe -ErrorAction SilentlyContinue)) {{ $env:ChocolateyInstall = Join-Path $env:WTERMINAL_PROGRAMS 'chocolatey' }}; \
-         if (-not $env:ChocolateyToolsLocation) {{ $env:ChocolateyToolsLocation = Join-Path $env:WTERMINAL_PROGRAMS 'chocolatey-tools' }} }}; \
+         if (-not $env:ChocolateyToolsLocation) {{ $env:ChocolateyToolsLocation = Join-Path $env:WTERMINAL_PROGRAMS 'chocolatey-tools' }}; \
+         if (-not [Environment]::GetEnvironmentVariable('ChocolateyToolsLocation', 'User') -and -not [Environment]::GetEnvironmentVariable('ChocolateyToolsLocation', 'Machine')) {{ [Environment]::SetEnvironmentVariable('ChocolateyToolsLocation', $env:ChocolateyToolsLocation, 'User') }} }}; \
          $choco = Get-Command choco.exe -ErrorAction SilentlyContinue; \
-         if (-not $choco) {{ Set-ExecutionPolicy Bypass -Scope Process -Force; \
+         if ($choco -and -not $env:ChocolateyInstall) {{ $wtChocoDir = Split-Path $choco.Source -Parent; if ((Split-Path $wtChocoDir -Leaf) -eq 'bin') {{ $wtChocoDir = Split-Path $wtChocoDir -Parent }}; $env:ChocolateyInstall = $wtChocoDir }}; \
+         if (-not $choco) {{ try {{ Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction Stop }} catch {{ }}; \
          [System.Net.ServicePointManager]::SecurityProtocol = \
          [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; \
          Invoke-Expression ((New-Object Net.WebClient).DownloadString(\
@@ -1082,6 +1166,12 @@ fn chocolatey_command(arguments: &str) -> String {
 fn chocolatey_tool_actions(tool: &ChocolateyTool, t: &Translator) -> Vec<InstallAction> {
     let subgroup = tool.label;
     let capability = format!("chocolatey:{}|{}", tool.pkg, tool.cmd);
+    // Actualizar y desinstalar con Chocolatey solo tienen sentido con SU
+    // paquete puesto, no con el mismo programa de otra fuente: WinSlim trae
+    // NSudo en C:WSCore y, tras quitar el paquete, el panel seguía ofreciendo
+    // «Desinstalar NSudo» (06-12, suite destructiva). «Ver versión» sí vale
+    // con cualquiera.
+    let package_only = format!("chocolatey:{}|__package__", tool.pkg);
     let install = InstallAction::new(
         tool.install_id,
         t.tp(
@@ -1108,6 +1198,12 @@ fn chocolatey_tool_actions(tool: &ChocolateyTool, t: &Translator) -> Vec<Install
     ))
     .subgroup(subgroup)
     .powershell()
+    // Chocolatey instala, actualiza y desinstala como administrador: sus
+    // paquetes escriben variables y PATH de máquina o lanzan instaladores que
+    // piden elevación. Sin ella avisaba «not running from an elevated command
+    // shell» y fallaban Maven, Gradle, Ant, Elixir (Erlang) y Nim (MinGW)
+    // (28-11, VM nueva). `install_run` la pide con gsudo o el sudo de Windows.
+    .needs_admin()
     .group(tool.group)
     .check(Some(&capability))
     .hint(
@@ -1127,9 +1223,10 @@ fn chocolatey_tool_actions(tool: &ChocolateyTool, t: &Translator) -> Vec<Install
     .short(t.t("action.updateShort", "Actualizar a la última versión"))
     .subgroup(subgroup)
     .powershell()
+    .needs_admin()
     .group(tool.group)
     .verb("Actualizar")
-    .requires(Some(&capability));
+    .requires(Some(&package_only));
     let uninstall = InstallAction::new(
         format!("{}-uninstall", tool.install_id),
         t.tp(
@@ -1142,9 +1239,10 @@ fn chocolatey_tool_actions(tool: &ChocolateyTool, t: &Translator) -> Vec<Install
     .short(t.t("action.uninstallShort", "Desinstalar del sistema"))
     .subgroup(subgroup)
     .powershell()
+    .needs_admin()
     .group(tool.group)
     .verb("Desinstalar")
-    .requires(Some(&capability))
+    .requires(Some(&package_only))
     .hint(
         "Quita el paquete de Chocolatey. Si lo instalaste por otra vía, revisa el origen antes \
          de confirmar.",
@@ -1258,22 +1356,213 @@ fn centralized_install(leaf: &str, flag: &str, install: &str, own_folder: bool) 
 /// llave de PowerShell.
 const CENTRALIZED_INSTALL: &str = r#"$wtStart = Get-Date; $wtTarget = $null; $wtBefore = @(); $wtWatch = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Programs')) | Where-Object { $_ -and (Test-Path $_) }; if ($env:WTERMINAL_PROGRAMS -and '__OWN__') { $wtTarget = Join-Path $env:WTERMINAL_PROGRAMS '__LEAF__'; $wtBefore = @($wtWatch | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object FullName }) }; $wtLocation = @(); if ($wtTarget -and '__FLAG__') { $wtLocation = @('__FLAG__', $wtTarget) }; $wtOldTemp = $env:TEMP; $wtOldTmp = $env:TMP; if ($env:WTERMINAL_DOWNLOADS) { $wtDl = Join-Path (Split-Path $env:WTERMINAL_DOWNLOADS -Parent) 'winget'; New-Item -ItemType Directory -Force -Path $wtDl -ErrorAction SilentlyContinue | Out-Null; if (Test-Path -LiteralPath $wtDl) { $env:TEMP = $wtDl; $env:TMP = $wtDl } }; try { __INSTALL__; $wtCode = $LASTEXITCODE; if ($wtCode -eq -1978335226 -and $wtLocation.Count) { Write-Host "El instalador de __LEAF__ no aceptó la carpeta propia ($wtTarget); se instala en su carpeta de siempre."; $wtLocation = @(); $wtTarget = $null; __INSTALL__; $wtCode = $LASTEXITCODE } } finally { $env:TEMP = $wtOldTemp; $env:TMP = $wtOldTmp }; if ($wtCode -in @(-1978335189, -1978335135)) { Write-Host '__LEAF__ ya estaba instalado y no hay una versión más nueva: no había nada que hacer.'; $wtCode = 0; $global:LASTEXITCODE = 0 }; if ($wtCode -ne 0) { $wtWhy = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; StartTime = $wtStart } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @(10005, 11708, 11603, 11722, 11920) } | ForEach-Object { ($_.Message -split "`r?`n")[0].Trim() } | Where-Object { $_ } | Select-Object -Unique -First 3); if ($wtWhy.Count) { Write-Host 'Windows Installer explica el fallo:'; $wtWhy | ForEach-Object { Write-Host "  $_" } } elseif ($wtCode -eq -1978335226) { Write-Host 'El instalador del programa falló por su cuenta; su registro está en %LOCALAPPDATA%\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir.' } }; if ($wtTarget -and $wtCode -eq 0 -and -not (Get-ChildItem -LiteralPath $wtTarget -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) { $wtNew = @($wtWatch | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory -Force -ErrorAction SilentlyContinue } | Where-Object { $wtBefore -notcontains $_.FullName -and -not $_.LinkType } | ForEach-Object FullName); if ($wtNew.Count -eq 0) { if ('__FLAG__') { Write-Host "__LEAF__ no usó la carpeta propia ($wtTarget) y no se encontró una carpeta nueva en Program Files ni en LOCALAPPDATA\Programs." } } else { Write-Host "__LEAF__ no se instaló en la carpeta propia; está en: $($wtNew -join ', ')"; $wtAnswer = Read-Host '¿Moverlo a la carpeta propia y dejar una unión en su sitio? Pide permisos de administrador (s/N)'; if ($wtAnswer -match '^[sSyY]') { $wtQuote = { param($text) "'" + ($text -replace "'", "''") + "'" }; $wtFlags = '/E /MOVE /IS /IT /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP'; $wtLines = @(); foreach ($wtDir in $wtNew) { $wtDest = Join-Path $wtTarget (Split-Path $wtDir -Leaf); Get-Process | Where-Object { $_.Path -like "$wtDir\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; $wtSrc = & $wtQuote $wtDir; $wtDst = & $wtQuote $wtDest; $wtLines += "robocopy $wtSrc $wtDst $wtFlags | Out-Null; if (@(Get-ChildItem -LiteralPath $wtSrc -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0) { Remove-Item -LiteralPath $wtSrc -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Junction -Path $wtSrc -Target $wtDst | Out-Null } else { robocopy $wtDst $wtSrc $wtFlags | Out-Null }" }; $wtScript = Join-Path $env:TEMP ('wterminal-move-' + [guid]::NewGuid().ToString() + '.ps1'); Set-Content -LiteralPath $wtScript -Value $wtLines -Encoding UTF8; Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$wtScript`"" -Verb RunAs -Wait -WindowStyle Hidden; Remove-Item -LiteralPath $wtScript -ErrorAction SilentlyContinue; foreach ($wtDir in $wtNew) { $wtItem = Get-Item -LiteralPath $wtDir -Force -ErrorAction SilentlyContinue; if ($wtItem -and $wtItem.LinkType -eq 'Junction') { Write-Host "Movido: $wtDir -> $(@($wtItem.Target)[0])" } else { Write-Host "No se pudo mover $wtDir (¿algún archivo en uso?): sigue en su sitio." } } } } }; $global:LASTEXITCODE = $wtCode"#;
 
-/// RubyGems compila extensiones nativas de muchas gemas (Rails, Nokogiri,
-/// Jekyll, etc.) y en Windows necesita `make`.  La acción de Ruby prepara
-/// ese requisito en la misma terminal antes de invocar WinGet; así una
-/// instalación desde el catálogo no queda a medias por depender de una
-/// herramienta que el usuario no sabía que debía instalar.
+/// gsudo que WinGet da por instalado y no está (11-12, Christian: WTerminal le
+/// ofrecía instalarlo, lo instalaba y se lo seguía ofreciendo). Con su registro
+/// en «Aplicaciones instaladas» y sin sus archivos (una carpeta borrada a mano,
+/// una limpieza), `winget install` responde «ya está instalado» (0x8A15002B),
+/// la acción lo daba por bueno y gsudo seguía sin estar; desinstalarlo tampoco
+/// sirve (el MSI necesita sus archivos y falla con 1603). Probado en la VM: lo
+/// que funciona es repararlo (`winget install --force`, que vuelve a dejar los
+/// archivos en `<carpeta>\<versión>`) y rehacer la unión `Current` a la que
+/// apunta el PATH, que la reparación no crea. Sin permiso para crearla (en
+/// Program Files), se crea con el propio gsudo recién reparado.
+const GSUDO_REPAIR: &str = r#"$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; if ($LASTEXITCODE -eq 0 -and -not (Get-Command gsudo.exe -ErrorAction SilentlyContinue)) { Write-Host 'WinGet da gsudo por instalado, pero no está en este equipo (queda el registro de una instalación cuyos archivos ya no están): se repara.' -ForegroundColor Yellow; winget install --id gerardog.gsudo --exact --source winget --force --accept-source-agreements --accept-package-agreements --disable-interactivity; $wtRoots = @(@($env:WTERMINAL_PROGRAMS | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'gerardog.gsudo' }) + @(@($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'gsudo' })) | Where-Object { Test-Path -LiteralPath $_ }; foreach ($wtRoot in $wtRoots) { $wtCurrent = Join-Path $wtRoot 'Current'; if (-not (Test-Path -LiteralPath (Join-Path $wtCurrent 'gsudo.exe'))) { $wtVer = Get-ChildItem -LiteralPath $wtRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Current' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'gsudo.exe')) } | Sort-Object { $wtV = $null; if ([version]::TryParse($_.Name, [ref]$wtV)) { $wtV } else { [version]'0.0' } } -Descending | Select-Object -First 1; if ($wtVer) { if (Get-Item -LiteralPath $wtCurrent -Force -ErrorAction SilentlyContinue) { cmd /c rmdir "$wtCurrent" }; New-Item -ItemType Junction -Path $wtCurrent -Target $wtVer.FullName -ErrorAction SilentlyContinue | Out-Null; if (-not (Test-Path -LiteralPath (Join-Path $wtCurrent 'gsudo.exe'))) { & (Join-Path $wtVer.FullName 'gsudo.exe') cmd /c mklink /J "$wtCurrent" "$($wtVer.FullName)" | Out-Null } } } }; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; if (Get-Command gsudo.exe -ErrorAction SilentlyContinue) { Write-Host ('gsudo reparado: ' + (Get-Command gsudo.exe).Source) -ForegroundColor Green; $global:LASTEXITCODE = 0 } else { Write-Host 'gsudo sigue sin aparecer después de repararlo: reinicia WTerminal como administrador para lo que lo necesite.' -ForegroundColor Red; $global:LASTEXITCODE = 1 } }"#;
+
+/// «Actualizar todo con winget». WinGet no se eleva solo cuando un MSIX pide
+/// administrador: ChatGPT (`OpenAI.ChatGPT`) fallaba con 0x80073D28 («hacen
+/// falta privilegios de administrador») y la acción acababa en error (07-12).
+/// La pasada normal sigue sin elevar, para que lo instalado para el usuario se
+/// quede del usuario. Su salida se lee línea a línea (WinGet la escribe sin
+/// barras de progreso y en la página de códigos de la consola, la misma con
+/// que la lee PowerShell): cada paquete se anuncia con su `[Id]` y los que
+/// fallan por administrador (0x80073D28 de MSIX, 1925 de MSI) se reintentan
+/// elevados, solo ellos y por su Id, con gsudo, el sudo de Windows en línea o,
+/// si no hay ninguno, una ventana de administrador cuya salida se copia aquí.
+/// `upgrade --all` solo dice «terminó con fallos» (0x8A15002C), así que, tras
+/// el reintento, lo reintentado vale por lo que responde WinGet elevado, y del
+/// resto se mira si sigue con una actualización pendiente (`winget list --id …
+/// --upgrade-available`): si no, ✔. Lo reintentado no se mira en la lista: un
+/// MSIX abierto (ChatGPT) queda preparado y WinGet responde «Reinicie la
+/// aplicación para completar la actualización»; hasta reiniciarlo, la lista lo
+/// sigue dando por pendiente y la acción acababa en ✘ aunque se había
+/// actualizado (07-12, en el equipo de Romen). La tabla del principio también
+/// se lee: lo que WinGet lista pero no llega a intentar (QuickLook, cuya
+/// versión nueva «no se aplica a su sistema o requisitos») acababa en
+/// «completado» sin una palabra; ahora se nombra, con la orden que dice por
+/// qué (08-12). Y desde el 11-12 (prueba real en la VM, 18 pendientes): el
+/// veredicto se da siempre que algo no acabe limpio, no solo tras reintentar
+/// elevado (si nada pedía administrador acababa en ✘ sin una palabra); dice
+/// qué sigue pendiente, por qué y dónde está el registro de su instalador; lo
+/// que espera a reiniciarse («Reinicie la aplicación», PowerShell 7 en uso)
+/// cuenta como hecho; y un MSI para el usuario que falla porque su carpeta se
+/// creó elevada (1603 con 1304, 1310, 1926… en su registro: MongoDB Shell) se
+/// reintenta elevado como los MSIX. El comentario del principio es lo que
+/// enseña la cabecera.
+pub(crate) const WINGET_UPGRADE_ALL: &str = concat!(
+    r##"<# winget upgrade --all --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity #> "##,
+    // Lo que se va viendo: la tabla, cada paquete intentado, los que piden
+    // administrador, los que se aplican al reiniciar y el porqué de cada fallo
+    // (con el registro de su instalador, si WinGet lo dice).
+    r##"$wtSeen = New-Object System.Collections.Generic.List[string]; $wtAdmin = New-Object System.Collections.Generic.List[string]; $wtListed = New-Object System.Collections.Generic.List[string]; $wtDeferred = New-Object System.Collections.Generic.List[string]; $wtWhy = @{}; $wtLogs = @{}; $wtInTable = $false; $wtPkg = $null; $wtRetry = $null; $wtRetried = $false; "##,
+    r##"winget upgrade --all --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity | ForEach-Object { $wtLine = "$_"; "##,
+    r##"if ($wtLine -match '^-{10,}\s*$') { $wtInTable = $true } elseif ($wtInTable) { if ($wtLine -match '^\s*$' -or $wtLine -match '^\d+\s') { $wtInTable = $false } else { $wtTok = @($wtLine.Trim() -split '\s+'); if ($wtTok.Count -ge 4 -and $wtTok[-1] -match '^(winget|msstore)$') { $wtTok = $wtTok[0..($wtTok.Count - 2)] }; if ($wtTok.Count -ge 4 -and $wtTok[-3] -match '^[A-Za-z0-9][\w+-]*\.[\w.+-]+$' -and -not $wtListed.Contains($wtTok[-3])) { $wtListed.Add($wtTok[-3]) } } }; "##,
+    r##"if ($wtLine -match '\[(?<id>[A-Za-z0-9][\w.+-]*)\]\s+\S+\s+\S+\s*$') { $wtPkg = $Matches['id']; if (-not $wtSeen.Contains($wtPkg)) { $wtSeen.Add($wtPkg) } }; "##,
+    r##"if ($wtPkg -and $wtLine -match '(?i)0x80073d28|:\s*1925(\s|$)') { if (-not $wtAdmin.Contains($wtPkg)) { $wtAdmin.Add($wtPkg) }; $wtWhy[$wtPkg] = $wtLine.Trim(); Write-Host $wtLine -ForegroundColor Red } else { "##,
+    r##"if ($wtPkg -and $wtLine -match '(?i)reinici|restart the app|neu ?start|red.marr|riavvi') { if (-not $wtDeferred.Contains($wtPkg)) { $wtDeferred.Add($wtPkg) } } elseif ($wtPkg -and $wtLine -match '(?i)c.digo de salida|exit code|error') { $wtWhy[$wtPkg] = $wtLine.Trim() }; "##,
+    r##"if ($wtPkg -and $wtLine -match '(?<log>[A-Za-z]:\\[^"<>|]*?\.log)\s*$') { $wtLogs[$wtPkg] = $Matches['log'] }; Write-Host $wtLine } }; $wtCode = $LASTEXITCODE; "##,
+    // Un MSI para el usuario cuya carpeta se creó elevada alguna vez no puede
+    // reescribirla sin elevar: falla con 1603 y su registro dice 1304, 1310,
+    // 1926… Elevado sí puede (11-12, MongoDB Shell en la VM).
+    r##"foreach ($wtId in @($wtWhy.Keys)) { if (-not $wtAdmin.Contains($wtId) -and $wtLogs.ContainsKey($wtId) -and (Test-Path -LiteralPath $wtLogs[$wtId])) { if (Select-String -LiteralPath $wtLogs[$wtId] -Pattern '\b(1303|1304|1310|1925|1926|1730)\.' -Quiet) { $wtAdmin.Add($wtId); $wtWhy[$wtId] = $wtWhy[$wtId] + ' (sin permiso para escribir en su carpeta)' } } }; "##,
+    r##"$wtSkipped = @($wtListed | Where-Object { -not $wtSeen.Contains($_) }); if ($wtSkipped.Count -gt 0) { Write-Host ''; Write-Host ('WinGet las lista pero no las aplica al actualizar todo: ' + ($wtSkipped -join ', ') + '. Para saber por qué, en una pestaña: winget upgrade --id <Id> -e (suele ser que la versión nueva no sirve para este equipo o para cómo está instalada).') -ForegroundColor Yellow }; "##,
+    r##"$wtIsAdmin =([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); if ($wtCode -ne 0 -and $wtAdmin.Count -gt 0 -and -not $wtIsAdmin) { $wtRetried = $true; Write-Host ''; Write-Host ('Necesitan permisos de administrador: ' + ($wtAdmin -join ', ') + '. Se vuelven a intentar elevados; Windows puede pedir confirmación.') -ForegroundColor Yellow; $wtLog = Join-Path $env:TEMP ('wterminal-winget-admin-' + [guid]::NewGuid().ToString() + '.log'); $wtInner = '$ProgressPreference = ''SilentlyContinue''; $wtFail = 0; foreach ($wtId in @(' + (($wtAdmin | ForEach-Object { "'" + $_ + "'" }) -join ', ') + ')) { winget upgrade --id $wtId -e --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity __TEE__; if ($LASTEXITCODE -ne 0) { $wtFail = $LASTEXITCODE } }; exit $wtFail'; $wtGsudo = Get-Command gsudo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source; $wtSudo = Join-Path $env:SystemRoot 'System32\sudo.exe'; $wtSudoInline = (Test-Path -LiteralPath $wtSudo) -and ((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Sudo' -Name Enabled -ErrorAction SilentlyContinue).Enabled -eq 3); if ($wtGsudo -or $wtSudoInline) { $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtInner.Replace('__TEE__', ''))); $wtVia = if ($wtGsudo) { $wtGsudo } else { $wtSudo }; & $wtVia powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $wtEnc; $wtRetry = $LASTEXITCODE } else { Write-Host 'No hay gsudo ni el sudo de Windows en línea: se abre una ventana de administrador y su salida se copia aquí al terminar.'; $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtInner.Replace('__TEE__', ('| ForEach-Object { $_; Add-Content -LiteralPath ''' + $wtLog.Replace("'", "''") + ''' -Value $_ }')))); try { $wtRetry = (Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $wtEnc -Verb RunAs -Wait -PassThru).ExitCode } catch { Write-Host 'No se concedieron los permisos de administrador.' -ForegroundColor Red; $wtRetry = 1 }; if (Test-Path -LiteralPath $wtLog) { Get-Content -LiteralPath $wtLog | ForEach-Object { Write-Host $_ }; Remove-Item -LiteralPath $wtLog -ErrorAction SilentlyContinue } } }; "##,
+    // El veredicto, siempre que algo no acabó limpio (11-12: si nada pedía
+    // administrador, la acción acababa en ✘ sin una palabra). Lo reintentado
+    // con éxito vale por WinGet elevado, y lo que espera a reiniciarse ya está
+    // aplicado; del resto se pregunta a la lista. Pendiente es que la lista lo
+    // nombre: WinGet responde «No se encontró ningún paquete» con código 0
+    // (11-12, bat recién actualizado salía como «Siguen sin actualizar»).
+    r##"if ($wtCode -ne 0) { $wtDone = @(); if ($wtRetried -and $wtRetry -eq 0) { $wtDone = @($wtAdmin) }; $wtPending = @($wtSeen | Where-Object { $wtDone -notcontains $_ -and -not $wtDeferred.Contains($_) } | Where-Object { $wtList = winget list --id $_ -e --upgrade-available --source winget --accept-source-agreements --disable-interactivity | Out-String; $LASTEXITCODE -eq 0 -and $wtList -match [regex]::Escape($_) }); "##,
+    r##"if ($wtDeferred.Count -gt 0) { Write-Host ''; Write-Host ('Se aplican al volver a abrirlas (o al reiniciar el equipo, si WinGet lo pidió): ' + ($wtDeferred -join ', ') + '.') -ForegroundColor Yellow }; "##,
+    r##"if ($wtPending.Count -eq 0) { Write-Host 'Actualizado. Si WinGet pidió reiniciar alguna aplicación, la versión nueva se aplica al volver a abrirla.' -ForegroundColor Green; $wtCode = 0 } else { Write-Host ''; Write-Host ('Siguen sin actualizar: ' + ($wtPending -join ', ') + '.') -ForegroundColor Yellow; foreach ($wtId in $wtPending) { $wtText = if ($wtWhy.ContainsKey($wtId)) { $wtWhy[$wtId] } else { 'WinGet no dijo por qué; la salida de arriba lo cuenta.' }; if ($wtLogs.ContainsKey($wtId)) { $wtText = $wtText + ' Registro: ' + $wtLogs[$wtId] }; Write-Host ('  ' + $wtId + ': ' + $wtText) -ForegroundColor Yellow }; Write-Host 'Si un programa abierto lo está usando (una pestaña de Git Bash, por ejemplo), ciérralo y vuelve a pulsar Actualizar.' } }; $global:LASTEXITCODE = $wtCode"##
+);
+
+/// RubyGems compila las extensiones nativas de muchas gemas (Rails, Jekyll,
+/// Puma, Sidekiq, Nokogiri…) con el `make` y el gcc de MSYS2 que activa
+/// RubyInstaller (`ridk`). La acción de Ruby deja preparado ese DevKit con
+/// `ridk install 1 2 3`: MSYS2 si no encuentra ninguno (usa el del catálogo si
+/// existe), su actualización y la toolchain UCRT64 con `make`. Antes instalaba
+/// GnuWin32.Make, que no llegaba a la compilación y, aunque llegara, faltaba el
+/// resto: «make failed: No such file or directory - make» al instalar Rails,
+/// Jekyll, Puma y Sidekiq (29-11, VM nueva).
 fn ruby_install_command() -> String {
-    let make = winget_install_command("GnuWin32.Make");
-    let ruby = winget_install_command("RubyInstallerTeam.Ruby.3.3");
     format!(
-        "$make = Get-Command make.exe -ErrorAction SilentlyContinue; \
-         if (-not $make) {{ Write-Host 'Ruby necesita make para compilar gemas nativas; se instala GnuWin32.Make.'; {make}; \
-         $make = Get-Command make.exe -ErrorAction SilentlyContinue }}; \
-         if (-not $make) {{ $makePath = 'C:\\Program Files (x86)\\GnuWin32\\bin'; \
-         if (Test-Path (Join-Path $makePath 'make.exe')) {{ $env:Path = \"$makePath;$env:Path\" }} }}; \
-         {ruby}",
+        "{}; if ($LASTEXITCODE -eq 0) {{ {RUBY_DEVKIT_SETUP} }}",
+        winget_install_command("RubyInstallerTeam.Ruby.3.3")
     )
+}
+
+/// Racket desde su web, cuando el manifiesto de WinGet falla: la versión
+/// estable de `version.txt`, el instalador de 64 bits y su SHA-256 tal como lo
+/// publica la página de esa versión. Si no se encuentra la suma o no coincide,
+/// no se ejecuta nada. Instala en silencio (NSIS, `/S /D=`) en
+/// `<carpeta propia>\Racket.Racket` (o `%LOCALAPPDATA%\Programs\Racket`) y
+/// pone esa carpeta en el PATH del usuario (29-11).
+/// Como Composer, en un bloque que para en el primer error.
+const RACKET_OFFICIAL_INSTALL: &str = r#"& { $ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $wtVersion = [regex]::Match((Invoke-WebRequest 'https://download.racket-lang.org/version.txt' -UseBasicParsing).Content, '\(stable "([0-9.]+)"\)').Groups[1].Value; if (-not $wtVersion) { throw 'No se pudo leer la versión estable de Racket en download.racket-lang.org.' }; $wtFile = "racket-$wtVersion-x86_64-win32-cs.exe"; $wtPage = (Invoke-WebRequest "https://download.racket-lang.org/releases/$wtVersion/" -UseBasicParsing).Content; $wtSum = [regex]::Match($wtPage, [regex]::Escape($wtFile) + '(?s:.*?)SHA256:(?:&nbsp;|\s|<[^>]+>)*([0-9a-f]{64})').Groups[1].Value; if (-not $wtSum) { throw "La página de Racket $wtVersion no publica el SHA-256 de $wtFile`: no se descarga." }; $wtSetup = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '-' + $wtFile); $wtDir = if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Racket.Racket' } else { Join-Path $env:LOCALAPPDATA 'Programs\Racket' }; try { Invoke-WebRequest "https://download.racket-lang.org/releases/$wtVersion/installers/$wtFile" -OutFile $wtSetup -UseBasicParsing; if ((Get-FileHash -LiteralPath $wtSetup -Algorithm SHA256).Hash -ne $wtSum) { throw "El instalador de Racket no coincide con el SHA-256 publicado ($wtSum): no se ejecuta." }; $wtRun = Start-Process -FilePath $wtSetup -ArgumentList '/S', "/D=$wtDir" -Wait -PassThru; if ($wtRun.ExitCode -ne 0) { throw ('El instalador de Racket terminó con el código ' + $wtRun.ExitCode) } } finally { Remove-Item -LiteralPath $wtSetup -Force -ErrorAction SilentlyContinue }; if (-not (Test-Path (Join-Path $wtDir 'Racket.exe'))) { throw "Racket no quedó en $wtDir." }; $wtUserPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($wtUserPath -split ';') -contains $wtDir)) { [Environment]::SetEnvironmentVariable('Path', (($wtUserPath.TrimEnd(';') + ';' + $wtDir).Trim(';')), 'User') }; $env:Path = $wtDir + ';' + $env:Path; $global:LASTEXITCODE = 0; & (Join-Path $wtDir 'Racket.exe') --version }"#;
+
+/// `ridk install` de RubyInstaller, también como acción propia para quien ya
+/// tiene Ruby sin el DevKit. El PATH se relee del registro: justo después de
+/// instalar Ruby, esta sesión aún no ve su `bin`.
+const RUBY_DEVKIT_SETUP: &str = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; $wtRidk = (Get-Command ridk.cmd -ErrorAction SilentlyContinue).Source; if (-not $wtRidk) { throw 'No se encontró ridk.cmd: el DevKit es de RubyInstaller, instala antes Ruby desde este panel.' }; & $wtRidk install 1 2 3; if ($LASTEXITCODE -ne 0) { throw ('ridk install terminó con el código ' + $LASTEXITCODE + ': las gemas con extensiones nativas no podrán compilarse.') }; Write-Host 'DevKit de Ruby listo: MSYS2 con make y la toolchain UCRT64.'";
+
+/// Hay DevKit si alguna raíz de MSYS2 (las del catálogo o la `msys64` que
+/// RubyInstaller deja junto a Ruby) tiene `make` y el gcc de UCRT64.
+const RUBY_DEVKIT_DETECT: &str = concat!(
+    "powershell:",
+    msys2_roots!(),
+    " $wtRuby = (Get-Command ruby.exe -ErrorAction SilentlyContinue).Source; if ($wtRuby) { $roots = @($roots) + (Join-Path (Split-Path (Split-Path $wtRuby -Parent) -Parent) 'msys64') }; if ($roots | Where-Object { (Test-Path (Join-Path $_ 'usr\\bin\\make.exe')) -and (Test-Path (Join-Path $_ 'ucrt64\\bin\\gcc.exe')) }) { exit 0 } else { exit 1 }"
+);
+
+/// Frameworks de Ruby que compilan extensiones nativas al instalarse
+/// (websocket-driver, http_parser.rb, nio4r…): en Windows piden el DevKit.
+const RUBY_NATIVE_GEMS: &[&str] = &[
+    "framework-rails",
+    "framework-jekyll",
+    "framework-sidekiq",
+    "framework-puma",
+];
+
+fn windows_ruby_devkit_actions() -> Vec<InstallAction> {
+    vec![InstallAction::new(
+        "windows-ruby-devkit",
+        "Instalar el DevKit de Ruby (MSYS2 y toolchain)",
+        RUBY_DEVKIT_SETUP,
+    )
+    .short("Instalar el DevKit (ridk install)")
+    .powershell()
+    .group(LANGUAGES_GROUP)
+    .subgroup("Ruby · DevKit")
+    .subgroup_description("make, gcc y MSYS2 para las gemas con extensiones nativas.")
+    .check(Some(RUBY_DEVKIT_DETECT))
+    .requires(Some("ruby"))
+    .hint("Rails, Jekyll, Puma, Sidekiq y otras gemas compilan extensiones nativas con el make y el gcc de MSYS2. Usa el MSYS2 que ya haya (también el de este panel) o instala uno, y añade la toolchain UCRT64 con pacman."),
+    // 15-12 (Romen: «pon y quita, no solo pon»).
+    InstallAction::new(
+        "windows-ruby-devkit-uninstall",
+        "Desinstalar el DevKit de Ruby",
+        RUBY_DEVKIT_UNINSTALL,
+    )
+    .short("Desinstalar el DevKit")
+    .powershell()
+    .group(LANGUAGES_GROUP)
+    .subgroup("Ruby · DevKit")
+    .verb("Desinstalar")
+    .requires(Some(RUBY_DEVKIT_DETECT))
+    .hint("Si el DevKit es el MSYS2 que RubyInstaller puso junto a Ruby (msys64), lo borra. Si usa un MSYS2 compartido (el de este panel u otro), no lo toca: quítalo desde su propio apartado, porque otras herramientas lo usan.")]
+}
+
+/// Quitar el DevKit: solo el `msys64` que `ridk install` dejó junto a Ruby.
+/// Un MSYS2 compartido no se toca (lo usan también GCC, OCaml…).
+const RUBY_DEVKIT_UNINSTALL: &str = r#"$wtRuby = (Get-Command ruby.exe -ErrorAction SilentlyContinue).Source; if (-not $wtRuby) { throw 'No se encontró Ruby.' }; $wtMsys = Join-Path (Split-Path (Split-Path $wtRuby -Parent) -Parent) 'msys64'; if (Test-Path -LiteralPath (Join-Path $wtMsys 'usr\bin\bash.exe')) { Get-Process | Where-Object { $_.Path -like "$wtMsys\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $wtMsys -Recurse -Force; Write-Host "DevKit quitado: $wtMsys" -ForegroundColor Green } else { Write-Host 'Este Ruby usa un MSYS2 compartido como DevKit (no el suyo junto a Ruby): no se toca, porque lo usan también otras herramientas. Quítalo desde su propio apartado si ya no lo quieres.' -ForegroundColor Yellow }"#;
+
+/// Composer no está en WinGet (solo un «Bot Framework Composer» que no tiene
+/// nada que ver) y sin él fallaban los 14 frameworks de PHP del catálogo
+/// («"composer" no se reconoce…», 29-11, VM nueva). Se instala como indica
+/// getcomposer.org: su instalador, comprobado antes con la firma SHA-384 que
+/// publican aparte, deja `composer.phar` en `<carpeta propia>\Composer` (o en
+/// `%LOCALAPPDATA%\Programs\Composer`) con un `composer.bat` al lado. Esa
+/// carpeta y la `vendor\bin` global (laravel, phpunit, phpstan…) van al PATH
+/// del usuario.
+///
+/// En un bloque propio con `$ErrorActionPreference = 'Stop'`: el primer error
+/// para la acción. Sin él, un fallo dentro del `try` (29-11: en Windows
+/// PowerShell 5.1 `installer.sig` llega como bytes y `.Trim()` no existe) se
+/// saltaba la comprobación y el instalador, y la acción seguía hasta un
+/// `composer.bat` sin `composer.phar`. El bloque no deja `Stop` puesto en la
+/// pestaña.
+const COMPOSER_INSTALL: &str = r#"& { $ErrorActionPreference = 'Stop'; $wtPhp = (Get-Command php.exe -ErrorAction SilentlyContinue).Source; if (-not $wtPhp) { throw 'Composer necesita PHP: instálalo antes desde este panel.' }; $wtDir = if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Composer' } else { Join-Path $env:LOCALAPPDATA 'Programs\Composer' }; New-Item -ItemType Directory -Force -Path $wtDir | Out-Null; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $wtSetup = Join-Path $env:TEMP ('composer-setup-' + [guid]::NewGuid().ToString() + '.php'); try { Invoke-WebRequest 'https://getcomposer.org/installer' -OutFile $wtSetup -UseBasicParsing; $wtSig = (Invoke-WebRequest 'https://composer.github.io/installer.sig' -UseBasicParsing).Content; if ($wtSig -is [byte[]]) { $wtSig = [Text.Encoding]::ASCII.GetString($wtSig) }; $wtSig = "$wtSig".Trim(); if ($wtSig -notmatch '^[0-9a-fA-F]{96}$') { throw 'No se pudo leer la firma publicada del instalador de Composer: no se ejecuta.' }; if ((Get-FileHash -LiteralPath $wtSetup -Algorithm SHA384).Hash -ne $wtSig) { throw 'El instalador de Composer no coincide con su firma publicada: no se ejecuta.' }; & $wtPhp $wtSetup --install-dir=$wtDir --filename=composer.phar; if ($LASTEXITCODE -ne 0) { throw ('El instalador de Composer terminó con el código ' + $LASTEXITCODE) } } finally { Remove-Item -LiteralPath $wtSetup -Force -ErrorAction SilentlyContinue }; if (-not (Test-Path (Join-Path $wtDir 'composer.phar'))) { throw "El instalador de Composer no dejó composer.phar en $wtDir." }; Set-Content -LiteralPath (Join-Path $wtDir 'composer.bat') -Value '@php "%~dp0composer.phar" %*' -Encoding Ascii; $wtHome = if ($env:COMPOSER_HOME) { $env:COMPOSER_HOME } else { Join-Path $env:APPDATA 'Composer' }; foreach ($wtBin in @($wtDir, (Join-Path $wtHome 'vendor\bin'))) { $wtUserPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($wtUserPath -split ';') -contains $wtBin)) { [Environment]::SetEnvironmentVariable('Path', (($wtUserPath.TrimEnd(';') + ';' + $wtBin).Trim(';')), 'User') }; if (-not (($env:Path -split ';') -contains $wtBin)) { $env:Path = $wtBin + ';' + $env:Path } }; & (Join-Path $wtDir 'composer.bat') --version }"#;
+
+/// Quitar lo que dejó `COMPOSER_INSTALL`, y nada más.
+const COMPOSER_UNINSTALL: &str = r#"$wtDirs = @(@($env:WTERMINAL_PROGRAMS | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Composer' }) + (Join-Path $env:LOCALAPPDATA 'Programs\Composer')) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'composer.phar') }; if (-not $wtDirs) { throw 'No hay un Composer instalado por WTerminal (en la carpeta propia o en %LOCALAPPDATA%\Programs\Composer): el que tienes vino por otra vía y no se toca.' }; foreach ($wtDir in $wtDirs) { Remove-Item -LiteralPath $wtDir -Recurse -Force; $wtUserPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if ($wtUserPath) { [Environment]::SetEnvironmentVariable('Path', ((($wtUserPath -split ';') | Where-Object { $_ -and $_ -ne $wtDir }) -join ';'), 'User') }; $env:Path = (($env:Path -split ';') | Where-Object { $_ -ne $wtDir }) -join ';'; Write-Host "Composer quitado de $wtDir" -ForegroundColor Green }"#;
+
+fn windows_php_composer_actions() -> Vec<InstallAction> {
+    let subgroup = "PHP · Composer";
+    vec![
+        InstallAction::new("windows-composer", "Instalar Composer (PHP)", COMPOSER_INSTALL)
+            .short("Instalar desde getcomposer.org")
+            .powershell()
+            .group(LANGUAGES_GROUP)
+            .subgroup(subgroup)
+            .subgroup_description("Gestor de dependencias de PHP; lo necesitan Laravel, Symfony, PHPUnit y el resto de frameworks de PHP.")
+            .check(Some("composer"))
+            .requires(Some("php"))
+            .hint("Descarga el instalador oficial, comprueba su firma SHA-384 y deja composer en la carpeta propia (o en %LOCALAPPDATA%\\Programs\\Composer), en el PATH del usuario junto a la vendor\\bin global."),
+        InstallAction::new("windows-composer-update", "Actualizar Composer (PHP)", "composer self-update")
+            .short("Actualizar (composer self-update)")
+            .powershell()
+            .group(LANGUAGES_GROUP)
+            .subgroup(subgroup)
+            .verb("Actualizar")
+            .requires(Some("composer")),
+        // Lo que puso «Instalar»: su carpeta y su entrada del PATH. Los
+        // paquetes globales (vendor\\bin) son tuyos y se quedan (15-12).
+        InstallAction::new("windows-composer-uninstall", "Desinstalar Composer (PHP)", COMPOSER_UNINSTALL)
+            .short("Desinstalar del sistema")
+            .powershell()
+            .group(LANGUAGES_GROUP)
+            .subgroup(subgroup)
+            .verb("Desinstalar")
+            .requires(Some("composer"))
+            .hint("Borra la carpeta de Composer que creó WTerminal y la quita del PATH. Los paquetes globales de Composer (laravel, phpunit…) y su caché se quedan."),
+        InstallAction::new("windows-composer-version", "Ver versión de Composer (PHP)", "composer --version")
+            .short("Ver versión instalada")
+            .powershell()
+            .group(LANGUAGES_GROUP)
+            .subgroup(subgroup)
+            .verb("Versión")
+            .requires(Some("composer")),
+    ]
 }
 
 /// `winget upgrade` solo reconoce instalaciones que puede asociar con su
@@ -1294,6 +1583,20 @@ fn winget_update_command(pkg: &str) -> String {
     )
 }
 
+/// `--silent`: sin él, WinGet lanza el desinstalador que registró el programa
+/// tal cual. Ni con él basta para un MSI que registró `MsiExec.exe /I{código}`
+/// (MariaDB): WinGet abría ese asistente y se quedaba esperando a que alguien
+/// pulsara «Next» (06-12, suite destructiva), y el de PostgreSQL (InstallBuilder)
+/// se copiaba a sí mismo, WinGet daba ✔ al momento y su ventana se quedaba
+/// esperando. Con lo que WinGet lista, se busca el programa en «Aplicaciones
+/// instaladas» y se quita en silencio, elevado: con su `QuietUninstallString`
+/// si la registró (R) y, si no, según su instalador: MSI `msiexec /x {código}
+/// /qn`, Inno `/VERYSILENT`, InstallBuilder `--mode unattended`, NSIS `/S`
+/// (QEMU). Se espera a que desaparezca de «Aplicaciones instaladas»: los que se
+/// copian a sí mismos vuelven enseguida. Y después, como mucho 2 min, a que no
+/// quede ningún ejecutable en su carpeta: el de PostgreSQL quita su entrada
+/// antes de acabar de borrar, y la comprobación de justo después aún
+/// encontraba `psql` (06-12, build 113). Si no se reconoce, con WinGet.
 fn winget_uninstall_command(pkg: &str) -> String {
     format!(
         r#"$wingetInstalled = winget list --id {pkg} {WINGET_QUERY_FLAGS} | Out-String;
@@ -1303,20 +1606,49 @@ fn winget_uninstall_command(pkg: &str) -> String {
          if ($isAdmin -and $userInstalled -match [regex]::Escape('{pkg}')) {{
          $base = Join-Path $env:TEMP ('wsterm-winget-uninstall-' + [guid]::NewGuid().ToString());
          $script = $base + '.ps1'; $log = $base + '.log'; $result = $base + '.rc';
-         $child = "& winget uninstall --id {pkg} -e --accept-source-agreements --disable-interactivity *> '$log'; Set-Content -LiteralPath '$result' -Value `$LASTEXITCODE; exit `$LASTEXITCODE";
+         $child = "& winget uninstall --id {pkg} -e --silent --accept-source-agreements --disable-interactivity *> '$log'; Set-Content -LiteralPath '$result' -Value `$LASTEXITCODE; exit `$LASTEXITCODE";
          Set-Content -LiteralPath $script -Value $child -Encoding UTF8;
          (New-Object -ComObject Shell.Application).ShellExecute('powershell.exe', ('-NoProfile -ExecutionPolicy Bypass -File "' + $script + '"'), '', 'open', 0);
          $until = (Get-Date).AddMinutes(10); while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $until) {{ Start-Sleep -Milliseconds 250 }};
          if (Test-Path -LiteralPath $log) {{ Get-Content -LiteralPath $log }};
          if (Test-Path -LiteralPath $result) {{ $global:LASTEXITCODE = [int](Get-Content -LiteralPath $result | Select-Object -First 1) }} else {{ Write-Error 'La desinstalación de usuario no terminó dentro del tiempo esperado.'; $global:LASTEXITCODE = 1 }};
          Remove-Item -LiteralPath $script,$log,$result -Force -ErrorAction SilentlyContinue
-         }} else {{ winget uninstall --id {pkg} -e --accept-source-agreements --disable-interactivity }}
+         }} else {{
+         $wtLine = ($wingetInstalled -split "`r?`n") | Where-Object {{ $_ -match [regex]::Escape('{pkg}') }} | Select-Object -First 1;
+         $wtName = if ($wtLine) {{ ($wtLine.Substring(0, $wtLine.IndexOf('{pkg}'))).Trim().TrimEnd([char]0x2026).Trim() }} else {{ '' }};
+         $wtEntry = $null; $wtQuiet = $null;
+         if ($wtName.Length -ge 3) {{ $wtEntry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object {{ "$($_.DisplayName)".StartsWith($wtName) -and ($_.UninstallString -or $_.QuietUninstallString) }} | Select-Object -First 1 }};
+         if ($wtEntry) {{
+         $wtU = "$($wtEntry.UninstallString)";
+         if ($wtEntry.QuietUninstallString) {{ $wtQuiet = "$($wtEntry.QuietUninstallString)" }}
+         elseif ($wtU -match 'MsiExec\.exe\s*/[IX]\s*(\{{[0-9A-Fa-f-]{{36}}\}})') {{ $wtCode = $Matches[1]; $wtQuiet = 'msiexec.exe /x ' + $wtCode + ' /qn /norestart' }}
+         elseif ($wtU -match '^"?([^"]*\\unins\d+\.exe)"?') {{ $wtQuiet = '"' + $Matches[1] + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }}
+         elseif ($wtU -match '^"?([^"]*\\uninstall-[^"\\]+\.exe)"?') {{ $wtQuiet = '"' + $Matches[1] + '" --mode unattended' }}
+         elseif ($wtU -match '^"?([^"]*\.exe)"?' -and (Test-Path -LiteralPath ($wtExe = $Matches[1])) -and ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($wtExe)) -match 'Nullsoft')) {{ $wtQuiet = '"' + $wtExe + '" /S' }}
+         }};
+         if ($wtQuiet) {{
+         Write-Host "$wtName se quita en silencio: $wtQuiet";
+         $wtRun = Start-Process cmd.exe -ArgumentList '/d', '/s', '/c', ('"' + $wtQuiet + '"') -Verb RunAs -Wait -PassThru -WindowStyle Hidden;
+         $wtKey = $wtEntry.PSPath; $wtUntil = (Get-Date).AddMinutes(10); $wtLoc = "$($wtEntry.InstallLocation)".Trim().Trim('"');
+         while ((Test-Path -LiteralPath $wtKey) -and (Get-Date) -lt $wtUntil) {{ Start-Sleep -Seconds 2 }};
+         if ($wtLoc -and (Test-Path -LiteralPath $wtLoc)) {{ $wtFilesUntil = (Get-Date).AddMinutes(2); while ((Get-ChildItem -LiteralPath $wtLoc -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1) -and (Get-Date) -lt $wtFilesUntil) {{ Start-Sleep -Seconds 2 }} }};
+         if (Test-Path -LiteralPath $wtKey) {{ Write-Host "$wtName sigue en Aplicaciones instaladas (código $($wtRun.ExitCode))."; $global:LASTEXITCODE = if ($wtRun.ExitCode) {{ $wtRun.ExitCode }} else {{ 1 }} }} else {{ $global:LASTEXITCODE = 0 }};
+         if ($wtRun.ExitCode -eq 3010) {{ Write-Host 'Windows pide reiniciar para terminar de quitarlo.' }}
+         }} else {{ winget uninstall --id {pkg} -e --silent --accept-source-agreements --disable-interactivity }}
+         }}
          }} else {{ Write-Host '{pkg}: no está registrado en winget; no se ha desinstalado.' }}"#
     )
 }
 
 /// Las cuatro acciones de una herramienta de Windows: instalar (solo si
 /// falta), y actualizar, desinstalar y ver versión (solo si ya está).
+/// La toolchain de Swift 6.x carga `mimalloc-redirect.dll`, que no arranca en
+/// un Windows 11 24H2 al día (ucrtbase 10.0.26100.8521): `swift` y su `clang`
+/// salían con 0xC0000142 y 0xC0000409 (28-11, VM nueva). Con
+/// `MIMALLOC_DISABLE_REDIRECT=1` funcionan; se fija para el usuario, si no la
+/// tiene ya, y para esta sesión.
+const SWIFT_MIMALLOC_SETUP: &str = "if ($LASTEXITCODE -eq 0) { if (-not [Environment]::GetEnvironmentVariable('MIMALLOC_DISABLE_REDIRECT', 'User')) { [Environment]::SetEnvironmentVariable('MIMALLOC_DISABLE_REDIRECT', '1', 'User'); Write-Host 'Swift: MIMALLOC_DISABLE_REDIRECT=1 en tus variables de usuario (su mimalloc-redirect no arranca en este Windows). Las pestañas y programas ya abiertos la ven al reiniciarlos.' }; $env:MIMALLOC_DISABLE_REDIRECT = '1' }";
+
 fn windows_tool_actions(tool: &WindowsTool, t: &Translator) -> Vec<InstallAction> {
     let detect = if tool.no_detect || tool.cmd.is_empty() {
         Some(format!("winget:{}|__package__", tool.pkg))
@@ -1344,8 +1676,20 @@ fn windows_tool_actions(tool: &WindowsTool, t: &Translator) -> Vec<InstallAction
     let subgroup = label.clone();
     let install_command = if tool.install_id == "winget-ruby" {
         ruby_install_command()
+    } else if tool.install_id == "winget-gsudo" {
+        format!("{}; {GSUDO_REPAIR}", winget_install_command(tool.pkg))
     } else if tool.install_id == "winget-php" {
         format!("{}; {PHP_INI_SETUP}", winget_install_command(tool.pkg))
+    } else if tool.install_id == "winget-racket" {
+        format!(
+            "{}; if ($LASTEXITCODE -ne 0) {{ Write-Host 'WinGet no pudo instalar Racket; se usa el instalador oficial de download.racket-lang.org.'; {RACKET_OFFICIAL_INSTALL} }}",
+            winget_install_command(tool.pkg)
+        )
+    } else if tool.install_id == "winget-swift" {
+        format!(
+            "{}; {SWIFT_MIMALLOC_SETUP}",
+            winget_install_command(tool.pkg)
+        )
     } else if let Some(choco_pkg) = tool.choco_fallback {
         let fallback = chocolatey_install_command(choco_pkg);
         // El mensaje nombra la herramienta (antes decía siempre PostgreSQL 18).
@@ -1573,13 +1917,16 @@ const fn pkg(
 
 impl PkgTool {
     /// El paquete para ESTE gestor, o el de respaldo. Una tabla sin `default`
-    /// y sin entrada para el gestor no tiene paquete que instalar.
+    /// y sin entrada para el gestor no tiene paquete que instalar, y una
+    /// entrada vacía (`("apt", "")`) dice que ese gestor no lo tiene aunque
+    /// haya `default`: así no se ofrece un «Instalar» que siempre falla.
     fn package_for(&self, pkg_manager: &str) -> Option<&'static str> {
         self.pkgs
             .iter()
             .find(|(name, _)| *name == pkg_manager)
             .or_else(|| self.pkgs.iter().find(|(name, _)| *name == "default"))
             .map(|(_, package)| *package)
+            .filter(|package| !package.is_empty())
     }
 }
 
@@ -1624,25 +1971,32 @@ static LINUX_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
     pkg("pkg-binutils", "Ensamblador · GNU binutils", "as", &[("default", "binutils")], Some("as --version"), LANGUAGES_GROUP),
     pkg("pkg-gfortran", "Fortran · GNU", "gfortran", &[("default", "gfortran"), ("pacman", "gcc-fortran")], Some("gfortran --version"), LANGUAGES_GROUP),
     pkg("pkg-haxe", "Haxe", "haxe", &[("default", "haxe")], Some("haxe --version"), LANGUAGES_GROUP),
-    pkg("pkg-guile", "Scheme · Guile", "guile", &[("default", "guile")], Some("guile --version"), LANGUAGES_GROUP),
+    // Instalación real en Ubuntu 26.04 (WSL, 02-12): `guile` es un paquete
+    // virtual («You should explicitly select one to install») y apt falla;
+    // guile-3.0 trae /usr/bin/guile. Deno, Bun, Dart, sbt, Bazel (solo el
+    // bazel-bootstrap 4.2.3 de 2021), Julia, DuckDB y kubectl no están en los
+    // repositorios de Ubuntu ni de Debian: con `("apt", "")` no se ofrecen allí.
+    pkg("pkg-guile", "Scheme · Guile", "guile", &[("default", "guile"), ("apt", "guile-3.0")], Some("guile --version"), LANGUAGES_GROUP),
     pkg("pkg-sbcl", "Common Lisp · SBCL", "sbcl", &[("default", "sbcl")], Some("sbcl --version"), LANGUAGES_GROUP),
     pkg("pkg-tcl", "Tcl", "tclsh", &[("default", "tcl")], Some("tclsh <<< 'puts [info patchlevel]'"), LANGUAGES_GROUP),
     pkg("pkg-octave", "GNU Octave", "octave", &[("default", "octave")], Some("octave --version"), LANGUAGES_GROUP),
     pkg("pkg-maxima", "Maxima", "maxima", &[("default", "maxima")], Some("maxima --version"), LANGUAGES_GROUP),
     pkg("pkg-swipl", "Prolog · SWI", "swipl", &[("default", "swi-prolog")], Some("swipl --version"), LANGUAGES_GROUP),
     PkgTool { aur_package: Some("gforth"), ..pkg("pkg-gforth", "Forth · Gforth", "gforth", &[], Some("gforth --version"), LANGUAGES_GROUP) },
-    pkg("pkg-dotnet-sdk", "C#/F# · .NET SDK", "dotnet", &[("apt", "dotnet-sdk-8.0"), ("pacman", "dotnet-sdk"), ("dnf", "dotnet-sdk-8.0"), ("zypper", "dotnet-sdk-8.0")], Some("dotnet --info"), LANGUAGES_GROUP),
+    // .NET 10, la LTS vigente: el 8 dejó de tener soporte el 10-11-2026 y las
+    // herramientas del catálogo ya solo se publican para net10.0.
+    pkg("pkg-dotnet-sdk", "C#/F# · .NET SDK", "dotnet", &[("apt", "dotnet-sdk-10.0"), ("pacman", "dotnet-sdk"), ("dnf", "dotnet-sdk-10.0"), ("zypper", "dotnet-sdk-10.0")], Some("dotnet --info"), LANGUAGES_GROUP),
     PkgTool { label_key: Some("tool.nodeNpm"), ..pkg("pkg-node", "Node.js + npm", "node", &[("default", "nodejs npm")], Some("node -v; npm -v"), LANGUAGES_GROUP) },
     pkg("pkg-typescript", "TypeScript + ts-node", "tsc", &[("default", "node-typescript"), ("apt", "node-typescript"), ("dnf", "typescript"), ("pacman", "typescript"), ("zypper", "node-typescript"), ("apk", "typescript")], Some("tsc --version"), LANGUAGES_GROUP),
-    pkg("pkg-deno", "Deno", "deno", &[("default", "deno")], Some("deno --version"), LANGUAGES_GROUP),
-    pkg("pkg-bun", "Bun", "bun", &[("default", "bun")], Some("bun --version"), LANGUAGES_GROUP),
+    pkg("pkg-deno", "Deno", "deno", &[("default", "deno"), ("apt", "")], Some("deno --version"), LANGUAGES_GROUP),
+    pkg("pkg-bun", "Bun", "bun", &[("default", "bun"), ("apt", "")], Some("bun --version"), LANGUAGES_GROUP),
     pkg("pkg-kotlin", "Kotlin", "kotlinc", &[("default", "kotlin")], Some("kotlinc -version"), LANGUAGES_GROUP),
     // El paquete AUR `scala3` instala el launcher con ese mismo nombre en
     // Arch; no crea el alias histórico `/usr/bin/scala`. Usar el binario
     // real evita que el panel vuelva a ofrecer instalarlo después de una
     // instalación correcta.
     PkgTool { aur_package: Some("scala3"), ..pkg("pkg-scala", "Scala", "scala3", &[], Some("scala3 -version"), LANGUAGES_GROUP) },
-    pkg("pkg-dart", "Dart", "dart", &[("default", "dart")], Some("dart --version"), LANGUAGES_GROUP),
+    pkg("pkg-dart", "Dart", "dart", &[("default", "dart"), ("apt", "")], Some("dart --version"), LANGUAGES_GROUP),
     pkg("pkg-zig", "Zig", "zig", &[("default", "zig")], Some("zig version"), LANGUAGES_GROUP),
     pkg("pkg-nim", "Nim", "nim", &[("default", "nim")], Some("nim --version"), LANGUAGES_GROUP),
     pkg("pkg-crystal", "Crystal", "crystal", &[("default", "crystal")], Some("crystal --version"), LANGUAGES_GROUP),
@@ -1650,11 +2004,11 @@ static LINUX_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
     pkg("pkg-maven", "Java · Maven", "mvn", &[("default", "maven")], Some("mvn --version"), LANGUAGES_GROUP),
     pkg("pkg-gradle", "JVM · Gradle", "gradle", &[("default", "gradle")], Some("gradle --version"), LANGUAGES_GROUP),
     pkg("pkg-ant", "Java · Ant", "ant", &[("default", "ant")], Some("ant -version"), LANGUAGES_GROUP),
-    pkg("pkg-sbt", "Scala · sbt", "sbt", &[("default", "sbt")], Some("sbt --version"), LANGUAGES_GROUP),
-    pkg("pkg-bazel", "C/C++ · Bazel", "bazel", &[("default", "bazel")], Some("bazel --version"), LANGUAGES_GROUP),
+    pkg("pkg-sbt", "Scala · sbt", "sbt", &[("default", "sbt"), ("apt", "")], Some("sbt --version"), LANGUAGES_GROUP),
+    pkg("pkg-bazel", "C/C++ · Bazel", "bazel", &[("default", "bazel"), ("apt", "")], Some("bazel --version"), LANGUAGES_GROUP),
     pkg("pkg-ninja", "C/C++ · Ninja", "ninja", &[("default", "ninja-build"), ("pacman", "ninja")], Some("ninja --version"), LANGUAGES_GROUP),
     pkg("pkg-meson", "C/C++ · Meson", "meson", &[("default", "meson")], Some("meson --version"), LANGUAGES_GROUP),
-    pkg("pkg-clang-tidy", "C/C++ · clang-tidy", "clang-tidy", &[("default", "clang-tools-extra"), ("pacman", "clang")], Some("clang-tidy --version"), LANGUAGES_GROUP),
+    pkg("pkg-clang-tidy", "C/C++ · clang-tidy", "clang-tidy", &[("default", "clang-tools-extra"), ("apt", "clang-tidy"), ("pacman", "clang")], Some("clang-tidy --version"), LANGUAGES_GROUP),
     pkg("pkg-gdb", "C/C++ · GDB", "gdb", &[("default", "gdb")], Some("gdb --version"), LANGUAGES_GROUP),
     pkg("pkg-lldb", "C/C++ · LLDB", "lldb", &[("default", "lldb")], Some("lldb --version"), LANGUAGES_GROUP),
     pkg("pkg-valgrind", "C/C++ · Valgrind", "valgrind", &[("default", "valgrind")], Some("valgrind --version"), LANGUAGES_GROUP),
@@ -1668,28 +2022,34 @@ static LINUX_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
             Some("java -version"), LANGUAGES_GROUP)
     },
     pkg("pkg-php",    "PHP",    "php",     &[("default", "php-cli"), ("pacman", "php"), ("zypper", "php8")], Some("php -v"), LANGUAGES_GROUP),
+    // Sin Composer no se instala ningún framework de PHP del catálogo (29-11).
+    pkg("pkg-composer", "PHP · Composer", "composer", &[("default", "composer"), ("zypper", "php-composer2")], Some("composer --version"), LANGUAGES_GROUP),
     pkg("pkg-go",     "Go",     "go",      &[("default", "golang"), ("pacman", "go"), ("zypper", "go")], Some("go version"), LANGUAGES_GROUP),
     pkg("pkg-rust",   "Rust",   "rustc",   &[("default", "rust cargo"), ("apt", "rustc cargo"), ("pacman", "rust")], Some("rustc --version; cargo --version"), LANGUAGES_GROUP),
     pkg("pkg-perl",   "Perl",   "perl",    &[("default", "perl")],   Some("perl -v"),          LANGUAGES_GROUP),
     pkg("pkg-lua",    "Lua",    "lua",     &[("default", "lua"), ("apt", "lua5.4"), ("zypper", "lua54")], Some("lua -v"), LANGUAGES_GROUP),
-    pkg("pkg-julia",  "Julia",  "julia",   &[("default", "julia")], Some("julia --version"), LANGUAGES_GROUP),
+    pkg("pkg-julia",  "Julia",  "julia",   &[("default", "julia"), ("apt", "")], Some("julia --version"), LANGUAGES_GROUP),
     pkg("pkg-r",      "R",      "R",       &[("default", "r-base"), ("pacman", "r"), ("dnf", "R")], Some("R --version"), LANGUAGES_GROUP),
     pkg("pkg-erlang", "Erlang", "erl",     &[("default", "erlang")], Some("erl -noshell -eval 'halt().'"), LANGUAGES_GROUP),
     pkg("pkg-elixir", "Elixir", "iex",     &[("default", "elixir")], Some("elixir --version"), LANGUAGES_GROUP),
     pkg("pkg-ocaml",  "OCaml",  "ocaml",   &[("default", "ocaml")], Some("ocaml -version"), LANGUAGES_GROUP),
     pkg("pkg-racket", "Racket", "racket",  &[("default", "racket")], Some("racket --version"), LANGUAGES_GROUP),
-    pkg("pkg-clojure","Clojure","clj",    &[("default", "clojure")], Some("clojure -Sdescribe"), LANGUAGES_GROUP),
+    // El paquete `clojure` de Debian y Ubuntu trae `clojure`, no `clj` (que es
+    // de las herramientas oficiales, como el de Arch): con `clj`, en Ubuntu se
+    // instalaba bien y seguía saliendo «Instalar» (03-12). Su lanzador tampoco
+    // entiende `-Sdescribe`, de ahí la segunda forma de ver la versión.
+    pkg("pkg-clojure","Clojure","clojure", &[("default", "clojure")], Some("clojure -Sdescribe 2>/dev/null || clojure -e '(println (clojure-version))'"), LANGUAGES_GROUP),
     pkg("pkg-haskell","Haskell · GHCi", "ghci", &[("default", "ghc")], Some("ghc --version"), LANGUAGES_GROUP),
     pkg("pkg-sqlite", "SQLite", "sqlite3", &[("default", "sqlite3")], Some("sqlite3 --version"), LANGUAGES_GROUP),
     pkg("pkg-mariadb", "MariaDB + InnoDB", "mariadb", &[("apt", "mariadb-client"), ("dnf", "mariadb"), ("pacman", "mariadb"), ("zypper", "mariadb"), ("apk", "mariadb")], Some("mariadb --version"), LANGUAGES_GROUP),
     pkg("pkg-mysql", "MySQL + InnoDB", "mysql", &[("apt", "default-mysql-client"), ("dnf", "mysql"), ("pacman", "mariadb"), ("zypper", "mysql-client"), ("apk", "mysql-client")], Some("mysql --version"), LANGUAGES_GROUP),
     pkg("pkg-postgresql", "PostgreSQL + psql", "psql", &[("default", "postgresql"), ("apt", "postgresql-client"), ("dnf", "postgresql"), ("pacman", "postgresql"), ("zypper", "postgresql"), ("apk", "postgresql-client")], Some("psql --version"), LANGUAGES_GROUP),
-    pkg("pkg-duckdb", "DuckDB", "duckdb", &[("default", "duckdb")], Some("duckdb --version"), LANGUAGES_GROUP),
+    pkg("pkg-duckdb", "DuckDB", "duckdb", &[("default", "duckdb"), ("apt", "")], Some("duckdb --version"), LANGUAGES_GROUP),
     PkgTool { aur_package: Some("mongosh-bin"), ..pkg("pkg-mongosh", "MongoDB · mongosh", "mongosh", &[], Some("mongosh --version"), LANGUAGES_GROUP) },
     pkg("pkg-redis-cli", "Redis · redis-cli", "redis-cli", &[("default", "redis"), ("pacman", "valkey")], Some("redis-cli --version"), LANGUAGES_GROUP),
     pkg("pkg-openvpn", "OpenVPN", "openvpn", &[("default", "openvpn")], Some("openvpn --version"), SSH_GROUP),
     pkg("pkg-wireguard", "WireGuard", "wg", &[("default", "wireguard-tools")], Some("wg --version"), SSH_GROUP),
-    pkg("pkg-kubectl", "Kubernetes · kubectl", "kubectl", &[("apt", "kubectl"), ("pacman", "kubectl"), ("dnf", "kubernetes-client"), ("zypper", "kubectl"), ("apk", "kubectl")], Some("kubectl version --client"), DOCKER_GROUP),
+    pkg("pkg-kubectl", "Kubernetes · kubectl", "kubectl", &[("pacman", "kubectl"), ("dnf", "kubernetes-client"), ("zypper", "kubectl"), ("apk", "kubectl")], Some("kubectl version --client"), DOCKER_GROUP),
     pkg("pkg-helm", "Kubernetes · Helm", "helm", &[("pacman", "helm"), ("dnf", "helm"), ("zypper", "helm"), ("apk", "helm")], Some("helm version --short"), DOCKER_GROUP),
     pkg("pkg-k9s", "Kubernetes · k9s (interactivo)", "k9s", &[("pacman", "k9s")], Some("k9s version --short"), DOCKER_GROUP),
     pkg("pkg-podman", "Podman", "podman", &[("default", "podman")], Some("podman --version"), DOCKER_GROUP),
@@ -1755,6 +2115,7 @@ static MAC_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
     pkg("brew-ninja", "C/C++ · Ninja", "ninja", &[("default", "ninja")], Some("ninja --version"), LANGUAGES_GROUP),
     pkg("brew-meson", "C/C++ · Meson", "meson", &[("default", "meson")], Some("meson --version"), LANGUAGES_GROUP),
     pkg("brew-php",    "PHP",           "php",     &[("default", "php")],    Some("php -v"),           LANGUAGES_GROUP),
+    pkg("brew-composer", "PHP · Composer", "composer", &[("default", "composer")], Some("composer --version"), LANGUAGES_GROUP),
     pkg("brew-go",     "Go",            "go",      &[("default", "go")],     Some("go version"),       LANGUAGES_GROUP),
     pkg("brew-rust",   "Rust",          "rustc",   &[("default", "rust")],   Some("rustc --version; cargo --version"), LANGUAGES_GROUP),
     pkg("brew-perl",   "Perl",          "perl",    &[("default", "perl")],   Some("perl -v"),          LANGUAGES_GROUP),
@@ -2003,7 +2364,7 @@ fn aur_helper_install_action(id: &str, group: &str) -> InstallAction {
 fn linux_code_editor_actions(
     pm: &str,
     commands: &PkgCommands,
-    _t: &Translator,
+    t: &Translator,
 ) -> Vec<InstallAction> {
     let editors = [
         ("viewer-code-oss", "Code - OSS", "code", "code-oss"),
@@ -2024,7 +2385,7 @@ fn linux_code_editor_actions(
     ];
     editors
         .into_iter()
-        .map(|(id, label, command, package)| {
+        .flat_map(|(id, label, command, package)| {
             // En Arch, `code` es el paquete comunitario de Code - OSS. En
             // las demás familias conservamos el nombre habitual `code-oss`.
             // VS Code sigue siendo una alternativa separada y, en Arch,
@@ -2043,24 +2404,46 @@ fn linux_code_editor_actions(
                 ("editor-helix", "pacman") => "helix",
                 _ => command,
             };
-            InstallAction::new(
-                id,
-                format!("{label} (código y texto)"),
-                format!("{} {package}", commands.install),
-            )
-            // Dentro del submenú no sirve repetir «Instalar con pacman»: el
-            // usuario necesita distinguir qué editor va a instalar. El
-            // gestor queda visible en el comando y en la ayuda de abajo.
-            .short(format!("{label} (código y texto)"))
-            .group(VIEWER_GROUP)
-            .subgroup(CODE_EDITORS_SUBGROUP)
-            .check(Some(check))
-            .hint("Alternativa de editor; la disponibilidad del paquete depende de la distribución y sus repositorios." )
+            // 15-12 (Romen: «pon y quita, no solo pon»): un editor instalado
+            // desde aquí se puede actualizar y desinstalar desde aquí.
+            vec![
+                InstallAction::new(
+                    id,
+                    format!("{label} (código y texto)"),
+                    format!("{} {package}", commands.install),
+                )
+                // Dentro del submenú no sirve repetir «Instalar con pacman»: el
+                // usuario necesita distinguir qué editor va a instalar. El
+                // gestor queda visible en el comando y en la ayuda de abajo.
+                .short(format!("{label} (código y texto)"))
+                .check(Some(check))
+                .hint("Alternativa de editor; la disponibilidad del paquete depende de la distribución y sus repositorios." ),
+                InstallAction::new(
+                    format!("{id}-update"),
+                    t.tp("action.update", &[("tool", label.to_string())], "Actualizar {tool}"),
+                    format!("{} {package}", commands.update_one),
+                )
+                .short(t.tp("action.update", &[("tool", label.to_string())], "Actualizar {tool}"))
+                .verb("Actualizar")
+                .requires(Some(check)),
+                InstallAction::new(
+                    format!("{id}-uninstall"),
+                    t.tp("action.uninstall", &[("tool", label.to_string())], "Desinstalar {tool}"),
+                    format!("{} {package}", commands.remove),
+                )
+                .short(t.tp("action.uninstall", &[("tool", label.to_string())], "Desinstalar {tool}"))
+                .verb("Desinstalar")
+                .requires(Some(check))
+                .hint("Quita el paquete del editor; tu configuración en la carpeta personal se queda."),
+            ]
+            .into_iter()
+            .map(|action| action.group(VIEWER_GROUP).subgroup(CODE_EDITORS_SUBGROUP))
+            .collect::<Vec<_>>()
         })
         .collect()
 }
 
-fn windows_code_editor_actions(_t: &Translator) -> Vec<InstallAction> {
+fn windows_code_editor_actions(t: &Translator) -> Vec<InstallAction> {
     let editors = [
         (
             "viewer-code",
@@ -2128,7 +2511,7 @@ fn windows_code_editor_actions(_t: &Translator) -> Vec<InstallAction> {
     ];
     editors
         .into_iter()
-        .map(|(id, label, package, _command, check)| {
+        .flat_map(|(id, label, package, _command, check)| {
             let is_official_download = package.is_empty();
             // Los editores de escritorio suelen no registrar su ejecutable en
             // PATH. Consultar solo `code`, `subl` o `devenv` los deja como no
@@ -2140,7 +2523,7 @@ fn windows_code_editor_actions(_t: &Translator) -> Vec<InstallAction> {
             } else {
                 Some(format!("winget:{package}|{}", check.unwrap_or("__package__")))
             };
-            InstallAction::new(
+            let mut actions = vec![InstallAction::new(
                 id,
                 if is_official_download {
                     "Google Antigravity (descarga oficial)".to_string()
@@ -2158,15 +2541,46 @@ fn windows_code_editor_actions(_t: &Translator) -> Vec<InstallAction> {
             } else {
                 format!("{label} (código y texto)")
             })
-            .group(VIEWER_GROUP)
-            .subgroup(CODE_EDITORS_SUBGROUP)
-            .powershell()
             .check(check_spec.as_deref())
             .hint(if is_official_download {
                 "Abre la página oficial para elegir el instalador de Windows. No se descarga ni instala nada en segundo plano."
             } else {
-                "Editor opcional; se instala desde el catálogo de winget y solo aparece mientras no esté detectado."
-            })
+                "Editor opcional; se instala desde el catálogo de winget. Una vez instalado, aquí mismo se actualiza o se desinstala."
+            })];
+            // 15-12 (Romen: «pon y quita, no solo pon»): lo que se instala
+            // desde aquí se actualiza y se desinstala desde aquí.
+            if !is_official_download {
+                actions.push(
+                    InstallAction::new(
+                        format!("{id}-update"),
+                        t.tp("action.update", &[("tool", label.to_string())], "Actualizar {tool}"),
+                        winget_update_command(package),
+                    )
+                    .short(t.tp("action.update", &[("tool", label.to_string())], "Actualizar {tool}"))
+                    .verb("Actualizar")
+                    .requires(check_spec.as_deref()),
+                );
+                actions.push(
+                    InstallAction::new(
+                        format!("{id}-uninstall"),
+                        t.tp("action.uninstall", &[("tool", label.to_string())], "Desinstalar {tool}"),
+                        winget_uninstall_command(package),
+                    )
+                    .short(t.tp("action.uninstall", &[("tool", label.to_string())], "Desinstalar {tool}"))
+                    .verb("Desinstalar")
+                    .requires(check_spec.as_deref())
+                    .hint("Quita el editor con WinGet; tu configuración y extensiones en la carpeta de usuario se quedan."),
+                );
+            }
+            actions
+                .into_iter()
+                .map(|action| {
+                    action
+                        .group(VIEWER_GROUP)
+                        .subgroup(CODE_EDITORS_SUBGROUP)
+                        .powershell()
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -2308,6 +2722,15 @@ fn ecosystem_action(
     action
 }
 
+/// Plugins de Composer que trae un paquete del catálogo y que hay que permitir
+/// (`allow-plugins`) antes de instalarlo, para que Composer no pregunte.
+fn composer_allowed_plugins(package: &str) -> &'static [&'static str] {
+    match package {
+        "pestphp/pest" => &["pestphp/pest-plugin"],
+        _ => &[],
+    }
+}
+
 /// Devuelve una sonda estable para el paquete que instala una acción de
 /// ecosistema. No se comprueba el ejecutable final porque muchos frameworks
 /// (Django, React, SQLAlchemy...) no dejan uno en PATH.
@@ -2349,15 +2772,16 @@ fn ecosystem_probe(command: &str) -> Option<String> {
         return tokens
             .last()
             .and_then(|token| token.split('@').next())
-            .and_then(|path| {
-                path.rsplit('/')
-                    .next()
-                    .map(|binary| format!("ecosystem:path|go|{binary}"))
-            });
+            .and_then(go_binary_name)
+            .map(|binary| format!("ecosystem:path|go|{binary}"));
     }
-    if tokens.get(0..3) == Some(["composer", "global", "require"].as_slice()) {
+    // Puede ir detrás de un `composer global config ... &&` (Pest).
+    if let Some(index) = tokens
+        .windows(3)
+        .position(|window| window == ["composer", "global", "require"])
+    {
         return tokens
-            .get(3)
+            .get(index + 3)
             .map(|package| format!("ecosystem:composer|composer|{package}"));
     }
     if tokens.first() == Some(&"gem") && tokens.get(1) == Some(&"install") {
@@ -2371,8 +2795,11 @@ fn ecosystem_probe(command: &str) -> Option<String> {
             .map(|package| format!("ecosystem:dotnet|dotnet|{package}"));
     }
     if tokens.first() == Some(&"mix") {
+        // El paquete es el último token que no es una opción (`--force`).
         return tokens
-            .last()
+            .iter()
+            .rev()
+            .find(|token| !token.starts_with('-'))
             .map(|package| format!("ecosystem:mix|mix|{package}"));
     }
     if tokens.get(0..4) == Some(["dart", "pub", "global", "activate"].as_slice()) {
@@ -2385,10 +2812,19 @@ fn ecosystem_probe(command: &str) -> Option<String> {
             .get(2)
             .map(|package| format!("ecosystem:luarocks|luarocks|{package}"));
     }
-    if tokens.get(0..2) == Some(["cabal", "install"].as_slice()) {
-        return tokens
-            .last()
-            .map(|package| format!("ecosystem:cabal|cabal|{package}"));
+    // `cabal update && cabal install [--opciones] X [&& …]`: el paquete es la
+    // primera palabra tras `cabal install` que no es una opción (detrás puede
+    // ir la orden que pone su carpeta en el PATH).
+    if tokens.first() == Some(&"cabal") {
+        if let Some(index) = tokens
+            .windows(2)
+            .position(|words| words == ["cabal", "install"])
+        {
+            return tokens[index + 2..]
+                .iter()
+                .find(|token| !token.starts_with('-'))
+                .map(|package| format!("ecosystem:cabal|cabal|{package}"));
+        }
     }
     None
 }
@@ -2400,7 +2836,7 @@ fn ecosystem_update_command(command: &str) -> Option<String> {
     if command.starts_with("dotnet tool install --global ") {
         return Some(command.replacen("dotnet tool install", "dotnet tool update", 1));
     }
-    if command.starts_with("composer global require ") {
+    if command.contains("composer global require ") {
         return Some(command.replacen("composer global require", "composer global update", 1));
     }
     // npm, Cargo, Go, RubyGems, Mix, Dart y LuaRocks actualizan al repetir su
@@ -2409,7 +2845,14 @@ fn ecosystem_update_command(command: &str) -> Option<String> {
     Some(command.to_string())
 }
 
-fn ecosystem_uninstall_command(probe: &str) -> Option<String> {
+/// Quitar lo que pone un framework. `windows` decide la shell de las órdenes
+/// que borran un ejecutable a mano (Go, Cabal): PowerShell allí, `sh -c` en
+/// Linux y macOS (la pestaña puede ser fish). Devuelve si es PowerShell.
+fn ecosystem_uninstall_command(probe: &str, windows: bool) -> Option<(String, bool)> {
+    // HLS de GHCup (Windows): se quita con GHCup, versión a versión.
+    if probe == GHCUP_HLS_DETECT {
+        return Some((GHCUP_HLS_REMOVE.to_string(), true));
+    }
     let mut fields = probe.strip_prefix("ecosystem:")?.splitn(3, '|');
     let manager = fields.next()?;
     let program = fields.next()?;
@@ -2430,10 +2873,61 @@ fn ecosystem_uninstall_command(probe: &str) -> Option<String> {
         "dotnet" => Some(format!("dotnet tool uninstall --global {packages}")),
         "dart" => Some(format!("dart pub global deactivate {packages}")),
         "luarocks" => Some(format!("luarocks remove {packages}")),
-        // Go no tiene un desinstalador de módulos globales seguro: borrar a
-        // mano GOBIN podría eliminar binarios que no pertenecen al catálogo.
-        "go" | "mix" | "cabal" | "path" => None,
+        // 15-12 (Romen: «pon y quita, no solo pon»). Mix tiene su orden:
+        // archivos (generadores como phx_new) y escripts (credo, ex_doc).
+        "mix" => Some(if MIX_ARCHIVES.contains(&packages) {
+            format!("mix archive.uninstall {packages} --force")
+        } else {
+            format!("mix escript.uninstall {packages} --force")
+        }),
+        // Go y Cabal no tienen desinstalador: se borra SOLO el ejecutable con
+        // ese nombre de la carpeta donde instalan (GOBIN o GOPATH\bin; la de
+        // `cabal path --installdir`). Lo que no esté ahí no se toca.
+        "path" if program == "go" => Some(binary_remove(GO_BIN_DIR, packages, windows)),
+        "cabal" => Some(binary_remove(
+            CABAL_BIN_DIR,
+            if packages == "haskell-language-server" {
+                "haskell-language-server*"
+            } else {
+                packages
+            },
+            windows,
+        )),
         _ => None,
+    }
+    .map(|command| {
+        let powershell = windows && matches!(manager, "path" | "cabal");
+        (command, powershell)
+    })
+}
+
+/// Archivos de Mix (`mix archive.install`); el resto del catálogo de Elixir
+/// son escripts.
+const MIX_ARCHIVES: &[&str] = &["phx_new", "nerves_bootstrap"];
+
+/// Dónde deja Go y dónde deja Cabal sus ejecutables: (PowerShell, sh).
+const GO_BIN_DIR: (&str, &str) = (
+    "$wtDir = go env GOBIN; if (-not $wtDir) { $wtDir = Join-Path ((go env GOPATH) -split ';')[0] 'bin' }",
+    "dir=$(go env GOBIN); [ -n \"$dir\" ] || dir=$(go env GOPATH | cut -d: -f1)/bin",
+);
+const CABAL_BIN_DIR: (&str, &str) = (
+    "$wtDir = cabal path --installdir 2>$null; if (-not $wtDir) { $wtDir = Join-Path $env:APPDATA 'cabal\\bin' }",
+    "dir=$(cabal path --installdir 2>/dev/null); [ -n \"$dir\" ] || dir=$HOME/.cabal/bin",
+);
+
+/// Borra el ejecutable `name` (admite `*` al final) de la carpeta que deja
+/// `dir`. Si no está ahí, lo dice y no toca nada.
+fn binary_remove(dir: (&str, &str), name: &str, windows: bool) -> String {
+    if windows {
+        format!(
+            "{}; $wtFiles = @(Get-ChildItem -LiteralPath $wtDir -File -ErrorAction SilentlyContinue | Where-Object {{ $_.BaseName -like '{name}' -and $_.Extension -in @('.exe', '') }}); if ($wtFiles.Count -eq 0) {{ throw \"{name} no está en $wtDir: se instaló por otra vía y no se toca.\" }}; $wtFiles | ForEach-Object {{ Remove-Item -LiteralPath $_.FullName -Force; Write-Host ('Eliminado ' + $_.FullName) }}",
+            dir.0
+        )
+    } else {
+        format!(
+            "sh -c '{}; found=; for f in \"$dir\"/{name}; do [ -f \"$f\" ] || continue; rm -f \"$f\" && echo \"Eliminado $f\"; found=1; done; [ -n \"$found\" ] || {{ echo \"{name} no está en $dir: se instaló por otra vía y no se toca.\" >&2; exit 1; }}'",
+            dir.1
+        )
     }
 }
 
@@ -2442,7 +2936,7 @@ fn ecosystem_uninstall_command(probe: &str) -> Option<String> {
 /// acciones de actualizar/desinstalar pasan a ser visibles mediante
 /// `requires_cmd`. Así el contador de faltantes deja de contar frameworks ya
 /// instalados sin perder sus operaciones posteriores.
-fn ecosystem_lifecycle_actions(actions: Vec<InstallAction>) -> Vec<InstallAction> {
+fn ecosystem_lifecycle_actions(actions: Vec<InstallAction>, windows: bool) -> Vec<InstallAction> {
     let mut lifecycle = Vec::with_capacity(actions.len() * 3);
     for install in actions {
         let Some(probe) = install.check_cmd.clone() else {
@@ -2473,7 +2967,7 @@ fn ecosystem_lifecycle_actions(actions: Vec<InstallAction>) -> Vec<InstallAction
         update.description = description.clone();
         lifecycle.push(update);
 
-        if let Some(remove_command) = ecosystem_uninstall_command(&probe) {
+        if let Some((remove_command, powershell)) = ecosystem_uninstall_command(&probe, windows) {
             let mut remove = InstallAction::new(
                 format!(
                     "{}-uninstall",
@@ -2492,6 +2986,9 @@ fn ecosystem_lifecycle_actions(actions: Vec<InstallAction>) -> Vec<InstallAction
             remove.subgroup_item = subgroup_item;
             remove.description = description;
             remove.hint = Some("Elimina este framework del gestor correspondiente; revisa el comando antes de confirmarlo.".to_string());
+            if powershell {
+                remove = remove.powershell();
+            }
             lifecycle.push(remove);
         }
     }
@@ -2538,8 +3035,8 @@ const PYREADLINE3_HINT: &str = "Completar con Tab, buscar en el historial (Ctrl+
 
 /// pyreadline3 para el REPL de Python de Windows (Romen, 12-11: «ponlo en
 /// Entorno y dependencias, especifica su coste y recomiéndalo solo para
-/// versiones anteriores a la 3.13»). El coste está medido en el README
-/// («El REPL de Python con `pyreadline3`»): cada tecla llega en decenas de
+/// versiones anteriores a la 3.13»). El coste está medido en documentacion/uso/
+/// problemas-conocidos/el-repl-de-python-con-pyreadline3-en-windows.md: cada tecla llega en decenas de
 /// trozos. La sonda, actualizar y desinstalar salen de la orden simple
 /// (`ecosystem_lifecycle_actions`); la que se ejecuta lleva el marcador.
 fn pyreadline3_actions() -> Vec<InstallAction> {
@@ -2552,7 +3049,7 @@ fn pyreadline3_actions() -> Vec<InstallAction> {
     );
     install.group = LANGUAGES_GROUP.to_string();
     install.command = PYREADLINE3_INSTALL.to_string();
-    ecosystem_lifecycle_actions(vec![install])
+    ecosystem_lifecycle_actions(vec![install], true)
 }
 
 /// `mix` puede existir aunque a Erlang le falte la aplicación OTP
@@ -2667,7 +3164,7 @@ fn ai_actions(
         action.group = AI_GROUP.to_string();
         clis.push(action);
     }
-    let mut actions = ecosystem_lifecycle_actions(clis);
+    let mut actions = ecosystem_lifecycle_actions(clis, platform == "windows");
     actions.extend(ollama_tool_actions(platform));
 
     let total_memory = crate::environments::ai::total_memory_gb();
@@ -2770,7 +3267,44 @@ fn ollama_tool_actions(platform: &str) -> Vec<InstallAction> {
     ]
 }
 
-fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<InstallAction> {
+/// El ejecutable que deja `go install <ruta>`: el último elemento de la ruta,
+/// salvo que sea el sufijo de versión mayor (`/v2`, `/v3`…), que Go no usa
+/// como nombre. `github.com/goreleaser/goreleaser/v2` deja `goreleaser`; la
+/// sonda buscaba un programa llamado `v2` y goreleaser nunca se veía
+/// instalado (29-11, VM nueva).
+fn go_binary_name(path: &str) -> Option<&str> {
+    let mut parts = path.rsplit('/');
+    let last = parts.next().filter(|part| !part.is_empty())?;
+    let major = last.len() > 1
+        && last.starts_with('v')
+        && last[1..]
+            .chars()
+            .all(|character| character.is_ascii_digit());
+    if major {
+        parts.next().filter(|part| !part.is_empty()).or(Some(last))
+    } else {
+        Some(last)
+    }
+}
+
+/// Diesel compila de serie PostgreSQL, MySQL y SQLite y necesita sus
+/// bibliotecas cliente, que Windows no trae: fallaba con «Did not find a
+/// compatible version of libmysqlclient» (28-11, VM nueva). En Windows va con
+/// SQLite dentro; las variantes `*-bundled` de PostgreSQL y MySQL arrastran
+/// OpenSSL y fallarían igual.
+fn diesel_cli_install(windows: bool) -> &'static str {
+    if windows {
+        "cargo install diesel_cli --no-default-features --features sqlite-bundled"
+    } else {
+        "cargo install diesel_cli"
+    }
+}
+
+fn ecosystem_actions(
+    python_cmd: &'static str,
+    npm_cmd: &'static str,
+    windows: bool,
+) -> Vec<InstallAction> {
     let mut actions = Vec::new();
     for (id, label, package) in [
         ("framework-pyramid", "Pyramid", "pyramid"),
@@ -2972,11 +3506,6 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
         ));
     }
 
-    // Paket 10.x solo publica DotnetToolSettings.xml para net9.0. La mayoría
-    // de instalaciones Windows soportan .NET 8, y la versión flotante falla
-    // antes de crear el comando `paket`. 9.0.2 incluye el manifiesto
-    // netcoreapp3.1 y funciona también bajo SDK modernos.
-    const PAKET_COMMAND: &str = "dotnet tool install --global paket --version 9.0.2";
     for (id, label, command) in [
         (
             "framework-cargo-leptos",
@@ -3007,7 +3536,7 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
         (
             "framework-diesel-cli",
             "Diesel CLI",
-            "cargo install diesel_cli",
+            diesel_cli_install(windows),
         ),
         ("framework-mdbook", "mdBook", "cargo install mdbook"),
         (
@@ -3074,7 +3603,11 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
             // que la acción sigue trabajando.
             command.replace("cargo install ", "cargo install --verbose "),
             "Rust · frameworks y herramientas",
-            "Necesita Rust y Cargo. Se instala como herramienta global del usuario.",
+            if windows && id == "framework-diesel-cli" {
+                "Necesita Rust y Cargo. En Windows se instala con SQLite dentro: para PostgreSQL o MySQL hacen falta sus bibliotecas cliente (PQ_LIB_DIR, MYSQLCLIENT_LIB_DIR) y reinstalarlo con esas características."
+            } else {
+                "Necesita Rust y Cargo. Se instala como herramienta global del usuario."
+            },
         ));
     }
 
@@ -3122,7 +3655,9 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
         ("framework-oapi-codegen", "oapi-codegen", "go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest"),
         ("framework-templ", "templ", "go install github.com/a-h/templ/cmd/templ@latest"),
         ("framework-ginkgo", "Ginkgo", "go install github.com/onsi/ginkgo/v2/ginkgo@latest"),
-        ("framework-golang-migrate", "golang-migrate", "go install -tags 'postgres mysql sqlite3' github.com/golang-migrate/migrate/v4/cmd/migrate@latest"),
+        // Etiquetas con comas y sin comillas: cmd no entiende las simples y
+        // Go recibía `'postgres` («unterminated ' string», 28-11, VM nueva).
+        ("framework-golang-migrate", "golang-migrate", "go install -tags postgres,mysql,sqlite3 github.com/golang-migrate/migrate/v4/cmd/migrate@latest"),
     ] {
         actions.push(ecosystem_action(
             id,
@@ -3168,7 +3703,22 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
         actions.push(ecosystem_action(
             id,
             &format!("{label} (PHP)"),
-            format!("composer global require {package}"),
+            // Todas comparten el proyecto global de Composer: Pest 4 pide
+            // PHPUnit 12.5 y, con PHPUnit 13 ya instalado, Composer se negaba
+            // («conflicts with phpunit/phpunit», 29-11). `-W` le deja ajustar
+            // lo ya instalado. Va detrás del paquete: la sonda lo lee en su sitio.
+            // Pest trae un plugin de Composer: sin permiso previo, Composer
+            // pregunta «Do you trust…» y la instalación se queda esperando
+            // (29-11); sin terminal interactiva, falla. Se le da permiso antes.
+            format!(
+                "{}composer global require {package} --with-all-dependencies",
+                composer_allowed_plugins(package)
+                    .iter()
+                    .map(|plugin| format!(
+                        "composer global config --no-plugins allow-plugins.{plugin} true && "
+                    ))
+                    .collect::<String>()
+            ),
             "PHP · frameworks y herramientas",
             "Necesita PHP y Composer. Los paquetes se instalan en el perfil global de Composer.",
         ));
@@ -3196,61 +3746,65 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
             // siendo la última palabra: la sonda lo lee de ahí.
             format!("gem install --user-install --no-document {package}"),
             "Ruby · frameworks y herramientas",
-            "Necesita Ruby y RubyGems. Se instala en el perfil de gemas del usuario.",
+            "Necesita Ruby y RubyGems; en Windows, las gemas con extensiones nativas (Rails, Jekyll, Puma, Sidekiq) también el DevKit de Ruby. Se instala en el perfil de gemas del usuario.",
         ));
+        // En Windows, las que compilan extensiones nativas necesitan el DevKit:
+        // es su requisito, y si falta se instala antes (`install_run`, 29-11).
+        if windows && RUBY_NATIVE_GEMS.contains(&id) {
+            if let Some(action) = actions.last_mut() {
+                action.requires_cmd = Some(RUBY_DEVKIT_DETECT.to_string());
+            }
+        }
     }
 
-    for (id, label, command) in [
-        (
-            "framework-dotnet-ef",
-            "Entity Framework CLI",
-            "dotnet tool install --global dotnet-ef",
-        ),
+    // Sin pines de versión: con el SDK 10 del catálogo (`DOTNET_SDK_DETECT`
+    // exige el 10 o posterior) las últimas de todas se instalan y arrancan
+    // (dotnet-ef 11, CSharpier 1.4, ASP.NET Code Generator 10, Paket 12,
+    // NSwag 14; comprobado en la VM el 29-11). Con el SDK 8 había que fijar
+    // ramas viejas una a una, y cada versión nueva rompía otra.
+    for (id, label, package) in [
+        ("framework-dotnet-ef", "Entity Framework CLI", "dotnet-ef"),
         (
             "framework-aspnet-codegenerator",
             "ASP.NET Code Generator",
-            // La última versión ya no trae `DotnetToolSettings.xml` para el
-            // SDK 8 que instala el catálogo y falla (comprobado en la VM el
-            // 24-10-2026); la rama 8 es la que corresponde a ese SDK.
-            "dotnet tool install --global dotnet-aspnet-codegenerator --version 8.0.23",
+            "dotnet-aspnet-codegenerator",
         ),
-        (
-            "framework-csharpier",
-            "CSharpier",
-            "dotnet tool install --global csharpier",
-        ),
-        (
-            "framework-nswag",
-            "NSwag",
-            "dotnet tool install --global NSwag.ConsoleCore",
-        ),
-        ("framework-paket", "Paket", PAKET_COMMAND),
+        ("framework-csharpier", "CSharpier", "csharpier"),
+        ("framework-nswag", "NSwag", "NSwag.ConsoleCore"),
+        ("framework-paket", "Paket", "paket"),
     ] {
         actions.push(ecosystem_action(
             id,
             &format!("{label} (.NET)"),
-            command.to_string(),
+            format!("dotnet tool install --global {package}"),
             ".NET · herramientas y frameworks",
-            "Necesita el SDK de .NET. Se instala como herramienta global de dotnet.",
+            "Necesita el SDK 10 de .NET (o posterior). Se instala como herramienta global de dotnet.",
         ));
     }
 
+    // `--force`: sin él, Mix pregunta «Do you trust and want to install…?
+    // [Yn]» en la pestaña y la acción se quedaba esperando (28-11, VM nueva).
+    // Quien pulsa «Instalar» ya ha aceptado.
     for (id, label, command) in [
         (
             "framework-phoenix",
             "Phoenix",
-            "mix archive.install hex phx_new",
+            "mix archive.install hex phx_new --force",
         ),
-        ("framework-credo", "Credo", "mix escript.install hex credo"),
+        (
+            "framework-credo",
+            "Credo",
+            "mix escript.install hex credo --force",
+        ),
         (
             "framework-ex-doc",
             "ExDoc",
-            "mix escript.install hex ex_doc",
+            "mix escript.install hex ex_doc --force",
         ),
         (
             "framework-nerves",
             "Nerves",
-            "mix archive.install hex nerves_bootstrap",
+            "mix archive.install hex nerves_bootstrap --force",
         ),
     ] {
         let mut action = ecosystem_action(
@@ -3336,16 +3890,40 @@ fn ecosystem_actions(python_cmd: &'static str, npm_cmd: &'static str) -> Vec<Ins
             "haskell-language-server",
         ),
     ] {
+        // En Windows el catálogo instala Haskell con GHCup, que trae HLS ya
+        // compilado para cada GHC. Compilarlo con Cabal tarda más de una hora
+        // y falla al desempaquetar: sus datos de prueba pasan de 260
+        // caracteres de ruta (Cabal-7125, VM nueva, 29-11-2026).
+        if windows && id == "framework-cabal-hls" {
+            let mut hls = ecosystem_action(
+                id,
+                &format!("{label} (Haskell)"),
+                "ghcup install hls".to_string(),
+                "Haskell · herramientas y ecosistema",
+                "Necesita GHCup. Instala la versión recomendada de HLS, ya compilada para tus versiones de GHC.",
+            );
+            hls.check_cmd = Some(GHCUP_HLS_DETECT.to_string());
+            actions.push(hls);
+            continue;
+        }
         actions.push(ecosystem_action(
             id,
             &format!("{label} (Haskell)"),
-            format!("cabal install {package}"),
+            // Un Cabal recién instalado no tiene el índice de Hackage:
+            // «The package list for 'hackage.haskell.org' does not exist» y
+            // «Unknown package» (28-11, VM nueva). `cabal update` lo trae.
+            // `--overwrite-policy=always`: «Actualizar» repite la orden y,
+            // con el ejecutable ya instalado, cabal se negaba a pisarlo.
+            format!(
+                "cabal update && cabal install --overwrite-policy=always {package}{}",
+                if windows { CABAL_INSTALLDIR_ON_PATH } else { "" }
+            ),
             "Haskell · herramientas y ecosistema",
-            "Necesita GHC y Cabal.",
+            "Necesita GHC y Cabal. En Windows, su carpeta de programas (cabal path --installdir) se añade al PATH del usuario.",
         ));
     }
 
-    ecosystem_lifecycle_actions(actions)
+    ecosystem_lifecycle_actions(actions, windows)
 }
 
 // ---- WSL ----
@@ -3747,7 +4325,7 @@ fn linux_blesh_actions() -> Vec<InstallAction> {
     .into_iter()
     .map(|action| {
         action
-            .group(SHELLS_GROUP)
+            .group(SHELL_ADDONS_GROUP)
             .subgroup(BLESH_SUBGROUP)
             .hint(BLESH_HINT)
     })
@@ -3782,7 +4360,7 @@ fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
         return vec![InstallAction::new(
             "wsl-install-base",
             "Activar WSL",
-            "wsl.exe --install --no-distribution",
+            wsl_platform_install_command(),
         )
         .short("Activar la plataforma WSL")
         .powershell()
@@ -3820,6 +4398,27 @@ fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
         .subgroup("WSL (plataforma)")
         .verb("Actualizar")
         .installed(true),
+        // 15-12 (Romen: «pon y quita, no solo pon»): lo que «Activar WSL»
+        // pone, esto lo quita. Las distribuciones se quitan antes, cada una
+        // desde su apartado, porque desactivar WSL no borra sus discos.
+        InstallAction::new(
+            "wsl-disable",
+            "Desactivar WSL",
+            WSL_PLATFORM_DISABLE,
+        )
+        .short("Desactivar la plataforma WSL")
+        .powershell()
+        .needs_admin()
+        .group(WSL_GROUP)
+        .subgroup("WSL (plataforma)")
+        .verb("Desactivar")
+        .installed(true)
+        .hint(
+            "Quita WSL de Windows (el paquete de WSL y el Subsistema de Windows para Linux); no \
+             toca la plataforma de máquina virtual, que usan también Docker y otras. Las \
+             distribuciones que queden no se borran: desinstálalas antes desde su apartado si \
+             quieres recuperar el espacio. Pide reiniciar Windows.",
+        ),
     ];
 
     let installed_names: Vec<String> = wsl
@@ -3845,7 +4444,7 @@ fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
             InstallAction::new(
                 format!("wsl-distro-{}", safe_id(&distro.name)),
                 &install_label,
-                format!("wsl.exe --install -d {}", ps_single(&distro.name)),
+                wsl_distro_install_command(&distro.name),
             )
             .short(install_label)
             .powershell()
@@ -3969,6 +4568,34 @@ fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
         }
         */
 
+        // Lo que «Instalar <distro>» pone: `wsl --unregister` borra la
+        // distro con todo su disco (no hay papelera), por eso lo dice.
+        actions.push(
+            InstallAction::new(
+                format!("wsl-{}-unregister", safe_id(&distro.name)),
+                t.tp(
+                    "action.wslDistroUnregister",
+                    &[("distro", distro.name.clone())],
+                    "Desinstalar {distro}",
+                ),
+                format!("wsl.exe --unregister {}", ps_single(&distro.name)),
+            )
+            .short(t.tp(
+                "action.wslDistroUnregisterShort",
+                &[("distro", distro.name.clone())],
+                "Desinstalar {distro} y borrar su disco",
+            ))
+            .powershell()
+            .group(WSL_GROUP)
+            .subgroup(&subgroup)
+            .verb("Desinstalar")
+            .installed(true)
+            .hint(t.t(
+                "action.wslDistroUnregister.hint",
+                "Borra la distribución y TODO lo que hay dentro (archivos, paquetes, usuario). No se puede deshacer: copia antes lo que quieras conservar (por ejemplo con «wsl --export»).",
+            )),
+        );
+
         if let Some(command) = wsl_package_update(&distro.name, pkg_manager) {
             actions.push(
                 InstallAction::new(
@@ -4011,6 +4638,8 @@ fn windows_actions(
     actions.extend(windows_msys2_toolchain_actions());
     actions.extend(windows_msys2_ocaml_actions());
     actions.extend(windows_haskell_actions());
+    actions.extend(windows_php_composer_actions());
+    actions.extend(windows_ruby_devkit_actions());
     actions.extend(
         WINDOWS_CHOCOLATEY_TOOLS
             .iter()
@@ -4140,10 +4769,11 @@ fn windows_actions(
             .short("Desinstalar del sistema")
             .powershell()
             .verb("Desinstalar")
-            .requires(Some(OPENSSH_CLIENT_CAPABILITY))
+            .requires(Some(OPENSSH_CLIENT_CAPABILITY_ONLY))
             .hint(
                 "OpenSSH es una capacidad opcional de Windows; quitarla requiere permisos de \
-                 administrador.",
+                 administrador. Solo se ofrece si esa capacidad está instalada: un OpenSSH \
+                 instalado de otra forma (WinGet, Git) no se quita desde aquí.",
             ),
         ],
     ));
@@ -4151,7 +4781,7 @@ fn windows_actions(
     actions.push(python_pip_action("windows", None, "python"));
     actions.extend(pyreadline3_actions());
     actions.push(elixir_otp_action("windows", None));
-    actions.extend(ecosystem_actions("python", "npm"));
+    actions.extend(ecosystem_actions("python", "npm", true));
     actions.extend(ai_actions("windows", "python", "npm"));
     actions.push(
         InstallAction::new(
@@ -4162,12 +4792,30 @@ fn windows_actions(
             ),
         )
         .short("Actualizar PSReadLine de Windows PowerShell")
-        .group(SHELLS_GROUP)
+        .group(SHELL_ADDONS_GROUP)
         .subgroup("PSReadLine · sugerencias y colores")
         .verb("Instalar")
         .hint("Windows PowerShell 5.1 trae PSReadLine 2.0, sin sugerencias del historial. La versión actual las muestra en gris mientras escribes (→ para aceptarlas). PowerShell 7 ya la incluye. Se instala solo para tu usuario.")
         .powershell()
         .check(Some(PSREADLINE_DETECT)),
+    );
+    // Lo que puso la anterior, solo eso: la PSReadLine de tu usuario. La que
+    // trae Windows (2.0) se queda (15-12: «pon y quita, no solo pon»).
+    actions.push(
+        InstallAction::new(
+            "psreadline-predictions-uninstall",
+            "Quitar PSReadLine con predicciones (Windows PowerShell)",
+            format!(
+                "& (Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe') -NoProfile -ExecutionPolicy Bypass -Command {{ {PSREADLINE_UNINSTALL_BLOCK} }}"
+            ),
+        )
+        .short("Volver a la PSReadLine de Windows")
+        .group(SHELL_ADDONS_GROUP)
+        .subgroup("PSReadLine · sugerencias y colores")
+        .verb("Desinstalar")
+        .hint("Quita la PSReadLine instalada para tu usuario; Windows PowerShell vuelve a la 2.0 que trae Windows, sin predicciones. Si hay pestañas de Windows PowerShell abiertas, ciérralas antes: la tienen cargada.")
+        .powershell()
+        .requires(Some(PSREADLINE_DETECT)),
     );
 
     actions.push(
@@ -4176,11 +4824,13 @@ fn windows_actions(
         InstallAction::new(
             "winget-upgrade",
             "Actualizar todo con winget",
-            "winget upgrade --all --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity",
+            WINGET_UPGRADE_ALL,
         )
         .powershell()
         .verb("Actualizar"),
     );
+    // 15-12: un «Actualizar» por origen y uno con todos (`updates`).
+    actions.extend(updates::windows_update_actions());
     actions.push(git_pull_projects_action(projects_folder));
     actions.extend(wsl_actions(wsl, t));
     actions
@@ -4192,14 +4842,20 @@ fn windows_actions(
 /// la carpeta `ucrt64\\bin` al PATH del usuario. Así el selector de REPL y
 /// las acciones posteriores ven los ejecutables reales, no una instalación
 /// ficticia de la base de MSYS2.
+/// Actualizar la toolchain UCRT64 de MSYS2; también lo usa «Actualizar las
+/// herramientas de los lenguajes» (`updates`).
+fn msys2_toolchain_update_command() -> String {
+    format!(
+        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ throw 'MSYS2 no está instalado.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; {MSYS2_CORE_UPDATE}& $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_PACKAGES}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo actualizar la toolchain UCRT64.' }}"
+    )
+}
+
 fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
     let install = format!(
-        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ {}; {MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1 }}; if (-not $root) {{ throw 'MSYS2 se instaló, pero no se encontró su raíz.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; & $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_PACKAGES}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo instalar la toolchain UCRT64.' }}; $bin = Join-Path $root 'ucrt64\\bin'; $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $bin)) {{ [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $bin).Trim(';')), 'User') }}; $env:Path = $bin + ';' + $env:Path",
+        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ {}; $global:wtUninstallEntries = $null; {MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1 }}; if (-not $root) {{ throw 'MSYS2 se instaló, pero no se encontró su raíz.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; {MSYS2_CORE_UPDATE}& $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_PACKAGES}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo instalar la toolchain UCRT64.' }}; $bin = Join-Path $root 'ucrt64\\bin'; $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $bin)) {{ [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $bin).Trim(';')), 'User') }}; $env:Path = $bin + ';' + $env:Path",
         winget_install_command("MSYS2.MSYS2")
     );
-    let update = format!(
-        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ throw 'MSYS2 no está instalado.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; & $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_PACKAGES}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo actualizar la toolchain UCRT64.' }}"
-    );
+    let update = msys2_toolchain_update_command();
     let uninstall = format!(
         "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ throw 'MSYS2 no está instalado.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; & $bash -lc 'pacman -Rns --noconfirm {MSYS2_PACKAGES}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo desinstalar la toolchain UCRT64.' }}"
     );
@@ -4215,7 +4871,7 @@ fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
         .subgroup("MSYS2 UCRT64")
         .check(Some(MSYS2_DETECT))
         .hint(
-            "Instala MSYS2 desde WinGet y después GCC, GFortran y GDB desde el repositorio UCRT64. La primera actualización puede pedir ejecutar la acción otra vez si MSYS2 actualiza su núcleo.",
+            "Instala MSYS2 desde WinGet y después GCC, GFortran y GDB desde el repositorio UCRT64. Si la primera actualización cambia el núcleo de MSYS2, la acción la repite sola.",
         ),
         InstallAction::new(
             "windows-msys2-toolchain-update",
@@ -4258,11 +4914,11 @@ fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
 /// GFortran y GDB.
 fn windows_msys2_ocaml_actions() -> Vec<InstallAction> {
     let install = format!(
-        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ {}; {MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1 }}; if (-not $root) {{ throw 'MSYS2 se instaló, pero no se encontró su raíz.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; & $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_OCAML_PACKAGE}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo instalar OCaml.' }}; $bin = Join-Path $root 'ucrt64\\bin'; $lib = Join-Path $root 'ucrt64\\lib\\ocaml'; $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $bin)) {{ [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $bin).Trim(';')), 'User') }}; [Environment]::SetEnvironmentVariable('OCAMLLIB', $lib, 'User'); $env:Path = $bin + ';' + $env:Path; $env:OCAMLLIB = $lib",
+        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ {}; $global:wtUninstallEntries = $null; {MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1 }}; if (-not $root) {{ throw 'MSYS2 se instaló, pero no se encontró su raíz.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; {MSYS2_CORE_UPDATE}& $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_OCAML_PACKAGE}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo instalar OCaml.' }}; $bin = Join-Path $root 'ucrt64\\bin'; $lib = Join-Path $root 'ucrt64\\lib\\ocaml'; $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($userPath -split ';') -contains $bin)) {{ [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $bin).Trim(';')), 'User') }}; [Environment]::SetEnvironmentVariable('OCAMLLIB', $lib, 'User'); $env:Path = $bin + ';' + $env:Path; $env:OCAMLLIB = $lib",
         winget_install_command("MSYS2.MSYS2")
     );
     let update = format!(
-        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ throw 'MSYS2 no está instalado.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; & $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_OCAML_PACKAGE}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo actualizar OCaml.' }}; $lib = Join-Path $root 'ucrt64\\lib\\ocaml'; [Environment]::SetEnvironmentVariable('OCAMLLIB', $lib, 'User')"
+        "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ throw 'MSYS2 no está instalado.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; {MSYS2_CORE_UPDATE}& $bash -lc 'pacman -Syu --noconfirm; pacman -S --needed --noconfirm {MSYS2_OCAML_PACKAGE}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo actualizar OCaml.' }}; $lib = Join-Path $root 'ucrt64\\lib\\ocaml'; [Environment]::SetEnvironmentVariable('OCAMLLIB', $lib, 'User')"
     );
     let uninstall = format!(
         "{MSYS2_ROOTS} $root = $roots | Where-Object {{ Test-Path (Join-Path $_ 'usr\\bin\\bash.exe') }} | Select-Object -First 1; if (-not $root) {{ throw 'MSYS2 no está instalado.' }}; $bash = Join-Path $root 'usr\\bin\\bash.exe'; & $bash -lc 'pacman -Rns --noconfirm {MSYS2_OCAML_PACKAGE}'; if ($LASTEXITCODE -ne 0) {{ throw 'MSYS2 no pudo desinstalar OCaml.' }}; $lib = Join-Path $root 'ucrt64\\lib\\ocaml'; if ([Environment]::GetEnvironmentVariable('OCAMLLIB', 'User') -eq $lib) {{ [Environment]::SetEnvironmentVariable('OCAMLLIB', $null, 'User') }}"
@@ -4318,7 +4974,8 @@ fn windows_msys2_ocaml_actions() -> Vec<InstallAction> {
 /// el instalador recomendado por el propio ecosistema y bootstrappea GHC,
 /// Cabal, Stack y HLS en Windows mediante su script oficial de PowerShell.
 fn windows_haskell_actions() -> Vec<InstallAction> {
-    let install = "Set-ExecutionPolicy Bypass -Scope Process -Force; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([ScriptBlock]::Create((Invoke-WebRequest https://www.haskell.org/ghcup/sh/bootstrap-haskell.ps1 -UseBasicParsing))) -Interactive -DisableCurl";
+    // El `try`, como en `chocolatey_command`: una directiva por GPO no la rompe.
+    let install = "try { Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction Stop } catch { }; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([ScriptBlock]::Create((Invoke-WebRequest https://www.haskell.org/ghcup/sh/bootstrap-haskell.ps1 -UseBasicParsing))) -Interactive -DisableCurl";
     let manager = "$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe'); $path = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $path) { $command = Get-Command ghcup.exe -ErrorAction SilentlyContinue; if ($command) { $path = $command.Source } }; if (-not $path) { throw 'GHCup no está instalado.' }; & $path upgrade; if ($LASTEXITCODE -ne 0) { throw 'GHCup no pudo actualizarse.' }";
     let version = "$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghc.exe'), 'C:\\ghcup\\bin\\ghc.exe'); $path = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $path) { $command = Get-Command ghc.exe -ErrorAction SilentlyContinue; if ($command) { $path = $command.Source } }; if (-not $path) { throw 'GHC no está instalado.' }; & $path --version";
     vec![
@@ -4338,6 +4995,21 @@ fn windows_haskell_actions() -> Vec<InstallAction> {
             .subgroup("Haskell")
             .verb("Actualizar")
             .requires(Some(GHCUP_MANAGER_DETECT)),
+        // `ghcup nuke` quita todo lo que GHCup instaló (GHC, Cabal, Stack,
+        // HLS y el propio GHCup); los paquetes de `cabal` en tu carpeta de
+        // usuario y tus proyectos se quedan (15-12: «pon y quita»).
+        InstallAction::new(
+            "windows-ghcup-uninstall",
+            "Desinstalar Haskell · GHCup",
+            manager.replace("& $path upgrade; if ($LASTEXITCODE -ne 0) { throw 'GHCup no pudo actualizarse.' }", "& $path nuke; if ($LASTEXITCODE -ne 0) { throw 'GHCup no pudo desinstalarse.' }"),
+        )
+        .short("Desinstalar GHC, Cabal, Stack, HLS y GHCup")
+        .powershell()
+        .group(LANGUAGES_GROUP)
+        .subgroup("Haskell")
+        .verb("Desinstalar")
+        .requires(Some(GHCUP_MANAGER_DETECT))
+        .hint("Ejecuta «ghcup nuke»: borra todo lo que instaló GHCup. Tus proyectos y la caché de Cabal en tu carpeta de usuario se quedan."),
         InstallAction::new("windows-ghcup-version", "Ver versión de Haskell", version)
             .short("Ver versión de GHC")
             .powershell()
@@ -4354,6 +5026,48 @@ fn windows_haskell_actions() -> Vec<InstallAction> {
 /// QEMU y VirtualBox se ofrecen como aplicaciones nativas. VMware se excluye
 /// deliberadamente: su descarga requiere portal/cuenta Broadcom y no es una
 /// instalación automatizable desde esta aplicación.
+/// ¿Expone este equipo virtualización por hardware? Deja `$wtVirt`. Device
+/// Guard la da por disponible (`AvailableSecurityProperties` con 1,
+/// «compatibilidad con la virtualización base») también con el hipervisor de
+/// Windows ya en marcha, cuando la CPU deja de enseñar VT-x y SLAT; sin Device
+/// Guard, la CPU (VT-x/AMD-V, SLAT y firmware). `HypervisorPresent` no sirve:
+/// en una VM de VMware sin virtualización anidada también es `True` (29-11).
+/// `WTERMINAL_FORCE_VIRTUALIZATION=1` la da por buena (si Windows se equivoca).
+const VIRTUALIZATION_CHECK: &str = "$wtVirt = $false; try { $wtDg = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop; if (@($wtDg.AvailableSecurityProperties) -contains 1) { $wtVirt = $true } } catch { }; if (-not $wtVirt) { $wtCpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1; if ($wtCpu.VirtualizationFirmwareEnabled -and $wtCpu.VMMonitorModeExtensions -and $wtCpu.SecondLevelAddressTranslationExtensions) { $wtVirt = $true } }; if ($env:WTERMINAL_FORCE_VIRTUALIZATION -eq '1') { $wtVirt = $true };";
+
+/// Sin virtualización, activar una característica que la necesita queda
+/// pendiente y Windows la deshace al arrancar (0x800f0922) junto con todo lo
+/// demás pendiente: en la VM nueva se llevó también WSL1 por delante (29-11).
+/// Mejor no pedirla y decir por qué.
+fn require_virtualization(feature: &str) -> String {
+    format!(
+        "{VIRTUALIZATION_CHECK} if (-not $wtVirt) {{ throw 'Este equipo no expone virtualización por hardware (VT-x/AMD-V con SLAT): actívala en la BIOS/UEFI o, en una máquina virtual, activa la virtualización anidada. Sin ella, Windows deshace {feature} al reiniciar (0x800f0922) y con ella los demás cambios pendientes, como WSL. Si sabes que sí la tiene, WTERMINAL_FORCE_VIRTUALIZATION=1 salta esta comprobación.' }};"
+    )
+}
+
+/// «Activar WSL»: con virtualización, la plataforma completa (WSL2); sin ella,
+/// solo el componente de WSL1, que no la necesita.
+fn wsl_platform_install_command() -> String {
+    format!(
+        "{VIRTUALIZATION_CHECK} if ($wtVirt) {{ wsl.exe --install --no-distribution }} else {{ Write-Host 'Este equipo no expone virtualización por hardware: se activa solo WSL1 (el Subsistema de Windows para Linux). WSL2 necesita la plataforma de máquina virtual, que Windows desharía al reiniciar junto con WSL1.'; dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart; if ($LASTEXITCODE -in @(0, 3010)) {{ $global:LASTEXITCODE = 0; Write-Host 'WSL1 activado: reinicia Windows y después instala una distribución desde este panel (irá como WSL1).' }} }}"
+    )
+}
+
+/// «Desactivar WSL»: el paquete de WSL (`wsl --uninstall`, WSL 2.x de la
+/// Store) y el componente de Windows. La plataforma de máquina virtual se
+/// deja: la usan también Docker, Android y otras (tiene su propio
+/// «Desactivar» en Virtualización). 3010 es «hace falta reiniciar».
+const WSL_PLATFORM_DISABLE: &str = "wsl.exe --shutdown 2>$null; wsl.exe --uninstall; dism.exe /online /disable-feature /featurename:Microsoft-Windows-Subsystem-Linux /norestart; if ($LASTEXITCODE -in @(0, 3010)) { $global:LASTEXITCODE = 0; Write-Host 'WSL desactivado: reinicia Windows para terminar.' }";
+
+/// Instalar una distro: como WSL1 si no hay virtualización (como WSL2 no
+/// arrancaría y ni se registraba, 29-11).
+fn wsl_distro_install_command(name: &str) -> String {
+    let name = ps_single(name);
+    format!(
+        "{VIRTUALIZATION_CHECK} if ($wtVirt) {{ wsl.exe --install -d {name} }} else {{ Write-Host 'Sin virtualización por hardware: se instala como WSL1.'; wsl.exe --install -d {name} --version 1 }}"
+    )
+}
+
 fn windows_virtualization_actions() -> Vec<InstallAction> {
     // `output_text` solo considera correcto el código de salida del proceso;
     // una expresión PowerShell que imprime False sigue terminando con código 0.
@@ -4367,10 +5081,53 @@ fn windows_virtualization_actions() -> Vec<InstallAction> {
     const SANDBOX: &str = "powershell:if ((Get-CimInstance Win32_OptionalFeature -Filter \"Name='Containers-DisposableClientVM'\" -ErrorAction SilentlyContinue).InstallState -eq 1) { exit 0 }; if ((Get-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -ErrorAction SilentlyContinue).State -in @('Enabled','EnablePending')) { exit 0 } else { exit 1 }";
     let enable_feature = |feature: &str| {
         format!(
-            "$script = '$ErrorActionPreference = ''Stop''; $feature = Get-WindowsOptionalFeature -Online -FeatureName {feature} -ErrorAction SilentlyContinue; if (-not $feature) {{ exit 2 }}; if ($feature.State -in @(''Enabled'',''EnablePending'')) {{ exit 0 }}; try {{ Enable-WindowsOptionalFeature -Online -FeatureName {feature} -All -NoRestart -ErrorAction Stop | Out-Null; exit 0 }} catch {{ exit 3 }}'; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)); try {{ $elevated = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + $encoded) -ErrorAction Stop; if ($elevated.ExitCode -eq 2) {{ throw 'La característica de Windows {feature} no está disponible en esta edición.' }} elseif ($elevated.ExitCode -ne 0) {{ throw ('La activación de {feature} terminó con el código ' + $elevated.ExitCode) }} else {{ Write-Host 'La característica está activada; puede ser necesario reiniciar Windows.' }} }} catch {{ throw ('No se pudo solicitar la elevación o activar {feature}: ' + $_.Exception.Message) }}",
+            "{} $script = '$ErrorActionPreference = ''Stop'';$feature = Get-WindowsOptionalFeature -Online -FeatureName {feature} -ErrorAction SilentlyContinue; if (-not $feature) {{ exit 2 }}; if ($feature.State -in @(''Enabled'',''EnablePending'')) {{ exit 0 }}; try {{ Enable-WindowsOptionalFeature -Online -FeatureName {feature} -All -NoRestart -ErrorAction Stop | Out-Null; exit 0 }} catch {{ exit 3 }}'; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)); try {{ $elevated = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + $encoded) -ErrorAction Stop; if ($elevated.ExitCode -eq 2) {{ throw 'La característica de Windows {feature} no está disponible en esta edición.' }} elseif ($elevated.ExitCode -ne 0) {{ throw ('La activación de {feature} terminó con el código ' + $elevated.ExitCode) }} else {{ Write-Host 'La característica está activada; puede ser necesario reiniciar Windows.' }} }} catch {{ throw ('No se pudo solicitar la elevación o activar {feature}: ' + $_.Exception.Message) }}",
+            require_virtualization(feature),
         )
     };
+    // 15-12 (Romen: «pon y quita, no solo pon»): cada «Activar» tiene su
+    // «Desactivar», con la misma elevación y los mismos códigos.
+    let disable_feature = |feature: &str| {
+        format!(
+            "$script = '$ErrorActionPreference = ''Stop'';$feature = Get-WindowsOptionalFeature -Online -FeatureName {feature} -ErrorAction SilentlyContinue; if (-not $feature) {{ exit 2 }}; if ($feature.State -in @(''Disabled'',''DisablePending'')) {{ exit 0 }}; try {{ Disable-WindowsOptionalFeature -Online -FeatureName {feature} -NoRestart -ErrorAction Stop | Out-Null; exit 0 }} catch {{ exit 3 }}'; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)); try {{ $elevated = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + $encoded) -ErrorAction Stop; if ($elevated.ExitCode -eq 2) {{ throw 'La característica de Windows {feature} no está disponible en esta edición.' }} elseif ($elevated.ExitCode -ne 0) {{ throw ('La desactivación de {feature} terminó con el código ' + $elevated.ExitCode) }} else {{ Write-Host 'La característica está desactivada; reinicia Windows para terminar.' }} }} catch {{ throw ('No se pudo solicitar la elevación o desactivar {feature}: ' + $_.Exception.Message) }}"
+        )
+    };
+    let disable =
+        |id: &str, label: &str, feature: &str, subgroup: &str, probe: &str, hint: &str| {
+            InstallAction::new(id, label, disable_feature(feature))
+                .short(label)
+                .powershell()
+                .group(VIRTUALIZATION_GROUP)
+                .subgroup(subgroup)
+                .verb("Desactivar")
+                .requires(Some(probe))
+                .hint(hint)
+        };
     vec![
+        disable(
+            "windows-hyperv-disable",
+            "Desactivar Hyper-V",
+            "Microsoft-Hyper-V-All",
+            "Hyper-V",
+            HYPERV,
+            "Las máquinas virtuales de Hyper-V dejan de arrancar (sus discos se quedan). Pide reiniciar Windows.",
+        ),
+        disable(
+            "windows-vmp-disable",
+            "Desactivar Virtual Machine Platform",
+            "VirtualMachinePlatform",
+            "Virtual Machine Platform",
+            VMP,
+            "WSL2, Docker Desktop y el subsistema de Android dejan de funcionar hasta volver a activarla. Pide reiniciar Windows.",
+        ),
+        disable(
+            "windows-sandbox-disable",
+            "Desactivar Windows Sandbox",
+            "Containers-DisposableClientVM",
+            "Windows Sandbox",
+            SANDBOX,
+            "Quita el entorno desechable de pruebas. Pide reiniciar Windows.",
+        ),
         InstallAction::new(
             "windows-hyperv-enable",
             "Activar Hyper-V",
@@ -4410,7 +5167,9 @@ fn windows_virtualization_actions() -> Vec<InstallAction> {
         InstallAction::new(
             "windows-hyperv-check",
             "Comprobar Hyper-V y virtualización",
-            "Get-CimInstance Win32_OptionalFeature -Filter \"Name='Microsoft-Hyper-V-All'\" | Select-Object Name, InstallState; Get-CimInstance Win32_ComputerSystem | Select-Object HypervisorPresent",
+            // `HypervisorPresent` no decía nada en una VM (siempre True): se
+            // enseña si Windows ve virtualización por hardware utilizable.
+            format!("{VIRTUALIZATION_CHECK} Get-CimInstance Win32_OptionalFeature -Filter \"Name='Microsoft-Hyper-V-All'\" | Select-Object Name, InstallState; [pscustomobject]@{{ VirtualizacionPorHardware = $wtVirt }}"),
         )
         .short("Ver estado de Hyper-V")
         .powershell()
@@ -4432,6 +5191,16 @@ fn mac_actions(projects_folder: &str, t: &Translator) -> Vec<InstallAction> {
         )
         .hint("Descarga y ejecuta el instalador oficial de Homebrew.")
         .check(Some("brew")),
+        // 15-12 (Romen: «pon y quita, no solo pon»).
+        InstallAction::new(
+            "brew-uninstall",
+            "Desinstalar Homebrew",
+            "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)\"",
+        )
+        .short("Desinstalar Homebrew")
+        .verb("Desinstalar")
+        .requires(Some("brew"))
+        .hint("Ejecuta el desinstalador oficial de Homebrew: se lleva Homebrew y todo lo instalado con brew. Pide confirmación antes de borrar."),
     ];
 
     actions.extend(MAC_TOOLS.iter().chain(MAC_VIEWERS.iter()).flat_map(|tool| {
@@ -4564,7 +5333,7 @@ fn mac_actions(projects_folder: &str, t: &Translator) -> Vec<InstallAction> {
     // mismo catálogo para que el panel no pierda familias al cambiar de host.
     actions.push(python_pip_action("macos", None, "python3"));
     actions.push(elixir_otp_action("macos", None));
-    actions.extend(ecosystem_actions("python3", "npm"));
+    actions.extend(ecosystem_actions("python3", "npm", false));
     actions.extend(ai_actions("macos", "python3", "npm"));
     actions.push(
         InstallAction::new(
@@ -4574,6 +5343,7 @@ fn mac_actions(projects_folder: &str, t: &Translator) -> Vec<InstallAction> {
         )
         .verb("Actualizar"),
     );
+    actions.extend(updates::posix_update_actions("macos", None, None));
     actions
 }
 
@@ -5296,7 +6066,7 @@ fn linux_actions(
     actions.push(posix_sh_action());
     actions.push(python_pip_action("linux", Some(pm), "python3"));
     actions.push(elixir_otp_action("linux", Some(pm)));
-    actions.extend(ecosystem_actions("python3", "npm"));
+    actions.extend(ecosystem_actions("python3", "npm", false));
     actions.extend(ai_actions("linux", "python3", "npm"));
 
     // En Linux "Compatibilidad Windows" es lo que en Windows es WSL: la forma
@@ -5553,6 +6323,11 @@ fn linux_actions(
         )
         .verb("Actualizar"),
     );
+    actions.extend(updates::posix_update_actions(
+        "linux",
+        Some(commands),
+        aur_helper,
+    ));
     actions
 }
 
@@ -5792,6 +6567,73 @@ mod tests {
         }
     }
 
+    /// 06-12, suite destructiva: con el paquete de NSudo quitado, el NSudo que
+    /// trae WinSlim hacía que el panel siguiera ofreciendo «Desinstalar NSudo
+    /// (Chocolatey)». Actualizar y desinstalar con Chocolatey piden su paquete.
+    #[test]
+    fn actualizar_y_desinstalar_con_chocolatey_piden_su_paquete_y_no_cualquier_copia() {
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for id in ["choco-nsudo", "choco-ant", "choco-maven", "choco-dart"] {
+            for suffix in ["-update", "-uninstall"] {
+                let action = buscar(&actions, &format!("{id}{suffix}"));
+                let requires = action.requires_cmd.as_deref().unwrap_or_default();
+                assert!(
+                    requires.ends_with("|__package__"),
+                    "{id}{suffix}: {requires}"
+                );
+            }
+            // «Ver versión» vale con el programa de cualquier fuente.
+            let version = buscar(&actions, &format!("{id}-version"));
+            assert!(!version
+                .requires_cmd
+                .as_deref()
+                .unwrap_or_default()
+                .ends_with("|__package__"));
+        }
+    }
+
+    /// 06-12: «Ver versión de R» era `R --version` y la acción corre en
+    /// PowerShell, donde `r` es el alias de Invoke-History: fallaba siempre.
+    /// Ninguna orden de PowerShell del catálogo empieza por un alias que tape
+    /// el nombre de un programa.
+    #[test]
+    fn ninguna_orden_de_powershell_empieza_por_un_alias_que_tape_un_programa() {
+        const ALIASES: &[&str] = &[
+            "r", "h", "curl", "wget", "sc", "sort", "diff", "tee", "kill", "ps", "man", "rd", "md",
+            "del", "dir", "ls", "cat", "cp", "mv", "rm", "where", "select", "measure", "compare",
+            "start", "history", "type", "gc", "gl", "gp", "gm", "gi", "ni", "iwr",
+        ];
+        let actions = get_install_actions(&contexto("windows"), &t());
+        let wrong: Vec<String> = actions
+            .iter()
+            .filter(|action| {
+                action
+                    .shell
+                    .as_deref()
+                    .is_some_and(|shell| shell.to_ascii_lowercase().contains("powershell"))
+            })
+            .filter_map(|action| {
+                let first = action
+                    .command
+                    .trim()
+                    .split(|c: char| c.is_whitespace() || c == ';' || c == '|')
+                    .next()?
+                    .to_ascii_lowercase();
+                ALIASES
+                    .contains(&first.as_str())
+                    .then(|| format!("{}: {}", action.id, action.command))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "órdenes que empiezan por un alias de PowerShell: {wrong:?}"
+        );
+        assert_eq!(
+            buscar(&actions, "winget-r-version").command,
+            "R.exe --version"
+        );
+    }
+
     fn buscar<'a>(actions: &'a [InstallAction], id: &str) -> &'a InstallAction {
         actions
             .iter()
@@ -5880,11 +6722,12 @@ mod tests {
                 .count(),
             crate::environments::ai::OLLAMA_MODELS.len()
         );
-        // Clink va con las shells: es lo que da sugerencias y colores a cmd.
+        // Clink no abre pestañas: es un complemento de cmd (sugerencias y
+        // colores), con PSReadLine y ble.sh.
         let clink = buscar(&actions, "winget-clink");
-        assert_eq!(clink.group, SHELLS_GROUP);
+        assert_eq!(clink.group, SHELL_ADDONS_GROUP);
         assert_eq!(clink.check_cmd.as_deref(), Some(CLINK_DETECT));
-        // gsudo también: es el puente opcional para abrir NSudo sin ser
+        // gsudo sí abre pestañas (las shells elevadas del selector): es el puente opcional para abrir NSudo sin ser
         // administrador, y explica que es lo mismo que el sudo de Windows.
         let gsudo = buscar(&actions, "winget-gsudo");
         assert_eq!(gsudo.group, SHELLS_GROUP);
@@ -6140,12 +6983,192 @@ mod tests {
     }
 
     #[test]
-    fn ruby_prepara_make_antes_de_instalarse() {
+    fn ruby_deja_el_devkit_listo_al_instalarse() {
+        // 29-11: Rails, Jekyll, Puma y Sidekiq fallaban con «make failed: No
+        // such file or directory - make»; GnuWin32.Make no servía.
         let actions = get_install_actions(&contexto("windows"), &t());
         let command = &buscar(&actions, "winget-ruby").command;
-        assert!(command.contains("GnuWin32.Make"));
         assert!(command.contains("RubyInstallerTeam.Ruby.3.3"));
-        assert!(command.contains("Get-Command make.exe"));
+        assert!(command.ends_with(&format!(
+            "if ($LASTEXITCODE -eq 0) {{ {RUBY_DEVKIT_SETUP} }}"
+        )));
+        assert!(!command.contains("GnuWin32"));
+        assert!(RUBY_DEVKIT_SETUP.contains("ridk.cmd"));
+        assert!(RUBY_DEVKIT_SETUP.contains("install 1 2 3"));
+        // Para quien ya tiene Ruby sin el DevKit, una acción propia.
+        let devkit = buscar(&actions, "windows-ruby-devkit");
+        assert_eq!(devkit.command, RUBY_DEVKIT_SETUP);
+        assert_eq!(devkit.check_cmd.as_deref(), Some(RUBY_DEVKIT_DETECT));
+        assert_eq!(devkit.requires_cmd.as_deref(), Some("ruby"));
+        assert!(RUBY_DEVKIT_DETECT.contains(r"'usr\bin\make.exe'"));
+        assert!(RUBY_DEVKIT_DETECT.contains(r"'ucrt64\bin\gcc.exe'"));
+        // Va antes que los frameworks de Ruby que lo necesitan.
+        let position = |id: &str| actions.iter().position(|action| action.id == id).unwrap();
+        assert!(position("windows-ruby-devkit") < position("framework-rails"));
+    }
+
+    #[test]
+    fn composer_se_instala_en_las_tres_plataformas_antes_que_los_frameworks_de_php() {
+        // 29-11: los 14 frameworks de PHP fallaban con «"composer" no se
+        // reconoce como un comando interno o externo».
+        let windows = get_install_actions(&contexto("windows"), &t());
+        let composer = buscar(&windows, "windows-composer");
+        assert_eq!(composer.command, COMPOSER_INSTALL);
+        assert_eq!(composer.check_cmd.as_deref(), Some("composer"));
+        assert_eq!(composer.requires_cmd.as_deref(), Some("php"));
+        for needle in [
+            "https://getcomposer.org/installer",
+            "https://composer.github.io/installer.sig",
+            "SHA384",
+            "composer.bat",
+            "vendor\\bin",
+            "WTERMINAL_PROGRAMS",
+        ] {
+            assert!(COMPOSER_INSTALL.contains(needle), "falta {needle}");
+        }
+        // 29-11: la firma llegaba como bytes y, sin parar en el primer error,
+        // se saltaba la comprobación y seguía hasta un composer.bat sin phar.
+        for script in [COMPOSER_INSTALL, RACKET_OFFICIAL_INSTALL] {
+            assert!(script.starts_with("& { $ErrorActionPreference = 'Stop';"));
+            assert!(script.ends_with(" }"));
+        }
+        assert!(COMPOSER_INSTALL.contains("-is [byte[]]"));
+        assert_eq!(
+            buscar(&windows, "windows-composer-update").command,
+            "composer self-update"
+        );
+        let position = |id: &str| windows.iter().position(|action| action.id == id).unwrap();
+        assert!(position("windows-composer") < position("framework-laravel"));
+        // 29-11: Pest chocaba con el PHPUnit ya instalado en el proyecto global.
+        let pest = buscar(&windows, "framework-pest");
+        // 29-11: y se quedaba esperando «Do you trust "pestphp/pest-plugin"…».
+        let allow =
+            "composer global config --no-plugins allow-plugins.pestphp/pest-plugin true && ";
+        assert_eq!(
+            pest.command,
+            format!("{allow}composer global require pestphp/pest --with-all-dependencies")
+        );
+        assert_eq!(
+            pest.check_cmd.as_deref(),
+            Some("ecosystem:composer|composer|pestphp/pest")
+        );
+        assert_eq!(
+            buscar(&windows, "framework-pest-update").command,
+            format!("{allow}composer global update pestphp/pest --with-all-dependencies")
+        );
+        // Los demás no llevan permisos de plugins.
+        assert_eq!(
+            buscar(&windows, "framework-laravel").command,
+            "composer global require laravel/installer --with-all-dependencies"
+        );
+        let linux = get_install_actions(&contexto("linux"), &t());
+        assert!(buscar(&linux, "pkg-composer").command.contains("composer"));
+        let mac = get_install_actions(&contexto("macos"), &t());
+        assert!(buscar(&mac, "brew-composer").command.contains("composer"));
+    }
+
+    #[test]
+    fn sin_virtualizacion_no_se_piden_caracteristicas_que_windows_desharia() {
+        // 29-11: sin virtualización anidada, la plataforma de VM fallaba al
+        // arrancar (0x800f0922) y Windows deshacía también WSL1.
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for id in [
+            "windows-hyperv-enable",
+            "windows-vmp-enable",
+            "windows-sandbox-enable",
+        ] {
+            let command = &buscar(&actions, id).command;
+            assert!(command.starts_with(VIRTUALIZATION_CHECK), "{id}");
+            assert!(
+                command.contains("if (-not $wtVirt) { throw 'Este equipo no expone virtualización"),
+                "{id}"
+            );
+        }
+        assert!(VIRTUALIZATION_CHECK.contains("Win32_DeviceGuard"));
+        assert!(VIRTUALIZATION_CHECK.contains("WTERMINAL_FORCE_VIRTUALIZATION"));
+        assert!(!VIRTUALIZATION_CHECK.contains("HypervisorPresent"));
+        // Activar WSL: la plataforma completa o, sin virtualización, solo WSL1.
+        let wsl = wsl_platform_install_command();
+        assert!(wsl.contains("if ($wtVirt) { wsl.exe --install --no-distribution }"));
+        assert!(wsl.contains("/featurename:Microsoft-Windows-Subsystem-Linux"));
+        assert!(!wsl.contains("VirtualMachinePlatform"));
+        assert!(windows_command_needs_admin(&wsl));
+        // Una distro: como WSL1 sin virtualización, y sin pedir administrador.
+        let distro = wsl_distro_install_command("Ubuntu");
+        assert!(distro.contains("wsl.exe --install -d 'Ubuntu' }"));
+        assert!(distro.contains("wsl.exe --install -d 'Ubuntu' --version 1"));
+        assert!(!windows_command_needs_admin(&distro));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn las_ordenes_de_virtualizacion_son_powershell_valido() {
+        for script in [
+            wsl_platform_install_command(),
+            wsl_distro_install_command("Ubuntu"),
+            format!(
+                "{} exit 0",
+                require_virtualization("VirtualMachinePlatform")
+            ),
+        ] {
+            let output = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("$null = [ScriptBlock]::Create(@'\n{script}\n'@); 'ok'"),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("ok"),
+                "{script}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    /// En esta VM (virtualización anidada activada el 29-11) la comprobación
+    /// tiene que dar que sí: si diera que no, bloquearía WSL2 sin motivo.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "depende de la virtualización del equipo; se pasa a mano"]
+    fn la_comprobacion_de_virtualizacion_ve_la_de_este_equipo() {
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("{VIRTUALIZATION_CHECK} $wtVirt"),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn composer_y_el_devkit_de_ruby_son_powershell_valido() {
+        for script in [
+            COMPOSER_INSTALL,
+            RUBY_DEVKIT_SETUP,
+            RUBY_DEVKIT_DETECT.strip_prefix("powershell:").unwrap(),
+        ] {
+            let output = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("$null = [ScriptBlock]::Create(@'\n{script}\n'@); 'ok'"),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("ok"),
+                "{script}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]
@@ -6425,7 +7448,9 @@ mod tests {
                 .filter(|action| action.subgroup.as_deref() == Some(CODE_EDITORS_SUBGROUP))
                 .collect();
             assert!(!editors.is_empty(), "{platform}: no hay editores");
-            for editor in editors {
+            // Instalar es la que lleva el nombre con «(código y texto)»;
+            // actualizar y desinstalar lo nombran tras el verbo.
+            for editor in editors.into_iter().filter(|editor| editor.verb.is_none()) {
                 let short = editor.short_label.as_deref().unwrap_or_default();
                 assert_ne!(short, "Instalar con pacman", "{platform}: {}", editor.id);
                 assert_ne!(short, "Instalar con winget", "{platform}: {}", editor.id);
@@ -6519,13 +7544,25 @@ mod tests {
             );
             assert!(text.contains("$global:wtUninstallEntries"), "{id}: {text}");
         }
-        // Tras instalar MSYS2 con WinGet la lista de raíces se vuelve a leer.
-        let install = buscar(&actions, "windows-msys2-toolchain").command.clone();
-        assert_eq!(
-            install.matches("$global:wtUninstallEntries =").count(),
-            2,
-            "{install}"
-        );
+        // Tras instalar MSYS2 con WinGet la lista de raíces se vuelve a leer:
+        // se vacía la caché del registro, que si no seguía siendo la de antes
+        // de instalar (28-11). Y se busca también en la carpeta propia.
+        for id in ["windows-msys2-toolchain", "windows-msys2-ocaml"] {
+            let install = buscar(&actions, id).command.clone();
+            assert_eq!(
+                install.matches("$global:wtUninstallEntries =").count(),
+                3,
+                "{id}: {install}"
+            );
+            assert!(
+                install.contains("$global:wtUninstallEntries = $null; $roots"),
+                "{id}: {install}"
+            );
+            assert!(install.contains("'MSYS2.MSYS2' })"), "{id}: {install}");
+            // El núcleo de MSYS2 se actualiza aparte: si cierra esta bash,
+            // la segunda pasada termina la instalación.
+            assert!(install.contains(MSYS2_CORE_UPDATE), "{id}: {install}");
+        }
     }
 
     #[cfg(windows)]
@@ -6738,6 +7775,17 @@ mod tests {
             .command
             .contains("Join-Path $env:WTERMINAL_PROGRAMS 'chocolatey'"));
         assert!(maven.command.contains("$env:ChocolateyToolsLocation"));
+        // Y queda guardada para el usuario si no la tenía: los guiones de los
+        // paquetes la leen del registro (06-12, «Desinstalar Nim»).
+        assert!(maven.command.contains(
+            "[Environment]::SetEnvironmentVariable('ChocolateyToolsLocation', $env:ChocolateyToolsLocation, 'User')"
+        ));
+        for suffix in ["-update", "-uninstall"] {
+            let action = buscar(&actions, &format!("choco-maven{suffix}"));
+            assert!(action
+                .command
+                .contains("'ChocolateyToolsLocation', $env:ChocolateyToolsLocation, 'User'"));
+        }
         // Si su instalador acaba en Program Files, se ofrece moverlo igual.
         assert!(maven
             .command
@@ -6751,6 +7799,42 @@ mod tests {
         let elixir = buscar(&actions, "choco-elixir");
         assert!(elixir.command.contains("lib\\elixir\\tools\\bin"));
         assert!(elixir.command.contains("SetEnvironmentVariable('Path'"));
+        // Con Chocolatey ya instalado, su carpeta sale de choco.exe (28-11).
+        assert!(elixir
+            .command
+            .contains("if ($choco -and -not $env:ChocolateyInstall)"));
+        // Instalar, actualizar y desinstalar con Chocolatey piden
+        // administrador; ver la versión no (28-11).
+        for suffix in ["", "-update", "-uninstall"] {
+            let id = format!("choco-maven{suffix}");
+            assert!(buscar(&actions, &id).admin, "{id}");
+        }
+        assert!(!buscar(&actions, "choco-maven-version").admin);
+        // El plan B de WinGet por Chocolatey no eleva toda la instalación.
+        assert!(!buscar(&actions, "winget-racket").admin);
+    }
+
+    /// 05-12: con el OpenSSH de WinGet en el PATH, «Desinstalar cliente SSH»
+    /// se ofrecía aunque la capacidad de Windows no estuviera instalada: daba
+    /// ✔ y ssh seguía ahí. Instalar y ver la versión siguen aceptando
+    /// cualquier `ssh`; desinstalar solo sale con la capacidad presente.
+    #[test]
+    fn desinstalar_ssh_solo_se_ofrece_con_la_capacidad_de_windows() {
+        let actions = get_install_actions(&contexto("windows"), &t());
+        let install = buscar(&actions, "winget-ssh");
+        assert_eq!(
+            install.check_cmd.as_deref(),
+            Some("windowscapability:OpenSSH.Client~~~~0.0.1.0|ssh")
+        );
+        let version = buscar(&actions, "ssh-check");
+        assert_eq!(version.requires_cmd, install.check_cmd);
+        let uninstall = buscar(&actions, "winget-ssh-uninstall");
+        assert_eq!(
+            uninstall.requires_cmd.as_deref(),
+            Some("windowscapability:OpenSSH.Client~~~~0.0.1.0")
+        );
+        assert!(uninstall.command.contains("Remove-WindowsCapability"));
+        assert!(install.admin && uninstall.admin);
     }
 
     #[test]
@@ -6848,6 +7932,216 @@ exit 0
         assert!(!args.contains("--location"), "{args}");
     }
 
+    /// 07-12: «Actualizar todo con winget» acababa en error porque el MSIX de
+    /// ChatGPT pide administrador (0x80073D28) y WinGet no se eleva solo. Con
+    /// un winget y un gsudo simulados: solo lo que pide administrador se
+    /// reintenta elevado, y el ✔ llega solo si nada intentado quedó pendiente.
+    #[cfg(windows)]
+    #[test]
+    fn actualizar_todo_reintenta_elevado_solo_lo_que_pide_administrador() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("winget.cmd"),
+            [
+                "@echo off",
+                "echo %*>>\"%~dp0calls.txt\"",
+                "if \"%1\"==\"upgrade\" if \"%2\"==\"--all\" goto all",
+                "if \"%1\"==\"upgrade\" if \"%2\"==\"--id\" goto one",
+                "if \"%1\"==\"list\" goto list",
+                "exit /b 0",
+                ":all",
+                "echo Nombre    Id               Version        Disponible",
+                "echo --------------------------------------------------------",
+                "echo ChatGPT   OpenAI.ChatGPT   26.1111.2228.0 26.1201.5006.0",
+                "echo Helm      Helm.Helm        4.3.2          4.3.3",
+                "echo QuickLook QL-Win.QuickLook 4.5.0.0        4.6.0",
+                "echo 3 actualizaciones disponibles.",
+                "echo.",
+                "echo (1/2) Encontrado ChatGPT [OpenAI.ChatGPT] Version 26.1201.5006.0",
+                "if \"%FAKE_MODE%\"==\"ok\" echo Instalado correctamente",
+                "if \"%FAKE_MODE%\"==\"msi\" echo Instalado correctamente",
+                "if \"%FAKE_MODE%\"==\"other\" echo Error del instalador con el codigo de salida: 0x80070005",
+                "if \"%FAKE_MODE%\"==\"listzero\" echo Error del instalador con el codigo de salida: 0x80070005",
+                "if \"%FAKE_MODE%\"==\"restart\" echo Se instalo correctamente. Reinicie la aplicacion para completar la actualizacion.",
+                "if \"%FAKE_MODE%\"==\"admin\" echo Error del instalador con el codigo de salida: 0x80073d28 : The package installation failed because administrator privileges are required.",
+                "if \"%FAKE_MODE%\"==\"deferred\" echo Error del instalador con el codigo de salida: 0x80073d28 : The package installation failed because administrator privileges are required.",
+                "if \"%FAKE_MODE%\"==\"mixed\" echo Error del instalador con el codigo de salida: 0x80073d28 : The package installation failed because administrator privileges are required.",
+                "echo (2/2) Encontrado Helm [Helm.Helm] Version 4.3.3",
+                "if \"%FAKE_MODE%\"==\"mixed\" echo Error del instalador con el codigo de salida: 0x80070020",
+                "if \"%FAKE_MODE%\"==\"msi\" echo Error del instalador con el codigo de salida: 1603",
+                "if \"%FAKE_MODE%\"==\"msi\" echo El registro del instalador esta disponible en: %~dp0helm.log",
+                "if not \"%FAKE_MODE%\"==\"mixed\" if not \"%FAKE_MODE%\"==\"msi\" echo Instalado correctamente",
+                "if \"%FAKE_MODE%\"==\"ok\" exit /b 0",
+                "exit /b -1978335188",
+                ":one",
+                "echo hecho>\"%~dp0%3.done\"",
+                "exit /b 0",
+                ":list",
+                "if \"%FAKE_MODE%\"==\"mixed\" if \"%3\"==\"Helm.Helm\" goto pending",
+                "if \"%FAKE_MODE%\"==\"deferred\" if \"%3\"==\"OpenAI.ChatGPT\" goto pending",
+                "if \"%FAKE_MODE%\"==\"restart\" if \"%3\"==\"OpenAI.ChatGPT\" goto pending",
+                "if exist \"%~dp0%3.done\" exit /b -1978335212",
+                "if \"%FAKE_MODE%\"==\"other\" if \"%3\"==\"OpenAI.ChatGPT\" goto pending",
+                // 11-12, WinGet real: «no hay ninguno» también sale con código 0.
+                "if \"%FAKE_MODE%\"==\"listzero\" (echo No se encontro ningun paquete que coincida con los criterios de entrada.& exit /b 0)",
+                "exit /b -1978335212",
+                ":pending",
+                "echo Nombre Id Version Disponible",
+                "echo Paquete %3 1.0 2.0",
+                "exit /b 0",
+                "",
+            ]
+            .join("\r\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            bin.join("gsudo.cmd"),
+            "@echo off\r\necho %*>>\"%~dp0gsudo-calls.txt\"\r\n%*\r\nexit /b %errorlevel%\r\n",
+        )
+        .unwrap();
+        // El registro de un MSI para el usuario que no pudo escribir en su
+        // carpeta (11-12, MongoDB Shell en la VM).
+        std::fs::write(
+            bin.join("helm.log"),
+            "MSI (s) (68:24) [10:34:33:884]: Product: Helm -- Error 1304. Error writing to file: C:\\x\\helm.exe.\r\n",
+        )
+        .unwrap();
+        let path = format!(
+            "{};{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = |mode: &str| {
+            for file in [
+                "calls.txt",
+                "gsudo-calls.txt",
+                "OpenAI.ChatGPT.done",
+                "Helm.Helm.done",
+            ] {
+                let _ = std::fs::remove_file(bin.join(file));
+            }
+            let output = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("{WINGET_UPGRADE_ALL}; exit $LASTEXITCODE"),
+                ])
+                .env("PATH", &path)
+                .env("FAKE_MODE", mode)
+                .output()
+                .expect("Windows PowerShell");
+            let read = |name: &str| std::fs::read_to_string(bin.join(name)).unwrap_or_default();
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                read("calls.txt"),
+                read("gsudo-calls.txt"),
+            )
+        };
+        // Todo bien: ni reintento ni consultas de más.
+        let (code, stdout, calls, gsudo) = run("ok");
+        assert_eq!(code, Some(0), "{stdout}");
+        assert!(gsudo.is_empty(), "{gsudo}");
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        // 08-12, en un equipo real: QuickLook salía en la tabla y WinGet no
+        // lo intentaba («no se aplica a su sistema o requisitos»); se nombra,
+        // sin tocar el veredicto, y no se nombra lo que sí intentó.
+        assert!(
+            stdout.contains("no las aplica al actualizar todo: QL-Win.QuickLook."),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("todo: OpenAI.ChatGPT"), "{stdout}");
+        // Un fallo que no es de permisos no se eleva: sigue en error, pero
+        // dice cuál y por qué (11-12: acababa en ✘ sin una palabra).
+        let (code, stdout, _, gsudo) = run("other");
+        assert_eq!(code, Some(-1_978_335_188), "{stdout}");
+        assert!(gsudo.is_empty(), "{gsudo}");
+        assert!(!stdout.contains("Necesitan permisos"), "{stdout}");
+        assert!(
+            stdout.contains("Siguen sin actualizar: OpenAI.ChatGPT."),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(
+                "OpenAI.ChatGPT: Error del instalador con el codigo de salida: 0x80070005"
+            ),
+            "{stdout}"
+        );
+        // «Reinicie la aplicación» sin nada que pida administrador (11-12,
+        // PowerShell 7 en uso en la VM): está aplicado, no se pregunta a la
+        // lista por él y la acción acaba con ✔.
+        let (code, stdout, calls, gsudo) = run("restart");
+        assert_eq!(code, Some(0), "{stdout}\n{calls}");
+        assert!(gsudo.is_empty(), "{gsudo}");
+        assert!(
+            stdout.contains("Se aplican al volver a abrirlas"),
+            "{stdout}"
+        );
+        assert!(!calls.contains("list --id OpenAI.ChatGPT"), "{calls}");
+        // 11-12, WinGet real: «No se encontró ningún paquete» con código 0 no
+        // es «pendiente»; hace falta que la lista lo nombre (bat salía como
+        // «Siguen sin actualizar» recién actualizado).
+        let (code, stdout, _, _) = run("listzero");
+        assert_eq!(code, Some(0), "{stdout}");
+        assert!(!stdout.contains("Siguen sin actualizar"), "{stdout}");
+        if crate::platform::is_process_elevated() {
+            // Ya elevado (CI): no hay nada que reintentar.
+            let (code, _, _, gsudo) = run("admin");
+            assert_eq!(code, Some(-1_978_335_188));
+            assert!(gsudo.is_empty(), "{gsudo}");
+            return;
+        }
+        // ChatGPT pide administrador: solo él se reintenta, con gsudo, y al
+        // no quedar nada pendiente la acción acaba con ✔.
+        let (code, stdout, calls, gsudo) = run("admin");
+        assert_eq!(code, Some(0), "{stdout}\n{calls}");
+        assert!(
+            stdout.contains("Necesitan permisos de administrador: OpenAI.ChatGPT."),
+            "{stdout}"
+        );
+        // La salida de PowerShell sin consola va en la página OEM: solo ASCII.
+        assert!(stdout.contains("Actualizado. Si WinGet pid"), "{stdout}");
+        assert!(gsudo.contains("-EncodedCommand"), "{gsudo}");
+        assert!(calls.contains("upgrade --id OpenAI.ChatGPT -e"), "{calls}");
+        assert!(!calls.contains("upgrade --id Helm.Helm"), "{calls}");
+        assert!(
+            calls.contains("list --id Helm.Helm -e --upgrade-available"),
+            "{calls}"
+        );
+        // Lo reintentado vale por la respuesta de WinGet elevado: no se
+        // pregunta a la lista por él.
+        assert!(!calls.contains("list --id OpenAI.ChatGPT"), "{calls}");
+        // 07-12, en un equipo real: ChatGPT estaba abierto, WinGet elevado
+        // lo dejó preparado («Reinicie la aplicación…») y la lista lo seguía
+        // dando por pendiente. Se actualizó: ✔.
+        let (code, stdout, _, _) = run("deferred");
+        assert_eq!(code, Some(0), "{stdout}");
+        assert!(!stdout.contains("Siguen sin actualizar"), "{stdout}");
+        // ChatGPT se arregla elevado, pero Helm falló por otra cosa y sigue
+        // pendiente: la acción no se da por buena.
+        let (code, stdout, _, gsudo) = run("mixed");
+        assert_eq!(code, Some(-1_978_335_188), "{stdout}");
+        assert!(!gsudo.is_empty());
+        assert!(
+            stdout.contains("Siguen sin actualizar: Helm.Helm"),
+            "{stdout}"
+        );
+        // Un MSI para el usuario que no pudo escribir en su carpeta (1603 y
+        // 1304 en su registro) se reintenta elevado, solo él.
+        let (code, stdout, calls, gsudo) = run("msi");
+        assert_eq!(code, Some(0), "{stdout}\n{calls}");
+        assert!(
+            stdout.contains("Necesitan permisos de administrador: Helm.Helm."),
+            "{stdout}"
+        );
+        assert!(!gsudo.is_empty());
+        assert!(calls.contains("upgrade --id Helm.Helm -e"), "{calls}");
+        assert!(!calls.contains("upgrade --id OpenAI.ChatGPT"), "{calls}");
+    }
+
     #[test]
     fn los_comandos_de_virtualizacion_y_sus_scripts_elevados_tienen_sintaxis_powershell_valida() {
         let actions = get_install_actions(&contexto("windows"), &t());
@@ -6893,6 +8187,39 @@ exit 0
         }
     }
 
+    /// 06-12, suite destructiva: «Desinstalar MariaDB» abría el asistente del
+    /// MSI y se quedaba esperando. Desinstalar con WinGet va en silencio.
+    #[test]
+    fn desinstalar_con_winget_no_abre_el_asistente_del_programa() {
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for id in [
+            "winget-mariadb-uninstall",
+            "winget-postgresql-uninstall",
+            "winget-r-uninstall",
+        ] {
+            let command = &buscar(&actions, id).command;
+            assert_eq!(command.matches("winget uninstall").count(), 2, "{id}");
+            assert_eq!(
+                command.matches("winget uninstall --id").count(),
+                command.matches("-e --silent").count(),
+                "{id}"
+            );
+            // Su desinstalación en silencio: la que registró o la de su tipo
+            // de instalador, y se espera a que deje «Aplicaciones instaladas».
+            for piece in [
+                "$wtEntry.QuietUninstallString",
+                "' /qn /norestart'",
+                "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART",
+                "--mode unattended",
+                "-match 'Nullsoft'",
+                "while ((Test-Path -LiteralPath $wtKey)",
+                "-Recurse -Filter *.exe",
+            ] {
+                assert!(command.contains(piece), "{id}: falta {piece}");
+            }
+        }
+    }
+
     #[test]
     fn la_accion_de_chocolatey_no_rompe_cmd_con_comillas_internas() {
         let actions = get_install_actions(&contexto("windows"), &t());
@@ -6904,18 +8231,35 @@ exit 0
     #[test]
     fn chocolatey_sondea_el_paquete_y_no_solo_un_shim_del_path() {
         let actions = get_install_actions(&contexto("windows"), &t());
-        for (id, capability) in [
-            ("choco-elixir", "chocolatey:elixir|elixir"),
-            ("choco-dart", "chocolatey:dart-sdk|dart"),
+        for (id, capability, package) in [
+            (
+                "choco-elixir",
+                "chocolatey:elixir|elixir",
+                "chocolatey:elixir|__package__",
+            ),
+            (
+                "choco-dart",
+                "chocolatey:dart-sdk|dart",
+                "chocolatey:dart-sdk|__package__",
+            ),
         ] {
             let action = buscar(&actions, id);
             assert_eq!(action.check_cmd.as_deref(), Some(capability), "{id}");
+            // Actualizar pide el paquete de Chocolatey, no cualquier copia del
+            // programa (06-12: el NSudo de WinSlim).
             assert_eq!(
                 buscar(&actions, &format!("{id}-update"))
                     .requires_cmd
                     .as_deref(),
-                Some(capability),
+                Some(package),
                 "{id}-update"
+            );
+            assert_eq!(
+                buscar(&actions, &format!("{id}-version"))
+                    .requires_cmd
+                    .as_deref(),
+                Some(capability),
+                "{id}-version"
             );
         }
     }
@@ -7000,7 +8344,12 @@ exit 0
         ] {
             assert_eq!(buscar(&actions, id).group, DOCKER_GROUP, "{id}");
         }
-        assert_eq!(buscar(&actions, "choco-nsudo").group, TOOLS_GROUP);
+        // NSudo abre shells elevadas en el selector, como gsudo.
+        assert_eq!(buscar(&actions, "choco-nsudo").group, SHELLS_GROUP);
+        assert_eq!(
+            buscar(&actions, "psreadline-predictions").group,
+            SHELL_ADDONS_GROUP
+        );
     }
 
     #[test]
@@ -7065,13 +8414,47 @@ exit 0
     }
 
     #[test]
-    fn racket_prueba_chocolatey_si_el_manifiesto_de_winget_falla() {
+    fn racket_usa_el_instalador_oficial_si_el_manifiesto_de_winget_falla() {
+        // 29-11: el manifiesto de WinGet seguía con un hash viejo y el paquete
+        // de Chocolatey se quedó en Racket 9.0.
         let actions = get_install_actions(&contexto("windows"), &t());
         let install = buscar(&actions, "winget-racket");
         assert!(install.command.contains("--id Racket.Racket"));
-        assert!(install.command.contains("install racket -y"));
         assert!(install.command.contains("WinGet no pudo instalar Racket;"));
+        assert!(install
+            .command
+            .ends_with(&format!("{RACKET_OFFICIAL_INSTALL} }}")));
+        assert!(!install.command.contains("install racket -y"));
         assert!(!install.command.contains("PostgreSQL"));
+        for needle in [
+            "https://download.racket-lang.org/version.txt",
+            "SHA256",
+            "Get-FileHash",
+            "/S",
+            "/D=$wtDir",
+            "WTERMINAL_PROGRAMS",
+        ] {
+            assert!(RACKET_OFFICIAL_INSTALL.contains(needle), "falta {needle}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn el_instalador_oficial_de_racket_es_powershell_valido() {
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("$null = [ScriptBlock]::Create(@'\n{RACKET_OFFICIAL_INSTALL}\n'@); 'ok'"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("ok"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -7402,7 +8785,7 @@ exit 0
         let install = linux.iter().find(|action| action.id == "blesh").unwrap();
         assert!(install.command.starts_with("bash -c 'tmp=$(mktemp -d)"));
         assert_eq!(install.check_cmd.as_deref(), Some("wterminal-blesh"));
-        assert_eq!(install.group, SHELLS_GROUP);
+        assert_eq!(install.group, SHELL_ADDONS_GROUP);
         for action in &linux[1..] {
             assert_eq!(action.requires_cmd.as_deref(), Some("wterminal-blesh"));
         }
@@ -7785,6 +9168,69 @@ exit 0
     }
 
     #[test]
+    fn ubuntu_solo_ofrece_paquetes_que_apt_puede_instalar() {
+        // Instalación real en Ubuntu 26.04 (WSL, 02-12): `guile` es virtual,
+        // clang-tidy se llama así (no clang-tools-extra) y Deno, Bun, Dart,
+        // sbt, Bazel, Julia, DuckDB y kubectl no están en sus repositorios.
+        let apt = get_install_actions(
+            &InstallContext {
+                pkg_manager: Some("apt".to_string()),
+                ..contexto("linux")
+            },
+            &t(),
+        );
+        assert!(buscar(&apt, "pkg-guile").command.ends_with(" guile-3.0"));
+        // Debian y Ubuntu traen `clojure`, no `clj`: se detecta por `clojure`.
+        let clojure = LINUX_TOOLS
+            .iter()
+            .find(|tool| tool.id == "pkg-clojure")
+            .expect("pkg-clojure");
+        assert_eq!(clojure.cmd, "clojure");
+        assert!(clojure
+            .verify
+            .is_some_and(|verify| verify.contains("|| clojure -e")));
+        assert!(buscar(&apt, "pkg-clang-tidy")
+            .command
+            .ends_with(" clang-tidy"));
+        for id in [
+            "pkg-deno",
+            "pkg-bun",
+            "pkg-dart",
+            "pkg-sbt",
+            "pkg-bazel",
+            "pkg-julia",
+            "pkg-duckdb",
+            "pkg-kubectl",
+        ] {
+            assert!(
+                !apt.iter().any(|action| action.id == id),
+                "{id}: apt no lo tiene y no debe ofrecerse"
+            );
+        }
+        // En los demás gestores siguen igual.
+        let pacman = get_install_actions(
+            &InstallContext {
+                pkg_manager: Some("pacman".to_string()),
+                ..contexto("linux")
+            },
+            &t(),
+        );
+        for (id, package) in [
+            ("pkg-deno", "deno"),
+            ("pkg-julia", "julia"),
+            ("pkg-guile", "guile"),
+            ("pkg-kubectl", "kubectl"),
+        ] {
+            assert!(
+                buscar(&pacman, id)
+                    .command
+                    .ends_with(&format!(" {package}")),
+                "{id}: pacman instala {package}"
+            );
+        }
+    }
+
+    #[test]
     fn instalar_docker_no_intenta_arrancar_el_servicio() {
         let actions = get_install_actions(
             &InstallContext {
@@ -8023,6 +9469,300 @@ exit 0
     }
 
     #[test]
+    fn ninguna_orden_del_catalogo_de_windows_usa_comillas_simples_en_cmd() {
+        // 28-11: `go install -tags 'postgres mysql sqlite3'` en una pestaña
+        // cmd pasaba `'postgres` a Go. Las acciones que no van por PowerShell
+        // se escriben tal cual en cmd, donde la comilla simple no agrupa.
+        let actions = get_install_actions(&contexto("windows"), &t());
+        let migrate = buscar(&actions, "framework-golang-migrate");
+        assert!(migrate.command.contains("-tags postgres,mysql,sqlite3 "));
+        // Dentro de comillas dobles la simple es un carácter más (el marcador
+        // de pyreadline3); fuera de ellas, cmd no la entiende.
+        let single_quote_outside_double = |command: &str| {
+            let mut inside_double = false;
+            command.chars().any(|character| {
+                if character == '"' {
+                    inside_double = !inside_double;
+                }
+                character == '\'' && !inside_double
+            })
+        };
+        for action in actions
+            .iter()
+            .filter(|action| action.shell.as_deref() != Some("powershell"))
+            .filter(|action| !action.command.contains("powershell"))
+        {
+            assert!(
+                !single_quote_outside_double(&action.command),
+                "{}: {}",
+                action.id,
+                action.command
+            );
+        }
+    }
+
+    #[test]
+    fn go_install_nombra_el_ejecutable_sin_el_sufijo_de_version() {
+        assert_eq!(
+            go_binary_name("github.com/goreleaser/goreleaser/v2"),
+            Some("goreleaser")
+        );
+        assert_eq!(
+            go_binary_name("github.com/golang-migrate/migrate/v4/cmd/migrate"),
+            Some("migrate")
+        );
+        assert_eq!(go_binary_name("golang.org/x/tools/gopls"), Some("gopls"));
+        assert_eq!(go_binary_name("example.com/v2"), Some("example.com"));
+        assert_eq!(go_binary_name("github.com/a/vtool"), Some("vtool"));
+        let actions = get_install_actions(&contexto("windows"), &t());
+        assert_eq!(
+            buscar(&actions, "framework-goreleaser")
+                .check_cmd
+                .as_deref(),
+            Some("ecosystem:path|go|goreleaser")
+        );
+    }
+
+    #[test]
+    fn swift_deja_mimalloc_sin_redireccion_al_instalar() {
+        // 28-11: `swift --version` salía con 0xC0000142 en Windows 11 24H2.
+        let actions = get_install_actions(&contexto("windows"), &t());
+        let swift = buscar(&actions, "winget-swift");
+        assert!(swift.command.contains("Swift.Toolchain"));
+        assert!(
+            swift.command.ends_with(SWIFT_MIMALLOC_SETUP),
+            "{}",
+            swift.command
+        );
+        assert!(SWIFT_MIMALLOC_SETUP
+            .contains("SetEnvironmentVariable('MIMALLOC_DISABLE_REDIRECT', '1', 'User')"));
+    }
+
+    #[test]
+    fn cabal_trae_el_indice_de_hackage_antes_de_instalar() {
+        // 28-11: «The package list for 'hackage.haskell.org' does not exist».
+        let actions = get_install_actions(&contexto("windows"), &t());
+        let hlint = buscar(&actions, "framework-cabal-hlint");
+        // 29-11: en Windows, además, su carpeta de programas va al PATH (hlint
+        // quedaba en C:\cabal\bin, fuera del PATH) y «Actualizar» puede pisar
+        // el ejecutable ya instalado.
+        assert_eq!(
+            hlint.command,
+            format!("cabal update && cabal install --overwrite-policy=always hlint{CABAL_INSTALLDIR_ON_PATH}")
+        );
+        assert_eq!(
+            hlint.check_cmd.as_deref(),
+            Some("ecosystem:cabal|cabal|hlint")
+        );
+        assert_eq!(hlint.requires_cmd.as_deref(), Some("cabal"));
+        assert_eq!(
+            buscar(&actions, "framework-cabal-hlint-update").command,
+            hlint.command
+        );
+        assert!(CABAL_INSTALLDIR_ON_PATH.contains("cabal path --installdir"));
+        // Por cmd: nada que cmd pueda expandir o cortar dentro de la orden.
+        assert!(!CABAL_INSTALLDIR_ON_PATH.contains('%'));
+        assert_eq!(CABAL_INSTALLDIR_ON_PATH.matches('"').count(), 2);
+        let linux = get_install_actions(&contexto("linux"), &t());
+        assert_eq!(
+            buscar(&linux, "framework-cabal-hlint").command,
+            "cabal update && cabal install --overwrite-policy=always hlint"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn la_carpeta_de_cabal_al_path_es_powershell_valido() {
+        let script = CABAL_INSTALLDIR_ON_PATH
+            .split_once("-Command \"")
+            .unwrap()
+            .1
+            .trim_end_matches('"');
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("$null = [ScriptBlock]::Create(@'\n{script}\n'@); 'ok'"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("ok"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn hls_en_windows_viene_ya_compilado_de_ghcup() {
+        // 29-11: `cabal install haskell-language-server` fallaba con Cabal-7125
+        // (rutas de más de 260 caracteres en sus datos de prueba).
+        let windows = get_install_actions(&contexto("windows"), &t());
+        let hls = buscar(&windows, "framework-cabal-hls");
+        assert_eq!(hls.command, "ghcup install hls");
+        assert_eq!(hls.check_cmd.as_deref(), Some(GHCUP_HLS_DETECT));
+        assert_eq!(hls.requires_cmd.as_deref(), Some("ghcup"));
+        let update = buscar(&windows, "framework-cabal-hls-update");
+        assert_eq!(update.command, "ghcup install hls");
+        assert_eq!(update.requires_cmd.as_deref(), Some(GHCUP_HLS_DETECT));
+        // Se quita con GHCup, como se puso (15-12: «pon y quita»).
+        let remove = buscar(&windows, "framework-cabal-hls-uninstall");
+        assert_eq!(remove.command, GHCUP_HLS_REMOVE);
+        assert_eq!(remove.shell.as_deref(), Some("powershell"));
+        assert_eq!(remove.requires_cmd.as_deref(), Some(GHCUP_HLS_DETECT));
+        let linux = get_install_actions(&contexto("linux"), &t());
+        assert_eq!(
+            buscar(&linux, "framework-cabal-hls").command,
+            "cabal update && cabal install --overwrite-policy=always haskell-language-server"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn la_sonda_de_hls_es_powershell_valido() {
+        let script = GHCUP_HLS_DETECT.strip_prefix("powershell:").unwrap();
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("$null = [ScriptBlock]::Create(@'\n{script}\n'@); 'ok'"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("ok"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn las_herramientas_de_dotnet_van_sin_pines_con_el_sdk_10() {
+        // 29-11: con el SDK 8, dotnet-ef 11, CSharpier 1.4, Paket 12 y ASP.NET
+        // Code Generator 10 fallaban con «DotnetToolSettings.xml no se
+        // encontró en el paquete»; con el SDK 10, las últimas valen todas.
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for (id, package) in [
+            ("framework-dotnet-ef", "dotnet-ef"),
+            (
+                "framework-aspnet-codegenerator",
+                "dotnet-aspnet-codegenerator",
+            ),
+            ("framework-csharpier", "csharpier"),
+            ("framework-nswag", "NSwag.ConsoleCore"),
+            ("framework-paket", "paket"),
+        ] {
+            let install = buscar(&actions, id);
+            assert_eq!(
+                install.command,
+                format!("dotnet tool install --global {package}")
+            );
+            assert_eq!(
+                install.subgroup.as_deref(),
+                Some(".NET · herramientas y frameworks")
+            );
+            assert_eq!(install.requires_cmd.as_deref(), Some("dotnet"));
+            let probe = format!("ecosystem:dotnet|dotnet|{package}");
+            assert_eq!(install.check_cmd.as_deref(), Some(probe.as_str()));
+            assert_eq!(
+                buscar(&actions, &format!("{id}-update")).command,
+                format!("dotnet tool update --global {package}")
+            );
+            assert_eq!(
+                buscar(&actions, &format!("{id}-uninstall")).command,
+                format!("dotnet tool uninstall --global {package}")
+            );
+        }
+        // En ningún sitio queda una versión fijada.
+        assert!(!actions
+            .iter()
+            .any(|action| action.command.starts_with("dotnet tool")
+                && action.command.contains("--version")));
+    }
+
+    #[test]
+    fn mix_instala_sin_preguntar_y_su_sonda_ignora_las_opciones() {
+        // 28-11: Phoenix se quedó esperando «Do you trust…? [Yn]».
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for (id, package) in [
+            ("framework-phoenix", "phx_new"),
+            ("framework-credo", "credo"),
+            ("framework-ex-doc", "ex_doc"),
+            ("framework-nerves", "nerves_bootstrap"),
+        ] {
+            let action = buscar(&actions, id);
+            assert!(
+                action.command.ends_with(" --force"),
+                "{id}: {}",
+                action.command
+            );
+            assert_eq!(
+                action.check_cmd.as_deref(),
+                Some(format!("ecosystem:mix|mix|{package}").as_str()),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn el_sdk_de_dotnet_no_se_da_por_instalado_con_solo_los_runtimes() {
+        // 28-11: con los runtimes de .NET y sin SDK, `winget-dotnet` salía
+        // instalado y las herramientas de dotnet fallaban.
+        let actions = get_install_actions(&contexto("windows"), &t());
+        let dotnet = buscar(&actions, "winget-dotnet");
+        assert_eq!(dotnet.check_cmd.as_deref(), Some(DOTNET_SDK_DETECT));
+        assert!(DOTNET_SDK_DETECT.contains("--list-sdks"));
+        // 29-11: el 10 o posterior, el que piden las herramientas del catálogo.
+        assert!(dotnet.command.contains("Microsoft.DotNet.SDK.10"));
+        assert!(DOTNET_SDK_DETECT.contains("-ge 10"));
+        let linux = get_install_actions(&contexto("linux"), &t());
+        assert!(buscar(&linux, "pkg-dotnet-sdk")
+            .command
+            .contains("dotnet-sdk-10.0"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn la_sonda_del_sdk_de_dotnet_es_powershell_valido() {
+        let script = DOTNET_SDK_DETECT.strip_prefix("powershell:").unwrap();
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("$null = [ScriptBlock]::Create(@'\n{script}\n'@); 'ok'"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("ok"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn diesel_en_windows_no_pide_las_bibliotecas_de_mysql_ni_postgres() {
+        // 28-11: «Did not find a compatible version of libmysqlclient».
+        let windows = get_install_actions(&contexto("windows"), &t());
+        let diesel = buscar(&windows, "framework-diesel-cli");
+        assert!(diesel.command.contains(
+            "cargo install --verbose diesel_cli --no-default-features --features sqlite-bundled"
+        ));
+        assert!(diesel
+            .hint
+            .as_deref()
+            .unwrap_or_default()
+            .contains("PQ_LIB_DIR"));
+        let linux = get_install_actions(&contexto("linux"), &t());
+        assert!(!buscar(&linux, "framework-diesel-cli")
+            .command
+            .contains("--no-default-features"));
+    }
+
+    #[test]
     fn los_frameworks_declaran_su_sonda_y_ciclo_de_vida() {
         let actions = get_install_actions(&contexto("linux"), &t());
         let django = buscar(&actions, "framework-django");
@@ -8083,33 +9823,6 @@ exit 0
                 .as_deref(),
             Some("Django")
         );
-    }
-
-    #[test]
-    fn paket_usa_una_version_con_manifiesto_compatible_con_dotnet_8() {
-        let actions = get_install_actions(&contexto("windows"), &t());
-        let codegen = buscar(&actions, "framework-aspnet-codegenerator");
-        assert!(
-            codegen
-                .command
-                .ends_with("dotnet-aspnet-codegenerator --version 8.0.23"),
-            "{}",
-            codegen.command
-        );
-        let paket = buscar(&actions, "framework-paket");
-        assert_eq!(
-            paket.command,
-            "dotnet tool install --global paket --version 9.0.2"
-        );
-        assert_eq!(
-            paket.subgroup.as_deref(),
-            Some(".NET · herramientas y frameworks")
-        );
-        assert_eq!(
-            paket.check_cmd.as_deref(),
-            Some("ecosystem:dotnet|dotnet|paket")
-        );
-        assert!(paket.requires_cmd.as_deref() == Some("dotnet"));
     }
 
     #[test]
@@ -8252,6 +9965,124 @@ exit 0
                 "falta la familia representativa {id}"
             );
         }
+    }
+
+    #[test]
+    fn auditoria_lo_que_se_pone_se_puede_quitar() {
+        let mut huecos = Vec::new();
+        for platform in ["windows", "linux", "macos"] {
+            let context = InstallContext {
+                wsl: (platform == "windows").then(|| WslContext {
+                    available: true,
+                    installed: vec![distro("Ubuntu", "apt")],
+                    online: vec![OnlineDistro {
+                        name: "Debian".to_string(),
+                        friendly_name: "Debian GNU/Linux".to_string(),
+                    }],
+                }),
+                pkg_manager: (platform == "linux").then(|| "apt".to_string()),
+                ..contexto(platform)
+            };
+            let actions = get_install_actions(&context, &t());
+            if platform == "windows" {
+                let quitar = buscar(&actions, "wsl-ubuntu-unregister");
+                assert_eq!(quitar.command, "wsl.exe --unregister 'Ubuntu'");
+                assert_eq!(quitar.verb.as_deref(), Some("Desinstalar"));
+                let desactivar = buscar(&actions, "wsl-disable");
+                assert!(desactivar
+                    .command
+                    .contains("Microsoft-Windows-Subsystem-Linux"));
+                assert!(desactivar.admin);
+                for id in [
+                    "windows-hyperv-disable",
+                    "windows-vmp-disable",
+                    "windows-sandbox-disable",
+                ] {
+                    assert!(
+                        buscar(&actions, id)
+                            .command
+                            .contains("Disable-WindowsOptionalFeature"),
+                        "{id}"
+                    );
+                }
+                assert!(buscar(&actions, "windows-ghcup-uninstall")
+                    .command
+                    .contains("& $path nuke"));
+                let go = buscar(&actions, "framework-gopls-uninstall");
+                assert_eq!(go.shell.as_deref(), Some("powershell"));
+                assert!(go.command.contains("go env GOBIN") && go.command.contains("'gopls'"));
+                assert_eq!(
+                    buscar(&actions, "framework-phoenix-uninstall").command,
+                    "mix archive.uninstall phx_new --force"
+                );
+                assert_eq!(
+                    buscar(&actions, "framework-credo-uninstall").command,
+                    "mix escript.uninstall credo --force"
+                );
+                assert!(buscar(&actions, "framework-cabal-hls-uninstall")
+                    .command
+                    .contains("rm hls"));
+                assert!(buscar(&actions, "editor-zed-win-uninstall")
+                    .command
+                    .contains("ZedIndustries.Zed"));
+            }
+            if platform == "linux" {
+                let go = buscar(&actions, "framework-gopls-uninstall");
+                assert!(go.shell.is_none());
+                assert!(go.command.starts_with("sh -c '") && go.command.contains("/gopls;"));
+                let hls = buscar(&actions, "framework-cabal-hls-uninstall");
+                assert!(hls.command.contains("/haskell-language-server*;"));
+                assert_eq!(
+                    buscar(&actions, "editor-helix-uninstall").command,
+                    "sudo apt remove -y helix"
+                );
+            }
+            for action in &actions {
+                let pone = matches!(
+                    action.verb.as_deref(),
+                    None | Some("Instalar") | Some("Activar")
+                ) && (action.check_cmd.is_some() || action.installed == Some(false));
+                // Dentro de una distro, la sonda decide: lo que falta trae
+                // «Instalar» y lo que está, «Desinstalar» (lo prueba
+                // `wsl_tool_actions`); aquí la distro de prueba no tiene nada.
+                let dentro_de_una_distro = action.id.starts_with("wsl-")
+                    && action.installed == Some(false)
+                    && action.subgroup.as_deref() != Some("Distribuciones disponibles");
+                // Una distro instalada pasa a su propio apartado, con su
+                // «Desinstalar» (`wsl --unregister`): se comprueba con Ubuntu.
+                let distro_disponible = action.id.starts_with("wsl-distro-");
+                // Preparar OTP instala la parte de Erlang que necesita Mix: se
+                // va con Erlang/Elixir, no por separado (quitarla rompería Elixir).
+                let dependencia = action.id == "pkg-elixir-otp";
+                if !pone || dentro_de_una_distro || distro_disponible || dependencia {
+                    continue;
+                }
+                let quita = actions.iter().any(|other| {
+                    other.subgroup == action.subgroup
+                        && other.group == action.group
+                        && (action.subgroup_item.is_none()
+                            || other.subgroup_item == action.subgroup_item)
+                        && matches!(
+                            other.verb.as_deref(),
+                            Some("Desinstalar") | Some("Desactivar")
+                        )
+                });
+                if !quita {
+                    huecos.push(format!(
+                        "{platform}: {} [{} › {}]",
+                        action.id,
+                        action.group,
+                        action.subgroup.as_deref().unwrap_or("-")
+                    ));
+                }
+            }
+        }
+        assert!(
+            huecos.is_empty(),
+            "{} sin quitar:\n{}",
+            huecos.len(),
+            huecos.join("\n")
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
     // a los eventos del pty: una sola vez para toda la app, no una por pestaña.
 
     import { onMount, tick, untrack } from "svelte";
-    import { latestProfile, preferencesFingerprint, shouldOfferProfileUpdate } from "./lib/profile-update";
+    import { fingerprintDiff, fingerprintWhenSettled, latestProfile, preferencesFingerprint, shouldOfferProfileUpdate } from "./lib/profile-update";
     import type { UnlistenFn } from "@tauri-apps/api/event";
     import type { AgentControlRequest, ImportableRepository, PackageUpdateStatus, Preferences, ProfileStatus, ShellAssistStatus, UpdateStatus } from "./lib/types";
     import { DISMISSED_PACKAGE_UPDATE_KEY, DISMISSED_UPDATE_KEY } from "./lib/notices";
@@ -11,6 +11,7 @@
     import * as api from "./lib/api";
     import { app } from "./lib/appState.svelte";
     import type { PaletteAppAction, PaletteEntry } from "./lib/command-palette";
+    import { formatShortcut } from "./lib/command-palette";
     import { panels } from "./lib/panels.svelte";
     import * as perf from "./lib/performance";
     import { goToTabIndex, matchesPaneShortcut, matchesShortcut } from "./lib/shortcuts";
@@ -100,7 +101,7 @@
     // justo después de «Guardar en el perfil actual»).
     let profileUpdateCheck = 0;
     let profileSavedFingerprint = '';
-    let settingsFingerprint = '';
+    let settingsFingerprint: Promise<string> | null = null;
     // La guía de primeros pasos (21-11): sale sola una vez cargados los
     // ajustes, y mientras se ve los avisos de abajo esperan (CSS en <main>).
     let firstStepsActive = $state(false);
@@ -110,7 +111,7 @@
         const info = app.appInfo;
         if (firstStepsConsidered || !preferences || !info) return;
         firstStepsConsidered = true;
-        if (shouldAutoShowFirstSteps(preferences.showFirstSteps, Boolean(info.e2eTesting))) {
+        if (shouldAutoShowFirstSteps(preferences.showFirstSteps, Boolean(info.e2eTesting), Boolean(info.e2eFirstSteps))) {
             untrack(() => (firstStepsActive = true));
         }
     });
@@ -118,15 +119,20 @@
         const open = panels.open === 'settings';
         untrack(() => {
             if (open) {
-                settingsFingerprint = preferencesFingerprint(app.preferences);
                 profileUpdateOffer = null;
                 // Una comprobación de un cierre anterior que aún no acabó ya
                 // no vale: sacaría el aviso con Ajustes abierto (build 78).
                 profileUpdateCheck += 1;
+                // La foto «de antes» es lo guardado cuando acaben los guardados
+                // ya encolados, los de la sesión anterior incluidos (se mandan
+                // al cerrar). Es una promesa: si Ajustes se cierra antes de que
+                // acaben, la comprobación la espera (builds 120-122).
+                settingsFingerprint = fingerprintWhenSettled(app.preferencesQueuedSoFar(), () => preferencesFingerprint(app.preferences));
             } else if (settingsFingerprint) {
                 const before = settingsFingerprint;
-                settingsFingerprint = '';
-                considerProfileUpdate(before);
+                settingsFingerprint = null;
+                // Lo que Ajustes aún tenía por guardar sale ya hacia la cola.
+                considerProfileUpdate(before, settings?.flushPendingSave() ?? Promise.resolve());
             }
         });
     });
@@ -412,22 +418,52 @@
      *  guardarlo. Se espera un momento y luego a que acabe de guardarse el
      *  último cambio: con el equipo cargado guardar tardó 6,6 s y el aviso no
      *  salía (larga 81, 21-11). */
-    function considerProfileUpdate(before: string): void {
+    function considerProfileUpdate(beforeSettled: Promise<string>, flushed: Promise<void>): void {
         const check = ++profileUpdateCheck;
         const current = () => check === profileUpdateCheck && panels.open !== 'settings';
+        let before = '';
+        // Por qué sale o no el aviso, en el registro (09-12: en las builds
+        // 120-122 no salía a veces y desde fuera no se veía por qué).
+        const report = (reason: string, after = '') => perf.mark('profile.update.check', {
+            reason,
+            changed: after ? fingerprintDiff(before, after).join(',').slice(0, 300) : '',
+            savedInProfile: Boolean(after) && after === profileSavedFingerprint,
+        });
         setTimeout(async () => {
+            before = await beforeSettled;
+            // Lo último de Ajustes ya va en la cola; luego, que acabe todo.
+            await flushed.catch(() => undefined);
             await app.preferencesSettled();
-            if (!current() || app.preferences?.offerProfileUpdate === false) return;
+            if (!current()) {
+                report(panels.open === 'settings' ? 'ajustes-abierto' : 'otra-comprobacion');
+                return;
+            }
+            if (app.preferences?.offerProfileUpdate === false) {
+                report('apagado');
+                return;
+            }
             const after = preferencesFingerprint(app.preferences);
             // Lo que ya está guardado en el perfil no se vuelve a ofrecer.
-            if (before === after || after === profileSavedFingerprint) return;
+            if (before === after || after === profileSavedFingerprint) {
+                report(before === after ? 'sin-cambios' : 'ya-en-el-perfil', after);
+                return;
+            }
             void api.profileStatus()
                 .then((status) => {
-                    if (!current()) return;
-                    const latest = latestProfile(status.profiles);
-                    if (latest && shouldOfferProfileUpdate(before, after, status.profiles, app.preferences?.offerProfileUpdate !== false)) {
+                    if (!current()) {
+                        report('otra-comprobacion', after);
+                        return;
+                    }
+                    // El perfil automático ya lleva lo último: el aviso solo
+                    // cuenta los perfiles del usuario (16-12).
+                    const own = status.profiles.filter((profile) => !profile.auto);
+                    const latest = latestProfile(own);
+                    if (latest && shouldOfferProfileUpdate(before, after, own, app.preferences?.offerProfileUpdate !== false)) {
                         profileUpdateError = '';
                         profileUpdateOffer = { name: latest.name, path: latest.path };
+                        report('ofrecido', after);
+                    } else {
+                        report('sin-perfil', after);
                     }
                 })
                 .catch(() => {});
@@ -439,6 +475,9 @@
         profileUpdateSaving = true;
         profileUpdateError = '';
         try {
+            // El perfil se escribe con lo que tenga el backend: que no falte
+            // ningún guardado aún en la cola (09-12).
+            await app.preferencesSettled();
             const result = mode === 'current'
                 ? await api.updateProfile(profileUpdateOffer.path)
                 : await api.saveProfileNow();
@@ -860,6 +899,10 @@
                 panels.close();
                 openFirstSteps();
                 return null;
+            case 'openAdvancedGuide':
+                panels.close();
+                openFirstSteps('advanced');
+                return null;
             case 'toggleTerminalOnly':
                 if (!preferences) return null;
                 panels.close();
@@ -1103,7 +1146,7 @@
         };
         window.addEventListener('winslim:open-settings', openSettingsFromTerminal);
         const openPanelFromTerminal = (event: Event) => {
-            const detail = (event as CustomEvent<{ panel?: string; query?: string }>).detail;
+            const detail = (event as CustomEvent<{ panel?: string; query?: string; section?: string }>).detail;
             const panel = detail?.panel;
             if (panel === 'deps') {
                 if (detail?.query) panels.depsQuery = detail.query;
@@ -1117,7 +1160,11 @@
                 void loadScripts();
             } else if (panel === 'settings') {
                 panels.show('settings');
-                void loadSettings();
+                // La guía avanzada abre Ajustes en la pestaña de la que habla.
+                const section = detail?.section;
+                void loadSettings().then(() => {
+                    if (section) settings?.showSection(section);
+                });
             } else if (panel === 'store') {
                 panels.show('store');
                 void loadStore();
@@ -1329,6 +1376,9 @@
                 if (request.confirm && !controlAllowedForSession) controlQueue = [...controlQueue, request];
                 else void runControl(request);
             }),
+
+            // Una pestaña que pidió otro programa (`wterminal open`, 11-12).
+            api.onExternalOpen((event) => void app.adoptTab(event.tabId, true)),
 
             api.onCommandNotFound((event) => {
                 // «No volver a mostrar» del aviso lo apaga (17-11).
@@ -1554,7 +1604,7 @@
                               "terminal.terminalOnlyGuide",
                               "Modo de pantalla limpia · Atajo: {shortcut} para volver al modo normal · Cambia el atajo en Ajustes.",
                           )
-                          .replace("{shortcut}", app.preferences.shortcutToggleTerminalOnly)
+                          .replace("{shortcut}", formatShortcut(app.preferences.shortcutToggleTerminalOnly))
                     : app.t("terminal.terminalOnlyGuideNoShortcut", "Modo de pantalla limpia · Sin atajo para volver al modo normal · Escribe :settings en la terminal para asignar uno o desactivar el modo.")}</span>
             <div class="terminal-only-guide-actions">
                 <button
@@ -1989,8 +2039,11 @@
     {/if}
     {#if settingsMounted}
         <SettingsPanel bind:this={settings} />
-        <FirstSteps bind:active={firstStepsActive} />
     {/if}
+    <!-- Siempre montada, no con Ajustes (04-12): dentro de `settingsMounted`
+         la guía del primer arranque no salía hasta abrir Ajustes, y la paleta
+         tampoco la abría. Sin activar no pinta nada. -->
+    <FirstSteps bind:active={firstStepsActive} />
     {#if storeMounted}
         <StorePanel bind:this={store} />
     {/if}

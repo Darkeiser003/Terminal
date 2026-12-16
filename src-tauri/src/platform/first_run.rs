@@ -6,7 +6,8 @@
 //!   `wterminal://`. Cada usuario lo aplica una vez, en su primer arranque; lo
 //!   aplicado se apunta en sus datos (la carpeta del programa es de solo
 //!   lectura para él). Sin el archivo (instalación silenciosa, portable o
-//!   actualización) queda lo de fábrica: el PATH se añade solo y el menú no.
+//!   actualización) queda lo de fábrica: el PATH y los menús se añaden solos
+//!   (los menús, desde el 04-12; antes no).
 //!   Desinstalar borra el archivo (`hooks.nsh`) y lo apuntado
 //!   ([`forget_applied`]).
 //! - **Desinstalar** ([`uninstall_report`]): el desinstalador pregunta cuánto
@@ -33,6 +34,11 @@ pub struct FirstRun {
     pub version: u32,
     pub path: bool,
     pub explorer: bool,
+    /// WTerminal como terminal predeterminada de Windows (15-12). De fábrica
+    /// (sin el archivo, en silencio o en el portable) está apagada: la
+    /// casilla del instalador sale marcada y la enciende.
+    #[serde(default, rename = "defaultTerminal")]
+    pub default_terminal: bool,
 }
 
 pub fn parse_first_run(text: &str) -> Option<FirstRun> {
@@ -46,11 +52,12 @@ pub fn parse_first_run(text: &str) -> Option<FirstRun> {
 pub struct FirstRunPlan {
     pub path: Option<bool>,
     pub explorer: Option<bool>,
+    pub default_terminal: Option<bool>,
 }
 
 /// La primera vez (`reapply = false`) basta con lo que no es de fábrica:
-/// quitar del PATH (la app se añade sola si no se le dice lo contrario) y
-/// activar el menú del Explorador (apagado de fábrica). Si ya se había
+/// quitar del PATH o los menús del Explorador (los dos se activan solos si no
+/// se dice lo contrario; los menús, desde el 04-12). Si ya se había
 /// aplicado otro `first-run.json` (reinstalación con otras casillas), se
 /// aplica en los dos sentidos: marcar el PATH tiene que volver a añadirlo
 /// aunque la vez anterior se guardara «desactivado», y desmarcar el Explorador
@@ -60,11 +67,14 @@ pub fn plan(choice: FirstRun, reapply: bool) -> FirstRunPlan {
         FirstRunPlan {
             path: Some(choice.path),
             explorer: Some(choice.explorer),
+            default_terminal: Some(choice.default_terminal),
         }
     } else {
         FirstRunPlan {
             path: (!choice.path).then_some(false),
-            explorer: choice.explorer.then_some(true),
+            explorer: (!choice.explorer).then_some(false),
+            // Al revés que los otros: de fábrica está apagada.
+            default_terminal: choice.default_terminal.then_some(true),
         }
     }
 }
@@ -140,6 +150,14 @@ pub fn apply() {
             );
         }
     }
+    if let Some(enabled) = plan.default_terminal {
+        if let Err(error) = super::default_terminal::set_enabled(enabled) {
+            log_warn!(
+                "No se pudo aplicar la terminal predeterminada (primer arranque)",
+                serde_json::json!({ "enabled": enabled, "error": error })
+            );
+        }
+    }
     if let Some(parent) = marker.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -149,6 +167,7 @@ pub fn apply() {
         serde_json::json!({
             "path": choice.path,
             "explorer": choice.explorer,
+            "defaultTerminal": choice.default_terminal,
             "reapply": previous.is_some()
         })
     );
@@ -584,24 +603,45 @@ fn protected_dirs(root: &Path) -> Vec<PathBuf> {
     protected
 }
 
-/// Escribe el informe en `path` en UTF-16 con BOM (lo que lee bien
-/// `ReadINIStr` con rutas que no son ASCII) y devuelve el código de salida.
-pub fn uninstall_report(path: &Path) -> i32 {
+/// La carpeta propia en uso, lo que haría con ella «Borrar la carpeta propia»
+/// y si la casilla se ofrece. Lo comparten el informe del desinstalador y la
+/// limpieza previa (`store_deletions`), para que decidan lo mismo.
+fn current_store_plan() -> (PathBuf, Option<(StorePlan, bool)>) {
     let preferences = crate::preferences::current();
     crate::toolchain_store::sync_layout(&preferences);
     let default_root = crate::toolchain_store::default_root();
     let root = crate::toolchain_store::effective_root(true, &preferences.toolchain_store_dir)
         .unwrap_or_else(|| default_root.clone());
+    let plan = root.is_dir().then(|| {
+        let plan = store_plan(&root, &adopted_categories(), &protected_dirs(&root));
+        let nothing_stays = plan.kept.is_empty() && plan.foreign.is_empty();
+        let deletable = store_is_ours(&root, &default_root, &profile_dirs(), &plan)
+            && (!plan.delete.is_empty() || nothing_stays);
+        (plan, deletable)
+    });
+    (root, plan)
+}
+
+/// Lo que «Borrar la carpeta propia» se lleva: las subcarpetas que el informe
+/// marca como borrables (`[delete] <nombre>=1`). Con ellas decide la limpieza
+/// previa qué herramientas quitar del entorno del usuario; lo demás se queda.
+pub fn store_deletions() -> Vec<PathBuf> {
+    match current_store_plan() {
+        (root, Some((plan, true))) => plan.delete.iter().map(|name| root.join(name)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Escribe el informe en `path` en UTF-16 con BOM (lo que lee bien
+/// `ReadINIStr` con rutas que no son ASCII) y devuelve el código de salida.
+pub fn uninstall_report(path: &Path) -> i32 {
+    let (root, plan) = current_store_plan();
     let local = dirs::data_local_dir().map(|dir| dir.join("WTerminal"));
     let keep = local
         .as_deref()
         .map(|local| data_keep(local, &root))
         .unwrap_or_default();
-    let store = root.is_dir().then(|| {
-        let mut plan = store_plan(&root, &adopted_categories(), &protected_dirs(&root));
-        let nothing_stays = plan.kept.is_empty() && plan.foreign.is_empty();
-        let deletable = store_is_ours(&root, &default_root, &profile_dirs(), &plan)
-            && (!plan.delete.is_empty() || nothing_stays);
+    let store = plan.map(|(mut plan, deletable)| {
         if deletable {
             measure_plan(&root, &mut plan);
         }
@@ -663,15 +703,28 @@ mod tests {
             plan(choice, false),
             FirstRunPlan {
                 path: Some(false),
-                explorer: Some(true)
+                explorer: None,
+                default_terminal: None
             }
         );
-        let defaults = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":false}").unwrap();
+        // 04-12: los menús del Explorador vienen encendidos de fábrica, como
+        // el PATH; lo único que cambia la primera vez es desmarcar algo.
+        let defaults = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":true}").unwrap();
         assert_eq!(
             plan(defaults, false),
             FirstRunPlan {
                 path: None,
-                explorer: None
+                explorer: None,
+                default_terminal: None
+            }
+        );
+        let no_menus = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":false}").unwrap();
+        assert_eq!(
+            plan(no_menus, false),
+            FirstRunPlan {
+                path: None,
+                explorer: Some(false),
+                default_terminal: None
             }
         );
         assert!(parse_first_run("{\"version\":2,\"path\":true,\"explorer\":true}").is_none());
@@ -687,7 +740,8 @@ mod tests {
             plan(again, true),
             FirstRunPlan {
                 path: Some(true),
-                explorer: Some(false)
+                explorer: Some(false),
+                default_terminal: Some(false)
             }
         );
         let first = parse_first_run("{\"version\":1,\"path\":false,\"explorer\":true}").unwrap();
@@ -695,9 +749,26 @@ mod tests {
             plan(first, true),
             FirstRunPlan {
                 path: Some(false),
-                explorer: Some(true)
+                explorer: Some(true),
+                default_terminal: Some(false)
             }
         );
+    }
+
+    #[test]
+    fn la_terminal_predeterminada_solo_se_enciende_si_se_marca() {
+        // De fábrica (sin el campo, como los first-run.json de antes) apagada.
+        let old = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":true}").unwrap();
+        assert!(!old.default_terminal);
+        assert_eq!(plan(old, false).default_terminal, None);
+        // La casilla del instalador, marcada: se enciende la primera vez.
+        let marked = parse_first_run(
+            "{\"version\":1,\"path\":true,\"explorer\":true,\"defaultTerminal\":true}",
+        )
+        .unwrap();
+        assert_eq!(plan(marked, false).default_terminal, Some(true));
+        // Reinstalar desmarcándola la apaga.
+        assert_eq!(plan(old, true).default_terminal, Some(false));
     }
 
     #[test]

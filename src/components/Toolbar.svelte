@@ -4,7 +4,7 @@
     // proyectos y ajustes se añaden en las fases siguientes de la migración.
 
     import { app } from '../lib/appState.svelte';
-    import { environmentGroupLabel, environmentLabel } from '../lib/command-palette';
+    import { environmentGroupLabel, environmentLabel, keepShownOrder } from '../lib/command-palette';
     import { includesLocalized } from '../lib/localization';
     import { panels } from '../lib/panels.svelte';
     import type { Environment } from '../lib/types';
@@ -88,19 +88,28 @@
         await app.savePreferences({ language: langId });
     }
 
+    /** Ids de los entornos tal como estaban al abrir el menú (`null` cerrado).
+     *  Lo que el inventario publique con el menú abierto (WSL llega unos
+     *  segundos después que el resto) va al final, en grupos propios, y no
+     *  mueve la opción que el usuario está a punto de pulsar. Al volver a
+     *  abrirlo, todo en su grupo. */
+    let shownIds = $state<string[] | null>(null);
+
     /** Los entornos agrupados como los pinta el desplegable, en el orden en
      *  que llegaron del backend. No usamos el `<select>` nativo: WebKitGTK
      *  abre su lista a todo el ancho de la ventana y no permite darle una
      *  apariencia coherente con el resto de la aplicación. */
     const grouped = $derived.by(() => {
-        const groups = new Map<string, Environment[]>();
+        const groups = new Map<string, { group: string; envs: Environment[] }>();
         const needle = envQuery.trim();
-        for (const env of app.environments) {
+        const shown = shownIds ? new Set(shownIds) : null;
+        for (const env of keepShownOrder(app.environments, (item) => item.id, shownIds)) {
             if (needle && ![env.label, env.language ?? '', env.group]
                 .some((text) => includesLocalized(text, needle, app.catalog.language))) continue;
-            const list = groups.get(env.group);
-            if (list) list.push(env);
-            else groups.set(env.group, [env]);
+            const key = shown && !shown.has(env.id) ? `${env.group}\u0000nuevos` : env.group;
+            const section = groups.get(key);
+            if (section) section.envs.push(env);
+            else groups.set(key, { group: env.group, envs: [env] });
         }
         return [...groups.entries()];
     });
@@ -157,6 +166,7 @@
                 type="button"
                 class="env-select"
                 class:open={envMenuOpen}
+                data-inventory={app.inventory ? 'detected' : 'quick'}
                 disabled={!app.environmentsLoaded || !app.activeTabId || switchingTabId !== null}
                 aria-haspopup="listbox"
                 aria-expanded={envMenuOpen}
@@ -168,6 +178,7 @@
                     event.stopPropagation();
                     langMenuOpen = false;
                     envMenuOpen = !envMenuOpen;
+                    shownIds = envMenuOpen ? app.environments.map((environment) => environment.id) : null;
                 }}
             >
                 <span class="env-current">{currentEnvironmentLabel}</span>
@@ -193,7 +204,7 @@
                         <span aria-hidden="true">⌕</span>
                         <input bind:value={envQuery} placeholder={app.t('env.search', 'Buscar shell o REPL…')} autocomplete="off" />
                     </label>
-                    {#each grouped as [group, envs] (group)}
+                    {#each grouped as [key, { group, envs }] (key)}
                         <section class="env-group">
                             <div class="env-group-title">{translateGroup(group)}</div>
                             {#each envs as environment (environment.id)}
@@ -632,7 +643,7 @@
 
     .env-status.available {
         background: var(--online);
-        box-shadow: 0 0 0 2px rgba(84, 214, 176, 0.1);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--online) 10%, transparent);
     }
 
     .env-copy {
