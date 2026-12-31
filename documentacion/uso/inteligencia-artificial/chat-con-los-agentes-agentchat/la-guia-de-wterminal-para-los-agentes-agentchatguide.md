@@ -92,7 +92,7 @@ gestione la terminal lo máximo posible»). `src-tauri/src/app/agent_control.rs`
 
 | Orden | Qué hace | ¿Pide permiso? |
 |---|---|---|
-| `wterminal --ctl :panes 2`, `:panel deps`, `:theme …`, `:terminal font-size 14` | cualquier orden interna | no |
+| `wterminal --ctl :panes 2`, `:panel deps`, `:style …`, `:theme …`, `:terminal font-size 14` | cualquier orden interna | no |
 | `wterminal --ctl :shell pwsh`, `:repl python` | cambia la shell de una pestaña o abre un REPL | no |
 | `wterminal --ctl :set list`, `:set <ajuste>` | enseña ajustes | no |
 | `wterminal --ctl :set <ajuste> <valor>` | cambia un ajuste | sí |
@@ -116,7 +116,7 @@ gestione la terminal lo máximo posible»). `src-tauri/src/app/agent_control.rs`
   hasta 3 minutos.
 - **Nunca** (`BLOCKED_SETTINGS`): `agentChat`, `agentChatCanEdit`,
   `agentChatAllowBypass`, `agentChatGuide`, `agentTabGuide`, `agentControl`,
-  `aiKeyOffer`, `startAsAdmin`, `terminalAdminByDefault`,
+  `aiKeyOffer`, `startAsAdmin`,
   `terminalLinksConfirm` y `offerGsudo`: una IA no puede darse más permisos ni
   bajar la seguridad.
 - La guía lo explica (`--agent-guide control`), y el resumen del chat y el de

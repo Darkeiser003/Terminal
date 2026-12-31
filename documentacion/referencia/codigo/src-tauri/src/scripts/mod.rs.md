@@ -13,8 +13,8 @@
 > son tres responsabilidades distintas: el catálogo de tipos, el recorrido del
 > disco y la construcción del comando.
 
-*Rust · 25 líneas*
+*Rust · 23 líneas*
 
 ## Relaciones
 
-**Lo usan:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md), [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
+**Lo usan:** [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/app/run_rule.rs`](../app/run_rule.rs.md), [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/scripts/runners/tests.rs`](runners/tests.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)

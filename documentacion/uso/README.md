@@ -13,7 +13,7 @@
 | [Instalación](instalacion/README.md) | Requisitos, compatibilidad, instalar, actualizar y desinstalar. |
 | [Pestañas y vista dividida](pestanas/README.md) | Pestañas, rejilla de terminales, menús y ciclo de vida. |
 | [Atajos de teclado](atajos/README.md) | Los 37 atajos, cómo se cambian, cómo se resuelven y los enlaces de la salida. |
-| [Paleta de comandos](paleta-de-comandos.md) | `Ctrl+Shift+P` (se cambia en `Ajustes › Atajos`, «Abrir la paleta de comandos») abre un buscador con todo lo que la aplicación ya sabe hacer. |
+| [Paleta de comandos](paleta-de-comandos.md) | `Ctrl+Shift+P` (se cambia en `Ajustes › Personalización › Atajos de teclado`, «Abrir la paleta de comandos») abre un buscador con todo lo que la aplicación ya sabe hacer. |
 | [Órdenes internas y alias](ordenes-y-alias/README.md) | Las órdenes `:`, los alias comunes, el banner y los créditos. |
 | [Marcas de orden](marcas-de-orden.md) | cmd, PowerShell y bash (Git Bash y WSL) marcan en su prompt dónde empieza y acaba cada orden con las secuencias OSC 133. |
 | [Entornos y shells](entornos-y-shells/README.md) | Shells, WSL, REPL, imágenes y permisos de administrador. |

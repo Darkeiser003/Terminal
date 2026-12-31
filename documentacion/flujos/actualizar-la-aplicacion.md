@@ -11,7 +11,7 @@
 2. Al pulsarlo, WTerminal descarga la versión nueva, la comprueba, la instala y
    se reinicia sola.
 3. También se puede mirar a mano: Entorno y dependencias o Ajustes ›
-   «Buscar actualizaciones».
+   Información › «Buscar actualizaciones».
 
 ## La cadena, paso a paso
 

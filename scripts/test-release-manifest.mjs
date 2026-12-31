@@ -53,14 +53,14 @@ try {
     assert.equal(await readFile(join(directory, 'SHA256SUMS.txt'), 'utf8'), manifest,
         'un intento incompleto no debe reemplazar el manifiesto anterior');
 
-    // Sin el portable de un solo archivo tampoco vale: el actualizador lo busca.
+    // El portable de un solo archivo solo va si se pidió: sin él, la publicación vale.
     await writeFile(join(directory, 'WTerminal-1.0.0-x64-setup.exe'), 'windows installer payload');
     await rm(join(directory, 'WTerminal-1.0.0-Portable.exe'));
     const noPortable = await run('--directory', directory);
-    assert.notEqual(noPortable.code, 0, 'debe rechazar una publicación sin el portable de un solo archivo');
-    assert.match(noPortable.stderr, /portable de un solo archivo/u);
+    assert.equal(noPortable.code, 0, noPortable.stderr);
+    assert.doesNotMatch(await readFile(join(directory, 'SHA256SUMS.txt'), 'utf8'), /Portable/u);
 
-    // Solo Windows: el AppImage deja de ser obligatorio; el portable, no.
+    // Solo Windows: el AppImage deja de ser obligatorio. El .exe único, si está, entra.
     await writeFile(join(directory, 'WTerminal-1.0.0-Portable.exe'), 'windows single-file payload');
     for (const name of ['LTerminal-1.0.0-x86_64.AppImage', 'LTerminal_1.0.0_amd64.deb', 'LTerminal-1.0.0-1.x86_64.rpm', 'LTerminal-Unpacked-1.0.0-x86_64.tar.gz']) {
         await rm(join(directory, name));

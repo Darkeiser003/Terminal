@@ -20,3 +20,5 @@ scripts concretos están en [Mapa de scripts y pruebas](../../arquitectura/mapa-
 | [La batería ampliada de las builds](la-bateria-ampliada-de-las-builds.md) | La build Linux ejecuta por defecto la batería ampliada. |
 | [La IA en las pruebas](la-ia-en-las-pruebas.md) | No se mandan mensajes a IA reales. |
 | [Idioma](idioma.md) | Cuando la Biblioteca escribe un script en la pestaña activa, WTerminal conserva su intérprete y argumentos originales, pero añade la variable de entorno… |
+| [La integración con Windows](la-integracion-con-windows.md) | Los menús, «Abrir con», el doble clic, la terminal predeterminada y el instalador, probados en el registro, en el Explorador de verdad y con la aplicación entera. |
+| [La suite GitHub](la-suite-github.md) | Las comprobaciones de GitHub, ensayadas en el PC antes del commit. |

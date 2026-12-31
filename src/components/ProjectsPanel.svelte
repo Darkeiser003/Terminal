@@ -18,7 +18,7 @@
     import * as api from '../lib/api';
     import { app } from '../lib/appState.svelte';
     import { panels } from '../lib/panels.svelte';
-    import type { GhRepositoryChange, GhResult, GhStatus, GhTerminalAction, LocalRepository, OwnRepository, ProjectsState, PublicRepository, Release } from '../lib/types';
+    import type { GhRepositoryChange, GhResult, GhStatus, GhTerminalAction, LocalRepository, OwnRepository, ProjectsState, PublicRepository, Release, ToolSuggestion } from '../lib/types';
     import GithubRepoManager from './GithubRepoManager.svelte';
     import Panel from './Panel.svelte';
 
@@ -250,9 +250,15 @@
                 : exploreVisible.length
     );
 
+    /** La herramienta que falta (`GitRunResult.suggestion`); las acciones de
+     *  archivo traen otra clase de sugerencia (abrir con…), que no cuenta. */
+    function isToolSuggestion(value: unknown): value is ToolSuggestion {
+        return typeof value === "object" && value !== null && typeof (value as ToolSuggestion).tool === "string" && typeof (value as ToolSuggestion).label === "string";
+    }
+
     async function act(
         fullName: string,
-        accion: () => Promise<{ ok: boolean; error?: string; tabId?: string; created?: boolean }>
+        accion: () => Promise<{ ok: boolean; error?: string; tabId?: string; created?: boolean; suggestion?: unknown }>
     ): Promise<void> {
         if (busy) return;
         busy = fullName;
@@ -262,6 +268,9 @@
             if (!result.ok) {
                 statusError = true;
                 status = result.error ?? app.t('projects.failed', 'No se pudo completar la acción.');
+                // Falta Git o GitHub CLI: además del texto, el popup que lo
+                // instala sin buscarlo (20-12).
+                if (isToolSuggestion(result.suggestion)) app.offerToolInstall(result.suggestion, status);
                 return;
             }
             if (result.tabId) {
@@ -387,7 +396,6 @@
         return [
             repo.private ? app.t('projects.ghPrivate', 'Privado') : app.t('projects.ghPublic', 'Público'),
             repo.archived ? app.t('projects.ghArchivedTag', 'Archivado') : '',
-            repo.description || repo.language,
         ].filter(Boolean).join(' · ');
     }
 
@@ -690,7 +698,7 @@
             </form>
         {/if}
         {#each ownVisible as repo (repo.fullName)}
-            {@render row(repo.fullName, ownMeta(repo), repo.local, repo.localConflict, repo.localPath, repo)}
+            {@render row(repo.fullName, repo.description || repo.language, repo.local, repo.localConflict, repo.localPath, repo)}
         {:else}
             {#if gh?.loggedIn}
                 <div class="empty">
@@ -732,8 +740,8 @@
     <div class="item" data-testid="projects-row" data-full-name={fullName}>
         <div class="item-row">
             <span class="name">
-                <strong>{fullName}</strong>
-                {#if meta}<small>{meta}</small>{/if}
+                <strong data-user-content>{fullName}</strong>
+                {#if meta || ownRepo}<small>{#if ownRepo}{ownMeta(ownRepo)}{meta ? ' · ' : ''}{/if}<span data-user-content>{meta}</span></small>{/if}
                 {#if conflict}
                     <small class="warn">
                         {app.t('projects.conflict', 'La carpeta de destino existe y no es un repositorio.')}
@@ -886,7 +894,7 @@
                  «Release» otra vez, al plegar la fila o al cambiar de pestaña. -->
             <div class="release" data-testid="projects-release">
                 <div class="release-head">
-                    <strong>{release.fullName} · {release.release.tag}</strong>
+                    <strong data-user-content>{release.fullName} · {release.release.tag}</strong>
                     <button type="button" class="icon" data-testid="projects-release-close" title={app.t('common.close', 'Cerrar')} onclick={() => (release = null)}>✕</button>
                 </div>
                 {#each release.release.assets as asset (asset.name)}
@@ -981,15 +989,14 @@
         color: var(--warning);
     }
     .git-state.failed {
-        color: var(--error, var(--warning));
+        color: var(--danger);
     }
     .modes {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(min-content, 1fr));
         gap: 4px;
         padding: 7px var(--space-min, 6px);
         border-bottom: 1px solid var(--border);
-        background: var(--surface);
     }
 
     .modes button {
@@ -1000,9 +1007,9 @@
         background: transparent;
         color: var(--muted);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.2;
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
         white-space: normal;
         cursor: pointer;
     }
@@ -1051,7 +1058,7 @@
         min-width: 0;
         overflow: hidden;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         text-overflow: ellipsis;
         white-space: nowrap;
     }
@@ -1066,7 +1073,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .item {
@@ -1102,12 +1109,12 @@
 
     .name strong {
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .name small {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .name small.warn {
@@ -1125,8 +1132,8 @@
         padding: 0 4px;
         border-radius: 3px;
         background: var(--accent-soft);
-        color: var(--accent);
-        font-size: 9px;
+        color: var(--accent-on-soft);
+        font-size: calc(11px * var(--letters, 1));
         text-transform: uppercase;
     }
 
@@ -1167,7 +1174,7 @@
         display: flex;
         flex-direction: column;
         gap: 2px;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         color: var(--muted);
     }
 
@@ -1188,7 +1195,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .gh-inline input {
@@ -1202,7 +1209,7 @@
     .gh-danger small {
         flex-basis: 100%;
         color: var(--warning);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     button.danger {
@@ -1222,7 +1229,7 @@
     }
 
     .release strong {
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .release-head {
@@ -1245,7 +1252,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -1280,11 +1287,11 @@
     .hint,
     .empty {
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .empty {
         padding: 12px 8px;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 </style>

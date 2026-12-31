@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { reportChecks } from './lib/check-count.mjs';
 
 const root = process.cwd();
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
@@ -59,9 +60,9 @@ const suggestionEnd = app.indexOf('</div>', suggestionStart);
 const suggestion = suggestionStart >= 0 && suggestionEnd > suggestionStart
     ? app.slice(suggestionStart, suggestionEnd + 6)
     : '';
-check('La sugerencia de herramienta siempre ofrece abrir Dependencias', suggestion.includes('panels.show("deps")') && suggestion.includes('loadDeps()'));
+check('La sugerencia de herramienta siempre ofrece abrir Dependencias', suggestion.includes('panels.show("deps")') && suggestion.includes('loadPanel("deps")'));
 check('La sugerencia no ejecuta una instalación directa', !suggestion.includes('runInstallAction') && !suggestion.includes('runInstallBulk'));
-check('La etiqueta de sugerencia rellena sus placeholders', suggestion.includes('.replace("{tool}", suggestion.label)') && suggestion.includes('.replace("{app}", suggestion.label)'));
+check('La etiqueta de sugerencia rellena sus placeholders', suggestion.includes('.replace("{tool}", suggestion.label)'));
 
 // La detección completa debe terminar antes de publicar cualquier sección. El
 // inventario rápido queda fuera del flujo visible para que nunca aparezca un
@@ -128,6 +129,14 @@ check('Windows separa virtualización de compatibilidad Linux', actions.includes
 check('Windows ofrece AutoHotkey para desarrollar scripts AHK', actions.includes('AutoHotkey.AutoHotkey') && actions.includes('winget-autohotkey') && actions.includes('autohotkey_ofrece_instalador_y_deteccion_fuera_del_path'));
 check('Windows amplía lenguajes mediante WinGet, MSYS2 y GHCup', actions.includes('HaxeFoundation.Haxe') && actions.includes('MSYS2_PACKAGES') && actions.includes('bootstrap-haskell.ps1') && actions.includes('windows_reincorpora_lenguajes_con_fuente_nativa_o_toolchain_real'));
 
+// Una variable que nadie define deja la pieza fuera del tema: el buscador, el
+// diálogo de enlaces y «Introducir la clave…» (blanco sobre plata) usaban once
+// nombres inventados con su color a mano (26-12).
+const styled = fs.readdirSync(path.join(root, 'src'), { recursive: true }).filter((file) => /\.(?:svelte|css|ts)$/u.test(file)).map((file) => [file, read(path.join('src', file))]);
+const defined = new Set(styled.flatMap(([, text]) => [...text.matchAll(/(--[a-z][\w-]*)["'`]?\s*[:=,)\]]/gu)].filter((match) => !text.slice(0, match.index).endsWith('var(')).map((match) => match[1])));
+const undefinedVars = styled.flatMap(([file, text]) => [...text.matchAll(/var\((--[a-z][\w-]*)/gu)].filter((match) => !defined.has(match[1])).map((match) => `${file} ${match[1]}`));
+check(`Los estilos solo usan variables que existen: ${undefinedVars.join(', ')}`, undefinedVars.length === 0);
+
 if (failures.length) {
     console.error(`Superficie lógica con fallos (${failures.length}/${checks.length}):`);
     for (const failure of failures) console.error(`- ${failure}`);
@@ -135,3 +144,4 @@ if (failures.length) {
 }
 
 console.log(`Superficie lógica verificada (${checks.length} comprobaciones).`);
+reportChecks(checks.length);

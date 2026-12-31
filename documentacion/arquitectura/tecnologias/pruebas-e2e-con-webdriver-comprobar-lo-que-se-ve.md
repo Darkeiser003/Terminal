@@ -20,7 +20,7 @@ app de verdad, una shell de verdad y su ConPTY.
 - WebDriver con el driver de Edge y el protocolo de depuración de WebView2
   (`scripts/e2e-native-driver.mjs`).
 - Capturas y vídeo de cada escenario.
-- Suites `focused`, `video`, `downloads`, `dependency-audit`, `installer` y
+- Suites `focused`, `video`, `downloads`, `dependency-catalog`, `installer` y
   `components` ([E2E](../diagramas/e2e.md#e2e), [Pruebas](../../desarrollo/pruebas/README.md#pruebas)).
 
 ### 8.4 Alternativas, y por qué esta

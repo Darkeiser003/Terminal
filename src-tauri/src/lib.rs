@@ -94,6 +94,7 @@ fn apply_runtime_argument_overrides() {
             "--wterminal-smoke-token" => Some("LTERMINAL_SMOKE_TOKEN"),
             "--wterminal-log-file" => Some("LTERMINAL_LOG_FILE"),
             "--wterminal-e2e-app-data-dir" => Some("LTERMINAL_E2E_APP_DATA_DIR"),
+            "--wterminal-e2e-pipe" => Some("WTERMINAL_PIPE"),
             _ => None,
         };
         if let Some(variable) = variable {
@@ -243,8 +244,12 @@ pub fn run() {
     }
     // El desinstalador pregunta cuánto ocupan los datos y la carpeta propia
     // para ofrecer borrarlos con su tamaño (`platform::first_run`).
-    if let Some(report) = platform::first_run::uninstall_report_argument() {
-        std::process::exit(platform::first_run::uninstall_report(&report));
+    if let Some(report) = platform::first_run::argument(platform::first_run::UNINSTALL_REPORT_ARG) {
+        std::process::exit(platform::first_run::uninstall_report(report.as_ref()));
+    }
+    // Y desinstala los programas marcados en su página, de uno en uno.
+    if let Some(id) = platform::first_run::argument(platform::first_run::UNINSTALL_PROGRAM_ARG) {
+        std::process::exit(platform::first_run::uninstall_program(&id));
     }
     // `--install-webview2 [ruta]`: instala WebView2 sin ventana y sale.
     #[cfg(windows)]
@@ -260,8 +265,11 @@ pub fn run() {
     let (startup_request, startup_adopt) = {
         let args: Vec<String> = std::env::args().skip(1).collect();
         match app::open_contract::parse_cli(&args) {
-            None => (None, None),
-            Some(cli) => match app::external_open::dispatch(cli) {
+            None => {
+                app::startup::take_turn();
+                (None, None)
+            }
+            Some(cli) => match app::external_open::dispatch_in_turn(cli) {
                 app::external_open::Dispatch::Exit(code) => std::process::exit(code),
                 app::external_open::Dispatch::StartWindow(request) => (Some(request), None),
                 app::external_open::Dispatch::StartWindowAdopt(request) => (None, Some(request)),
@@ -271,6 +279,10 @@ pub fn run() {
     let startup_started = Instant::now();
     let migration_started = Instant::now();
     migrate_local_data();
+    // Lo elegido en el instalador, antes de que nadie lea los ajustes.
+    if let Some(chosen) = platform::first_run::pending() {
+        chosen.apply_settings();
+    }
     if let Some(profile) = commands::profile_import_argument() {
         match commands::import_profile_file(&profile) {
             Ok(_) => log_info!(
@@ -465,6 +477,10 @@ pub fn run() {
             commands::tabs_list,
             commands::tabs_create,
             commands::tabs_close,
+            commands::tabs_remember,
+            commands::tabs_restoring,
+            commands::tabs_running,
+            commands::screen_reader_active,
             commands::tabs_activate,
             commands::tabs_ready,
             commands::frontend_ready,
@@ -484,19 +500,29 @@ pub fn run() {
             commands::profile_status,
             commands::profile_save_now,
             commands::profile_update,
+            commands::profile_inspect,
+            commands::profile_missing_programs,
+            commands::profile_pending,
+            commands::profile_pending_clear,
+            commands::profile_pending_keep,
             config::plugins::plugins_list,
             config::plugins::plugins_set_enabled,
             config::plugins::plugins_install,
             config::plugins::plugins_remove,
+            config::skins::skins_install,
+            config::skins::skins_remove,
+            config::skins::skins_save,
+            config::skins::skins_export,
             platform::windows_integration::windows_integration_status,
             platform::desktop_entry::desktop_integration_status,
             platform::desktop_entry::desktop_integration_set,
-            platform::windows_integration::windows_integration_set,
+            platform::windows_integration::windows_integration_reset,
             platform::windows_integration::app_restart_as_admin,
             platform::windows_integration::app_restart_unelevated,
             platform::windows_integration::windows_run_as_admin_set,
             platform::windows_integration::windows_integration_item_set,
             platform::windows_integration::windows_default_terminal_settings,
+            platform::windows_integration::windows_default_apps_settings,
             platform::windows_integration::windows_sudo_status,
             platform::windows_integration::windows_sudo_enable,
             platform::windows_integration::windows_sudo_disable,
@@ -516,6 +542,7 @@ pub fn run() {
             environments::ai_keys::ai_key_save,
             environments::ai_keys::ai_key_clear,
             environments::ai_keys::ai_key_list,
+            environments::wsl::wsl_virtualization_check,
             environments::agent_chat::agent_chat_agents,
             environments::agent_chat::agent_chat_ask,
             environments::agent_chat::agent_chat_cancel,
@@ -545,6 +572,7 @@ pub fn run() {
             store_adopt::store_export,
             store_adopt::store_import,
             platform::path_integration::path_integration_set,
+            platform::first_run::windows_choices_apply,
             commands::app_info,
             commands::log_frontend_error,
             commands::log_frontend_performance,
@@ -577,6 +605,10 @@ pub fn run() {
             commands_install::install_detection_stage,
             commands_install::install_refresh,
             commands_install::install_run,
+            packages::install_queue::install_queue_run,
+            packages::install_queue::install_queue_release,
+            packages::install_queue::install_queue_cut,
+            packages::install_queue::install_queue_keep_open,
             ltools::ltools_actions_list,
             ltools::ltools_action_run,
             commands_projects::projects_state_get,
@@ -585,6 +617,8 @@ pub fn run() {
             commands_projects::projects_lookup,
             commands_projects::projects_release,
             commands_projects::projects_download_release,
+            commands_projects::projects_updates_check,
+            commands_projects::projects_updates_download,
             commands_projects::projects_pin,
             commands_projects::projects_choose_folder,
             commands_projects::projects_open_github,
@@ -643,6 +677,7 @@ pub fn run() {
             commands_update::update_check,
             commands_update::update_check_on_startup,
             commands_update::package_updates_check,
+            commands_update::package_update_sources,
             commands_update::update_install,
         ])
         .setup(move |app| {
@@ -654,43 +689,26 @@ pub fn run() {
             // La tubería de control: otros programas piden pestañas (11-12).
             app::external_open::start_server(app.handle().clone());
 
-            // Lo elegido en la página de componentes del instalador, una vez
-            // por usuario y antes de añadirse al PATH de fábrica.
-            platform::first_run::apply();
-            if let Err(error) = platform::path_integration::ensure_default_enabled() {
-                log_warn!(
-                    "No se pudo añadir WTerminal automáticamente al PATH",
-                    serde_json::json!({ "error": error })
-                );
+            // El PATH, antes de la primera pestaña, que así ya encuentra
+            // `wterminal`: lo elegido en el instalador, una vez por usuario, y
+            // lo de fábrica. Lo demás que se apunta en Windows, en cuanto se vea
+            // la ventana.
+            let chosen = platform::first_run::pending();
+            if let Some(chosen) = &chosen {
+                chosen.apply_path();
             }
-            // Terminal predeterminada de Windows: si está encendida y lo
-            // registrado apunta a una copia que ya no existe, se repara con
-            // esta; y se repone el paso del banner si alguien lo quitó.
-            #[cfg(windows)]
-            {
-                let _ = std::thread::Builder::new()
-                    .name("default-terminal-repair".into())
-                    .spawn(platform::default_terminal::repair_at_startup);
+            if platform::first_run::decided() {
+                if let Err(error) = platform::path_integration::ensure_default_enabled() {
+                    log_warn!(
+                        "No se pudo añadir WTerminal automáticamente al PATH",
+                        serde_json::json!({ "error": error })
+                    );
+                }
             }
+            app::startup::schedule(chosen);
             // El perfil automático, al día también al arrancar (una
             // instalación de antes lo tiene sin esperar a cambiar un ajuste).
-            commands::schedule_auto_profile();
-            // Igual con los menús «Abrir con WTerminal», App Paths y
-            // wterminal:// (04-12): de fábrica, salvo que se hayan apagado.
-            if let Err(error) = platform::windows_integration::ensure_default_enabled() {
-                log_warn!(
-                    "No se pudieron activar los menús de WTerminal",
-                    serde_json::json!({ "error": error })
-                );
-            }
-            // Las carpetas bin de las herramientas centralizadas, también en el
-            // PATH del usuario mientras la integración esté activa.
-            if let Err(error) = platform::path_integration::sync_tool_bins() {
-                log_warn!(
-                    "No se pudieron poner las carpetas de herramientas en el PATH",
-                    serde_json::json!({ "error": error })
-                );
-            }
+            commands::schedule_auto_profile(Some(state.inner().clone()));
 
             // La primera pestaña se crea antes de mostrar la ventana: su shell
             // prepara aliases y el banner esencial para imprimirlo una sola vez
@@ -709,8 +727,13 @@ pub fn run() {
                 .as_ref()
                 .and_then(|request| app::external_open::startup_environment(&state, request))
                 .or_else(|| state.default_environment());
+            // Abierta sin pedir nada: las pestañas de la última vez.
+            let restored = !adopted_first
+                && startup_request.is_none()
+                && terminal::saved_tabs::claim()
+                    .is_some_and(|saved| state.restore_first_tab(app.handle(), saved));
             match first_env {
-                _ if adopted_first => {}
+                _ if adopted_first || restored => {}
                 Some(env) => {
                     let initial_cwd = startup_request
                         .as_ref()
@@ -776,6 +799,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                packages::install_queue::confirm_close(window, api);
+            }
             if let WindowEvent::Destroyed = event {
                 if let Some(state) = window.app_handle().try_state::<std::sync::Arc<AppState>>() {
                     state.tabs.shutdown();
@@ -789,6 +815,7 @@ pub fn run() {
                 if let Some(state) = app.try_state::<std::sync::Arc<AppState>>() {
                     state.tabs.shutdown();
                 }
+                app::startup::finish();
                 session_files::cleanup();
                 logger::banner(&format!("CIERRE {}", identity::current().name), None);
             }

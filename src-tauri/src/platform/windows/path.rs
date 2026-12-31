@@ -109,6 +109,44 @@ pub(super) fn persistent_path_entries() -> Vec<String> {
     entries
 }
 
+/// Las variables de máquina y de usuario (en ese orden: la de usuario gana)
+/// que el proceso aún no tiene. 20-12: el instalador de Swift crea
+/// `MIMALLOC_DISABLE_REDIRECT` en el usuario y, sin ella, `swift` no
+/// arranca; las pestañas nuevas no la veían hasta reiniciar WTerminal.
+pub(super) fn persistent_new_variables() -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for key in REGISTRY_PATH_KEYS {
+        let (root, relative) = match key.strip_prefix("HKLM\\") {
+            Some(relative) => (RegKey::predef(HKEY_LOCAL_MACHINE), relative),
+            None => (
+                RegKey::predef(HKEY_CURRENT_USER),
+                key.trim_start_matches("HKCU\\"),
+            ),
+        };
+        let Ok(subkey) = root.open_subkey_with_flags(relative, KEY_READ | KEY_WOW64_64KEY) else {
+            continue;
+        };
+        for (name, _) in subkey.enum_values().flatten() {
+            if name.is_empty()
+                || name.eq_ignore_ascii_case("Path")
+                || lookup_env_ignore_case(&name).is_some()
+            {
+                continue;
+            }
+            let Ok(raw) = subkey.get_value::<String, _>(&name) else {
+                continue;
+            };
+            let value = expand_env_vars(&raw);
+            if value.is_empty() || value.contains(['\0', '\r', '\n']) {
+                continue;
+            }
+            found.retain(|(known, _)| !known.eq_ignore_ascii_case(&name));
+            found.push((name, value));
+        }
+    }
+    found
+}
+
 fn query_registry_path(key: &str) -> Option<String> {
     let (root, relative) = if let Some(relative) = key.strip_prefix("HKLM\\") {
         (RegKey::predef(HKEY_LOCAL_MACHINE), relative)
@@ -122,7 +160,8 @@ fn query_registry_path(key: &str) -> Option<String> {
     subkey.get_value::<String, _>("Path").ok()
 }
 
-fn expand_env_vars(value: &str) -> String {
+/// Cambia los `%NOMBRE%` de un texto por su valor.
+pub(crate) fn expand_env_vars(value: &str) -> String {
     expand_env_vars_with(value, &|name| lookup_env(name, 2))
 }
 

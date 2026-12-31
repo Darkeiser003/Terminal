@@ -25,5 +25,5 @@ usuario (HKCU y el menú Inicio del usuario) y se enciende o se apaga en Ajustes
 | [La tubería de control](la-tuberia-de-control.md) | Cada ventana de WTerminal escucha en una tubería con nombre (`platform/windows/control_pipe.rs`). |
 | [Elevación: siempre con el UAC](elevacion-siempre-con-el-uac.md) | Ninguna petición eleva sin que el usuario lo acepte en el aviso de Windows: |
 | [Terminal predeterminada: el traspaso de consolas](terminal-predeterminada-el-traspaso-de-consolas.md) | › Para programadores › Terminal, que solo ofrece «Permitir que Windows decida» y «Host de consola de Windows»): |
-| [Explorador, buscador y asociaciones](explorador-buscador-y-asociaciones.md) | `platform/windows_shell_extras.rs` y, para los menús de siempre, `platform/windows_integration.rs`: |
+| [Explorador, buscador y asociaciones](explorador-buscador-y-asociaciones.md) | Los menús, las extensiones que abre WTerminal, quién abre cada archivo con doble clic, y qué pasa al actualizar y al desinstalar. |
 | [Pruebas](pruebas.md) |  |

@@ -19,7 +19,7 @@ los programas que ejecuta el usuario.
 
 ### 2.1 Lo que contesta la terminal
 
-Las respuestas de las órdenes internas (`:theme list`, `:panel`, `:keys`…) y
+Las respuestas de las órdenes internas (`:style list`, `:panel`, `:keys`…) y
 la ayuda (`ayuda`, `:help`) salen en el idioma de la interfaz. Hasta el 12-12
 las secciones de órdenes internas, alias, Biblioteca, menús, plugins y soporte
 de la ayuda, y unas cincuenta respuestas de las órdenes internas, salían en
@@ -54,10 +54,22 @@ Las etiquetas del panel de dependencias se traducen por dos vías: las generadas
 por molde (`action.install`, `action.updateShort`…), que cubren la mayor parte
 del catálogo, y las sueltas, por el identificador estable de cada acción
 (`action.<id>.label`). La finalidad usa `action.<id>.description`; si encabeza
-un acordeón, cabecera y tarjeta reutilizan esa misma traducción. Las notas
-operativas largas (`hint`) y las finalidades que aún no tengan entrada propia
-siguen el respaldo español en vez de mezclar una clave interna con el texto
-visible; el mecanismo y el validador ya las contemplan.
+un acordeón, cabecera y tarjeta reutilizan esa misma traducción.
+
+Lo que no tiene clave propia se busca, por su texto en español, en
+`src-tauri/locales/actions/en.json`: las etiquetas «Instalar X», «Descargar X» o
+«Ver versión de X» se componen en el idioma elegido y las explicaciones largas
+(`hint` y finalidades) salen en inglés en todos los idiomas menos el español.
+La prueba `cada_ayuda_es_la_suya_y_esta_traducida` falla si una acción nueva
+no está en ese archivo.
+
+Lo que escriben las órdenes («no está instalado», «se salta», «se pudo
+descargar»…) va dentro de la propia orden, en español. `command_in` lo cambia
+por el inglés de `src-tauri/locales/actions/commands-en.json` al enseñarla y al
+ejecutarla, y también en los alias de paquetes y al mover programas a la carpeta
+propia. La prueba `lo_que_escriben_las_ordenes_tambien_se_traduce` recorre las
+órdenes de los tres sistemas: falla si queda algo en español o si una traducción
+cambia una comilla, una variable o un separador de la orden.
 
 ### 5. Cómo se comprueba que todo sale traducido
 
@@ -74,7 +86,7 @@ Su primera pasada (13-12) encontró lo que el validador no podía ver:
 | El almacenamiento de Ajustes (nombres, para qué sirve cada carpeta y si se puede borrar) | Lo escribía el backend en español. Ahora sale del catálogo (`store.*`) en el idioma activo |
 | Ese mismo almacenamiento tras cambiar de idioma | Ajustes no lo volvía a pedir: se quedaba en el idioma con que se abrió |
 | La explicación de cada casilla al pasar el ratón | Se copiaba una vez y no se actualizaba al cambiar de idioma |
-| Los grupos de entornos en Comportamiento («Shells del sistema»…) | Se pintaban como los manda el backend |
+| Los grupos de entornos en Ajustes («Shells del sistema»…) | Se pintaban como los manda el backend |
 | La descripción de los temas al pasar el ratón | Venía del backend en español; ahora `themeHint.<id>` |
 | El aviso de las claves de confianza en Acerca de | Texto del actualizador sin catálogo |
 

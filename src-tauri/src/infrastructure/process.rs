@@ -702,6 +702,31 @@ fn terminate_process_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// Termina todo lo que ha lanzado `parent`, sin tocarlo a él. Lo que corre como
+/// administrador no se deja y sigue.
+pub fn kill_descendants(parent: u32) {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    let mut pending = vec![sysinfo::Pid::from_u32(parent)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let Some(owner) = system.process(id).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        for (child, process) in system.processes() {
+            // Windows reutiliza los números: un hijo no es anterior a su padre.
+            if process.parent() == Some(id) && process.start_time() >= owner.start_time() {
+                process.kill();
+                pending.push(*child);
+            }
+        }
+    }
+}
+
 /// La salida estándar como texto, o `None` si el proceso falló, no existe o
 /// agotó el plazo.
 pub fn output_text(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
@@ -853,6 +878,29 @@ fn decode_console_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// «Saltar este» de la cola: se corta el programa y su shell sigue con lo
+    /// que venía después.
+    #[cfg(windows)]
+    #[test]
+    fn cortar_lo_que_corre_deja_viva_su_shell() {
+        let mut shell = hidden_command("cmd");
+        // Dos por debajo: el `.cmd` y lo que lanza él.
+        shell.args(["/d", "/c", "cmd /d /c ping -n 60 127.0.0.1 >nul & exit 7"]);
+        let mut shell = shell.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(shell.try_wait().unwrap().is_none());
+        kill_descendants(shell.id());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = shell.try_wait().unwrap() {
+                break status;
+            }
+            assert!(std::time::Instant::now() < deadline, "sigue corriendo");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(status.code(), Some(7), "la shell no llegó a seguir");
+    }
 
     #[test]
     fn un_gestor_que_es_un_cmd_se_lanza_con_su_ruta_completa() {
@@ -1034,10 +1082,12 @@ mod tests {
     #[test]
     fn devuelve_la_salida_de_un_comando_que_si_existe() {
         // `cmd /c echo` en Windows, `echo` en el resto: los dos están siempre.
+        // Plazo amplio: aquí se mira la salida, y con el equipo cargado abrir
+        // cmd pasó de 5 s (26-12).
         let output = if cfg!(windows) {
-            output_text("cmd", &["/c", "echo", "hola"], Duration::from_secs(5))
+            output_text("cmd", &["/c", "echo", "hola"], Duration::from_secs(30))
         } else {
-            output_text("echo", &["hola"], Duration::from_secs(5))
+            output_text("echo", &["hola"], Duration::from_secs(30))
         };
         assert_eq!(output.unwrap_or_default().trim(), "hola");
     }
@@ -1116,6 +1166,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_powershell_51_no_hereda_las_carpetas_de_modulos_de_pwsh() {
         let documents = Path::new(r"C:\Users\Ana\Documents");

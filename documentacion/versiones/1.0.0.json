@@ -2,8 +2,8 @@
   "version": "1.0.0",
   "first": true,
   "platform": "windows-x64",
-  "summary": "WTerminal 1.0.0 es la primera versión: una terminal para Windows que junta en una sola ventana todas las shells del equipo (cmd, PowerShell 7 y 5.1, Git Bash, cada distro WSL, REPL de lenguajes y asistentes de IA de terminal), con pestañas y vista dividida, y añade lo que una terminal normal no trae: un panel para instalar, actualizar y desinstalar herramientas, tus proyectos y tu cuenta de GitHub, una biblioteca de scripts, un explorador de archivos, un chat con agentes de IA, órdenes `:` propias y una paleta de comandos. Todo se cambia desde Ajustes, sin reiniciar, y la interfaz está en 15 idiomas.",
-  "coverage": "La parte de Windows (x64) de la versión 1.0.0: el instalador, el portable de un solo archivo y la carpeta desempaquetada en ZIP, validados en Windows 11 en el equipo de pruebas con todas las suites, también las opcionales. No cubre Linux (LTerminal): su build y sus pruebas se hacen en Linux y traen su propio informe en la misma release (`LTerminal-1.0.0-informe-linux-x86_64.zip`).",
+  "summary": "WTerminal 1.0.0 es la primera versión: una terminal para Windows que junta en una sola ventana todas las shells del equipo (cmd, PowerShell 7 y 5.1, Git Bash, cada distro WSL, REPL de lenguajes y asistentes de IA de terminal), con pestañas y vista dividida, y añade lo que una terminal normal no trae: un panel para instalar, actualizar y desinstalar herramientas, tus proyectos y tu cuenta de GitHub, una biblioteca de scripts, un explorador de archivos, un chat con agentes de IA, órdenes propias que empiezan por `:` y una paleta de comandos. Todo se cambia desde Ajustes, sin reiniciar, y la interfaz está en 15 idiomas.",
+  "coverage": "La parte de Windows (x64) de la versión 1.0.0: el instalador y la carpeta desempaquetada en ZIP, validados en Windows 11 en el equipo de pruebas con todas las suites, también las opcionales. No cubre Linux (LTerminal): su build y sus pruebas se hacen en Linux y traen su propio informe en la misma release (`LTerminal-1.0.0-informe-linux-x86_64.zip`).",
   "functions": [
     {
       "id": "instalacion",
@@ -43,7 +43,7 @@
         },
         {
           "title": "Windows portable",
-          "summary": "La release nativa publica la carpeta desempaquetada, su ZIP y un único `WTerminal-<versión>-Portable.exe`.",
+          "summary": "La release publica la aplicación sin instalar en `WTerminal-Unpacked-<versión>.zip`: se extrae entero y se abre `wterminal.exe`, que lleva a su lado…",
           "doc": "documentacion/uso/instalacion/windows-portable.md"
         },
         {
@@ -53,7 +53,7 @@
         },
         {
           "title": "Instalador modular",
-          "summary": "",
+          "summary": "Qué se puede elegir al instalar (la integración con Windows, 115 ajustes y los 513 programas del catálogo, con WSL) y qué quitar al desinstalar, con su tamaño.",
           "doc": "documentacion/uso/instalacion/instalador-modular.md"
         },
         {
@@ -68,7 +68,7 @@
         },
         {
           "title": "Gestionar la carpeta propia",
-          "summary": "Se abre en Ajustes → Comportamiento → «Gestionar la carpeta propia…» (vista propia `StorePanel.svelte`).",
+          "summary": "Se abre en Ajustes → General → «Gestionar la carpeta propia…» (vista propia `StorePanel.svelte`).",
           "doc": "documentacion/uso/instalacion/gestionar-la-carpeta-propia.md"
         },
         {
@@ -87,13 +87,14 @@
           "doc": "documentacion/uso/instalacion/licencias-de-lo-que-se-instala.md"
         }
       ],
-      "purpose": "En Windows hay tres formas de tenerlo: instalador, portable de un solo archivo y carpeta desempaquetada en ZIP. Ninguna pide instalar nada más: trae su propio ConPTY y, si falta WebView2, lo dice antes de abrir. Lo que descargan las herramientas y los REPL va a su carpeta propia (`%LOCALAPPDATA%\\WTerminal\\entornos`), no al perfil del usuario.",
+      "suggestion": "",
+      "purpose": "En Windows hay dos formas de tenerlo: el instalador y la carpeta desempaquetada en ZIP, que no se instala. Ninguna pide instalar nada más: trae su propio ConPTY y, si falta WebView2, lo dice antes de abrir. Lo que descargan las herramientas y los REPL va a su carpeta propia (`%LOCALAPPDATA%\\WTerminal\\entornos`), no al perfil del usuario.",
       "steps": [
-        "Descarga de la release `WTerminal-1.0.0-x64-setup.exe` (instalador), `WTerminal-1.0.0-Portable.exe` (un solo archivo, sin instalar) o `WTerminal-Unpacked-1.0.0.zip`.",
+        "Descarga de la release `WTerminal-1.0.0-x64-setup.exe` (instalador) o `WTerminal-Unpacked-1.0.0.zip` (sin instalar).",
         "Si quieres comprobarlo, `Get-FileHash` en PowerShell tiene que dar el hash de su línea en `SHA256SUMS.txt`.",
-        "Instalador: ejecútalo, elige los componentes y acepta un único aviso de Windows (UAC). Portable: ábrelo desde cualquier carpeta.",
+        "Instalador: ejecútalo, elige los componentes y acepta un único aviso de Windows (UAC). ZIP: extráelo entero y abre `wterminal.exe`; la guía del primer arranque pregunta qué activar en Windows.",
         "Para actualizar, Ajustes › Información avisa de la versión nueva y solo la instala si sus dos firmas son válidas.",
-        "Para desinstalar, «Aplicaciones instaladas» de Windows; el portable se borra sin más. La carpeta propia se vacía desde Ajustes › General › «Gestionar la carpeta propia…»."
+        "Para desinstalar, «Aplicaciones instaladas» de Windows; si usas el ZIP, quita antes la integración en Ajustes › Integración y borra la carpeta. La carpeta propia se vacía desde Ajustes › Entornos › «Gestionar la carpeta propia…»."
       ]
     },
     {
@@ -144,17 +145,24 @@
         },
         {
           "title": "Sin el menú del navegador",
-          "summary": "Donde la app no pone un menú suyo (la barra de pestañas vacía, la cabecera, los márgenes de los paneles), el clic derecho ya no saca el menú del navegador…",
+          "summary": "Donde la app no pone un menú suyo (la barra de pestañas vacía, la cabecera, los márgenes de los paneles), el clic derecho no saca el menú del navegador…",
           "doc": "documentacion/uso/pestanas/sin-el-menu-del-navegador.md"
+        },
+        {
+          "title": "Pegar, cerrar y recuperar pestañas",
+          "summary": "Pregunta antes de pegar varias líneas y de cerrar con órdenes en marcha, y las pestañas de la última vez vuelven al abrir.",
+          "doc": "documentacion/uso/pestanas/pegar-cerrar-y-recuperar.md"
         }
       ],
-      "purpose": "Cada pestaña es una sesión de un entorno (cmd, PowerShell, una distro WSL, un REPL…). Una pestaña se divide en hasta cuatro terminales a la vista, se renombra, se marca con un color y, mientras corre una orden larga, lo enseña en su nombre. Lo escrito en todas las pestañas se puede buscar para volver a escribirlo.",
+      "suggestion": "",
+      "purpose": "Cada pestaña es una sesión de un entorno (cmd, PowerShell, una distro WSL, un REPL…). Una pestaña se divide en hasta cuatro terminales a la vista, se renombra, se marca con un color y, mientras corre una orden larga, lo enseña en su nombre. Lo escrito en todas las pestañas se puede buscar para volver a escribirlo. Antes de pegar varias líneas o de cerrar con órdenes en marcha, pregunta; y al volver a abrir WTerminal, las pestañas siguen donde estaban.",
       "steps": [
         "`+` en la barra de pestañas (o `Ctrl+Shift+T`) abre una pestaña nueva con el entorno activo.",
         "`Ctrl+Shift+\\` añade una terminal a la vista dividida; `:panes 1` a `:panes 4` eligen cuántas se ven, sin cerrar ninguna.",
         "Clic derecho en una pestaña (o `Mayús+F10`): renombrar, color, sacarla de la división o cerrarla. El doble clic también la renombra.",
         "`Ctrl+Shift+R` busca en las órdenes escritas en todas las pestañas y la vuelve a escribir sin ejecutarla.",
-        "`exit` (o `Ctrl+D`) cierra la pestaña; con la última se cierra la aplicación."
+        "`exit` (o `Ctrl+D`) cierra la pestaña; con la última se cierra la aplicación.",
+        "`Ctrl+Shift+Z` vuelve a abrir la última pestaña cerrada, en su carpeta."
       ]
     },
     {
@@ -180,7 +188,7 @@
         },
         {
           "title": "Los atajos sin tecla de fábrica",
-          "summary": "",
+          "summary": "Las acciones que vienen sin tecla, para no chocar con las shells, y que se pueden asignar igual.",
           "doc": "documentacion/uso/atajos/los-atajos-sin-tecla-de-fabrica.md"
         },
         {
@@ -189,9 +197,10 @@
           "doc": "documentacion/uso/atajos/enlaces-en-la-salida.md"
         }
       ],
+      "suggestion": "",
       "purpose": "Las acciones de la aplicación tienen atajos de teclado: 37, la mayoría con tecla de fábrica y todos se pueden cambiar o quitar. Se atienden antes que la terminal, así que no se mezclan con lo que espera la shell.",
       "steps": [
-        "Ajustes › Atajos: pulsa en el campo de un atajo y después la combinación nueva.",
+        "Ajustes › Personalización › Atajos de teclado: pulsa en el campo de un atajo y después la combinación nueva.",
         "«×» junto al campo (o `Retroceso`) lo deja sin tecla, también los de fábrica.",
         "Los que vienen vacíos (abrir Proyectos, Biblioteca o Dependencias, limpiar la terminal…) se asignan igual.",
         "`:keys` en cualquier pestaña lista los atajos vigentes.",
@@ -202,8 +211,9 @@
       "id": "paleta-de-comandos",
       "title": "Paleta de comandos",
       "doc": "documentacion/uso/paleta-de-comandos.md",
-      "what": "`Ctrl+Shift+P` (se cambia en `Ajustes › Atajos`, «Abrir la paleta de comandos») abre un buscador con todo lo que la aplicación ya sabe hacer.",
+      "what": "`Ctrl+Shift+P` (se cambia en `Ajustes › Personalización › Atajos de teclado`, «Abrir la paleta de comandos») abre un buscador con todo lo que la aplicación ya sabe hacer.",
       "includes": [],
+      "suggestion": "Ctrl+Shift+P (se cambia en Ajustes › Personalización › Atajos de teclado, «Abrir la paleta de comandos») abre un buscador con todo lo que la aplicación ya sabe hacer. No es un lenguaje nuevo ni guarda configuración propia: cada entrada ejecuta exactamente lo mismo que su atajo, botón, selector o comando :, y el mismo atajo (o Esc) la cierra.",
       "purpose": "Un buscador con todo lo que la aplicación sabe hacer: paneles, pestañas, temas, fuentes, idiomas, entornos y órdenes `:`. Sirve para no tener que recordar dónde está cada cosa ni su atajo; cada fila ejecuta lo mismo que su botón.",
       "steps": [
         "`Ctrl+Shift+P` la abre.",
@@ -254,10 +264,11 @@
           "doc": "documentacion/uso/ordenes-y-alias/creditos-y-easter-eggs.md"
         }
       ],
-      "purpose": "Las órdenes que empiezan por `:` las contesta WTerminal, no la shell: cambian el tema, la fuente, el idioma o la shell, abren paneles o cambian un ajuste concreto, todo sin salir del teclado. Además, cada shell recibe alias comunes (`ll`, `ls` en Windows…) y un banner con los datos del equipo al abrir.",
+      "suggestion": "",
+      "purpose": "Las órdenes que empiezan por `:` las contesta WTerminal, no la shell: cambian el estilo, el tema, la fuente, el idioma o la shell, abren paneles o cambian un ajuste concreto, todo sin salir del teclado. Además, cada shell recibe alias comunes (`ll`, `ls` en Windows…) y un banner con los datos del equipo al abrir.",
       "steps": [
         "`ayuda` o `:help` en cualquier pestaña enseñan las órdenes y los alias.",
-        "`:theme list` y `:theme <nombre>` cambian el tema; `:font`, `:language` y `:shell` funcionan igual.",
+        "`:style list` y `:style <nombre>` cambian el estilo (los colores); `:font`, `:language` y `:shell` funcionan igual. `:theme <id>` prueba un tema (la distribución de la ventana) y `:theme default` lo quita.",
         "`:set <ajuste> <valor>` cambia un ajuste sin abrir Ajustes (por ejemplo `:set terminal-font-size 14`).",
         "`:panel deps` abre Entorno y dependencias y `:panel close` cierra los paneles.",
         "`Ctrl+Shift+M` deja solo la terminal (modo terminal limpia) y lo vuelve a quitar."
@@ -269,6 +280,7 @@
       "doc": "documentacion/uso/marcas-de-orden.md",
       "what": "cmd, PowerShell y bash (Git Bash y WSL) marcan en su prompt dónde empieza y acaba cada orden con las secuencias OSC 133.",
       "includes": [],
+      "suggestion": "cmd, PowerShell y bash (Git Bash y WSL) marcan en su prompt dónde empieza y acaba cada orden con las secuencias OSC 133. Las marcas no ocupan columnas ni se ven; con ellas la terminal puede:",
       "purpose": "WTerminal sabe dónde empieza y acaba cada orden en cmd, PowerShell y bash (Git Bash y WSL). Con eso salta de una orden a otra, marca en rojo las que fallan con su código y lo que tardaron, copia la salida de la última y avisa cuando acaba una orden larga.",
       "steps": [
         "`Ctrl+Shift+↑` y `Ctrl+Shift+↓` saltan a la orden anterior o a la siguiente.",
@@ -330,6 +342,7 @@
           "doc": "documentacion/uso/entornos-y-shells/permisos-de-administrador-y-nsudo/README.md"
         }
       ],
+      "suggestion": "",
       "purpose": "WTerminal detecta lo que hay en el equipo y lo ofrece en el selector de entornos: cmd, PowerShell, Git Bash, cada distro WSL con sus shells, REPL de lenguajes, shells de administrador con gsudo o NSudo, asistentes de IA de terminal, clientes de bases de datos y más. Cambiar de entorno conserva la carpeta, y la terminal pinta imágenes Sixel y emoji en su sitio.",
       "steps": [
         "Elige un entorno en el selector de arriba: la pestaña activa cambia a él en la misma carpeta.",
@@ -358,6 +371,11 @@
           "title": "Solo caminos que existen de verdad",
           "summary": "El panel solo ofrece caminos que existen de verdad en ese sistema.",
           "doc": "documentacion/uso/entorno-y-dependencias/solo-caminos-que-existen-de-verdad.md"
+        },
+        {
+          "title": "Cualquier Linux: gestores, permisos y solo lectura",
+          "summary": "El catálogo no tiene una entrada por distribución: clasifica cada Linux por gestor, familia, permisos y raíz de solo lectura.",
+          "doc": "documentacion/uso/entorno-y-dependencias/cualquier-linux-gestores-permisos-y-solo-lectura.md"
         },
         {
           "title": "gsudo en Windows",
@@ -400,6 +418,7 @@
           "doc": "documentacion/uso/entorno-y-dependencias/todo-lo-que-se-puede-instalar-windows/README.md"
         }
       ],
+      "suggestion": "",
       "purpose": "Un panel para instalar, actualizar y desinstalar herramientas sin buscar la orden: lenguajes, frameworks, WSL y sus distros, contenedores, IA, virtualización y más. Cada acción se escribe en una pestaña como una orden normal, se ve su salida y, al acabar, el panel vuelve a comprobar la herramienta. Solo ofrece caminos que existen en ese equipo, y lo que necesita administrador pasa por gsudo sin abrir WTerminal elevado.",
       "steps": [
         "Abre Entorno y dependencias desde la barra (o `:panel deps`).",
@@ -443,7 +462,7 @@
         },
         {
           "title": "Qué hace cada botón de un repositorio",
-          "summary": "Ningún botón dice solo «Actualizar», que no aclaraba si subía, bajaba o solo miraba (01-12).",
+          "summary": "Lo que hace exactamente cada botón: traer, subir, mirar si hay cambios o cambiar de rama.",
           "doc": "documentacion/uso/proyectos-y-github/que-hace-cada-boton-de-un-repositorio.md"
         },
         {
@@ -457,6 +476,7 @@
           "doc": "documentacion/uso/proyectos-y-github/releases.md"
         }
       ],
+      "suggestion": "",
       "purpose": "Tus repositorios en un sitio: los locales que importes, los que clonas de GitHub y, con GitHub CLI, tu cuenta (crear, renombrar, cambiar la visibilidad, archivar, borrar). Cada botón dice exactamente qué hace: traer, subir, hacer commit, cambiar de rama o descargar una release.",
       "steps": [
         "Abre Proyectos desde la barra.",
@@ -479,12 +499,12 @@
         },
         {
           "title": "Topes del escáner",
-          "summary": "El escáner mantiene topes de tiempo, carpetas y resultados (máximo 500) para no bloquear la terminal, y omite dependencias, VCS, cachés y artefactos…",
+          "summary": "El escáner mantiene topes de tiempo, carpetas y resultados (300 archivos, 1000 carpetas u 800 ms en Ruta actual) para no bloquear la terminal, y omite dependencias, VCS, cachés y artefactos…",
           "doc": "documentacion/uso/biblioteca/topes-del-escaner.md"
         },
         {
           "title": "Qué tipos de script reconoce",
-          "summary": "Reconoce `.cmd`, `.bat`, `.ps1`, `.vbs`, `.sh`, `.bash`, `.zsh`, `.ksh`, `.fish` y scripts sin extensión con shebang.",
+          "summary": "Los mismos que «Ejecutar en WTerminal» en el Explorador de Windows, tus extensiones y lo que se abre con la aplicación del sistema.",
           "doc": "documentacion/uso/biblioteca/que-tipos-de-script-reconoce.md"
         },
         {
@@ -494,7 +514,7 @@
         },
         {
           "title": "Acceso rápido",
-          "summary": "La sección Acceso rápido aparece encima de los resultados de la Biblioteca y de Aquí.",
+          "summary": "La sección Acceso rápido aparece encima de los resultados de la Biblioteca y de Ruta actual.",
           "doc": "documentacion/uso/biblioteca/acceso-rapido.md"
         },
         {
@@ -504,7 +524,7 @@
         },
         {
           "title": "El filtro de tipos",
-          "summary": "El filtro de tipos se adapta al sistema.",
+          "summary": "Una casilla por tipo, agrupadas igual que en la integración con Windows.",
           "doc": "documentacion/uso/biblioteca/el-filtro-de-tipos.md"
         },
         {
@@ -513,10 +533,11 @@
           "doc": "documentacion/uso/biblioteca/donde-se-ejecuta-un-script.md"
         }
       ],
-      "purpose": "Encuentra tus scripts (`.ps1`, `.cmd`, `.bat`, `.sh` y más) en tus carpetas o en la carpeta de la pestaña, y los ejecuta en la shell que les toca, en una pestaña compatible. Si LTools está instalado, lista también sus acciones.",
+      "suggestion": "",
+      "purpose": "Encuentra en tus carpetas o en la carpeta de la pestaña lo que WTerminal sabe ejecutar: los mismos tipos de archivo que en la integración con Windows y los que añades tú. Lo ejecuta en la shell que le toca, en una pestaña compatible o como administrador. Si LTools está instalado, lista también sus acciones.",
       "steps": [
         "Abre la Biblioteca desde la barra.",
-        "«Biblioteca» busca en tus carpetas; «Aquí», en la carpeta de la pestaña activa.",
+        "«Biblioteca» busca en tus carpetas; «Ruta actual», en la carpeta de la pestaña activa.",
         "Filtra por tipo o escribe parte del nombre.",
         "Pulsa un script: se ejecuta en una pestaña con su shell (PowerShell para `.ps1`, cmd para `.cmd`…).",
         "Los que fijes salen arriba, en Acceso rápido."
@@ -528,6 +549,7 @@
       "doc": "documentacion/uso/explorador.md",
       "what": "`🗀` en la barra de pestañas (o `Ctrl+Shift+E`) abre un panel lateral con el contenido del directorio actual de la pestaña, que sigue al `cd` de la terminal…",
       "includes": [],
+      "suggestion": "Un panel a la izquierda de la terminal con el contenido de la carpeta en la que está la pestaña activa. Sirve para ver dónde estás sin escribir dir o ls, para moverte por carpetas con el ratón y llevar la terminal a la que elijas, y para las operaciones de archivo de todos los días: crear, renombrar, copiar, mover, enviar a la papelera, medir y abrir.",
       "purpose": "Un panel a la izquierda con la carpeta en la que está la pestaña, que sigue al `cd` de la terminal. Sirve para ver dónde estás sin escribir `dir`, moverte con el ratón, llevar la terminal a otra carpeta y hacer lo de todos los días con archivos: crear, renombrar, copiar, mover, enviar a la papelera y abrir.",
       "steps": [
         "`🗀` en la barra de pestañas o `Ctrl+Shift+E` lo muestran u ocultan.",
@@ -559,11 +581,12 @@
           "doc": "documentacion/uso/inteligencia-artificial/modo-consejero-agentchatadvisor-encendido-de-fabrica.md"
         }
       ],
+      "suggestion": "Las IA de terminal (Claude Code, Gemini, Codex, Qwen, Amp, Grok…) se abren como cualquier otro entorno (ai:*), en su propia pestaña y al ancho visible. Además de eso, WTerminal tiene tres ayudas. Cada una con su opción en Ajustes (el buscador de Ajustes las encuentra por su nombre).",
       "purpose": "Un chat a la derecha para preguntar a los agentes de IA instalados (Claude Code, Codex, Gemini y otros) sin entrar en su programa, con la última orden y su salida como contexto si quieres. Cuando una orden falla, el modo consejero ofrece preguntar por qué. Los agentes reciben una guía de WTerminal para proponer sus funciones, y solo pueden tocar lo que permitas.",
       "steps": [
         "`Ctrl+Shift+A` muestra u oculta el chat.",
         "Elige el agente y sus permisos en los desplegables de arriba.",
-        "Marca «contexto» para enviar la última orden y su salida; el clip adjunta hasta 5 archivos de texto.",
+        "Marca «contexto de la última salida en consola» para enviar la última orden y su salida; el clip adjunta hasta 5 archivos de texto.",
         "Cuando una orden falla, la pestaña enseña «La orden falló» y ofrece preguntar al consejero.",
         "Todo se apaga o se ajusta en Ajustes › IA."
       ]
@@ -581,18 +604,13 @@
         },
         {
           "title": "Restablecer",
-          "summary": "«Restablecer», al pie de Ajustes, abre un diálogo; antes, un clic lo devolvía todo a fábrica sin preguntar.",
+          "summary": "«Restablecer», al pie de Ajustes, abre un diálogo para elegir qué vuelve a su valor de fábrica.",
           "doc": "documentacion/uso/configuracion/restablecer.md"
         },
         {
           "title": "Buscar un ajuste",
           "summary": "",
           "doc": "documentacion/uso/configuracion/buscar-un-ajuste.md"
-        },
-        {
-          "title": "El orden de Comportamiento",
-          "summary": "secciones visibles e interfaz, atajos de teclado, alias, entornos habilitados, entornos y descargas, PATH, integración de Windows y permisos de…",
-          "doc": "documentacion/uso/configuracion/el-orden-de-comportamiento.md"
         },
         {
           "title": "Valores de fábrica",
@@ -610,9 +628,14 @@
           "doc": "documentacion/uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md"
         },
         {
-          "title": "Temas",
+          "title": "Estilos",
           "summary": "",
-          "doc": "documentacion/uso/configuracion/temas.md"
+          "doc": "documentacion/uso/configuracion/estilos.md"
+        },
+        {
+          "title": "Temas",
+          "summary": "Un tema cambia la ventana (qué botones hay, dónde van y qué forma tienen) y usa los colores de tu estilo: los diez de fábrica, el editor, plantillas para copiar y qué límites tiene.",
+          "doc": "documentacion/uso/configuracion/temas-instalables.md"
         },
         {
           "title": "Ajustes que no se editan desde la interfaz",
@@ -636,16 +659,22 @@
         },
         {
           "title": "Las pestañas de Ajustes",
-          "summary": "",
+          "summary": "Qué hay en cada pestaña de Ajustes y para qué sirve.",
           "doc": "documentacion/uso/configuracion/las-pestanas-de-ajustes.md"
         },
         {
-          "title": "Programas (cmd, PowerShell y Git)",
-          "summary": "",
+          "title": "Programas (cmd, PowerShell, Git y más)",
+          "summary": "La pestaña Programas: 259 ajustes propios de 29 programas (cmd, PowerShell, Git, WSL, Docker, npm, Python, Rust…) que WTerminal escribe donde los lee cada uno, y con qué criterio se eligen.",
           "doc": "documentacion/uso/configuracion/programas-cmd-powershell-y-git.md"
+        },
+        {
+          "title": "Accesibilidad",
+          "summary": "El contraste mínimo del texto de la terminal, el lector de pantalla y los temas de contraste de Windows.",
+          "doc": "documentacion/uso/configuracion/accesibilidad.md"
         }
       ],
-      "purpose": "Todo WTerminal se cambia desde Ajustes, sin reiniciar y con guardado automático (en `settings.json`, validado). Tiene ocho pestañas, un buscador que mira en todas, la explicación de cada ajuste al pasar el ratón, temas con variantes y temas propios, y un «Restablecer» que pregunta qué devolver a fábrica.",
+      "suggestion": "",
+      "purpose": "Todo WTerminal se cambia desde Ajustes, sin reiniciar y con guardado automático (en `settings.json`, validado). Tiene nueve categorías en una columna, un buscador que mira en todas, la explicación de cada ajuste al pasar el ratón, temas con variantes, temas propios, temas instalables que cambian la interfaz entera (con estilos y un editor con vista previa), y un «Restablecer» que pregunta qué devolver a fábrica.",
       "steps": [
         "El engranaje de la barra, `Ctrl+,` o `:settings` abren Ajustes.",
         "Escribe en el buscador: se ven solo los ajustes que lo contienen, en todas las pestañas (no hacen falta tildes).",
@@ -670,11 +699,12 @@
           "doc": "documentacion/uso/perfiles-y-plugins/plugins.md"
         }
       ],
+      "suggestion": "",
       "purpose": "Lleva tu WTerminal a otro equipo con un perfil `.winslim-profile` o un instalador reproducible `.ps1` (sin contraseñas, tokens ni claves privadas), y amplía lo que detecta con plugins declarativos: describen intérpretes y tecnologías, no cargan código.",
       "steps": [
-        "Ajustes › Sistema › Perfiles portables: exporta el perfil o el instalador.",
+        "Ajustes › Perfiles: exporta el perfil o el instalador.",
         "En el otro equipo, ejecuta el instalador o importa el perfil desde el mismo sitio; comprueba el sistema y la descarga antes de instalar.",
-        "Para un plugin, instala su `plugin.json` desde Ajustes › Sistema: se valida antes de aceptarlo."
+        "Para un plugin, instala su `plugin.json` desde Ajustes › Integración: se valida antes de aceptarlo."
       ]
     },
     {
@@ -683,7 +713,8 @@
       "doc": "documentacion/uso/idiomas.md",
       "what": "La interfaz está disponible en 15 idiomas.",
       "includes": [],
-      "purpose": "La interfaz, los menús, los mensajes y las respuestas de las órdenes internas salen en 15 idiomas; de fábrica, en el del sistema, y el cambio se ve al momento. Los nombres propios, las rutas, las órdenes y su salida no se traducen, porque traducirlos los rompería.",
+      "suggestion": "La interfaz está disponible en 15 idiomas. Por defecto sigue al idioma del sistema (auto); el desplegable de Ajustes permite fijar uno, y el cambio se aplica al instante sin reiniciar. Alcanza a los paneles, el menú contextual, el explorador, los mensajes de error y el banner de cada sesión.",
+      "purpose": "La interfaz, los menús, los mensajes y las respuestas de las órdenes internas salen en 15 idiomas; de fábrica, en el del sistema, y el cambio se ve al momento. Las explicaciones de los programas y lo que WTerminal escribe al instalarlos o actualizarlos salen en español y, con cualquier otro idioma, en inglés. Los nombres propios, las rutas, las órdenes y su salida no se traducen, porque traducirlos los rompería.",
       "steps": [
         "Elige el idioma en el desplegable de Ajustes, o en la terminal con `:language list` y `:language <código>`.",
         "`auto` vuelve al idioma del sistema."
@@ -693,31 +724,34 @@
   "settings": {
     "tabs": [
       {
-        "id": "apariencia",
-        "title": "Apariencia",
-        "has": "Tema y colores",
-        "explanation": "Cómo se ve WTerminal: el tema (agrupados por color, cada uno con variantes), si recolorea toda la ventana o solo el acento, los colores de fondo, texto y los 16 de la paleta ANSI, y hasta 24 temas propios.",
+        "id": "personalizacion",
+        "title": "Personalización",
+        "has": "Estilos y colores; temas con su editor; letra y tamaño de la interfaz; accesibilidad; qué botones y paneles se ven; el clic derecho y su menú; atajos de teclado",
+        "explanation": "Todo lo que cambia el aspecto y el manejo de la ventana: el estilo (15 juegos de colores, con variantes), si recolorea toda la interfaz o solo el acento, hasta 24 estilos propios y los 16 colores ANSI; el tema, que cambia qué botones hay, dónde va cada barra y qué forma tiene todo, con diez de fábrica que funcionan con cualquier estilo y un editor con vista previa; la letra y el tamaño de la interfaz; el contraste mínimo del texto de la terminal, el lector de pantalla y los temas de contraste de Windows; qué botones y paneles se ven, el clic derecho y los atajos.",
         "steps": [
-          "Ajustes › Apariencia.",
-          "Elige un tema: se aplica al momento.",
-          "Cambia el acento o un color ANSI y guárdalo como tema propio; sale con los demás en `:theme list`."
+          "Ajustes › Personalización.",
+          "Elige un estilo: los colores cambian al momento.",
+          "En «Temas», «Probar» enseña uno durante 20 s; «Conservar» lo deja puesto y «Quitar el tema» devuelve la ventana de antes.",
+          "«Crear un tema» o «Copiar y editar» abre el editor: pulsa una pieza de la vista previa, cámbiala o arrástrala, y guarda el tema o su archivo.",
+          "En «Atajos de teclado», pulsa en un campo y después la combinación nueva."
         ]
       },
       {
         "id": "terminal",
         "title": "Terminal",
-        "has": "Texto y cursor, enlaces, marcas de orden, acciones, sugerencias de la shell y banner",
-        "explanation": "La letra (fuente, tamaño, interlineado y grosor), el cursor, los enlaces de la salida, las marcas de orden, cómo se escriben las órdenes de las acciones, las sugerencias del historial en cada shell y el banner al abrir.",
+        "has": "Texto y cursor, pegar, cerrar y recuperar pestañas, órdenes y enlaces, sugerencias y colores al escribir, banner de inicio y alias",
+        "explanation": "La letra (fuente, tamaño, interlineado y grosor), el cursor, copiar al seleccionar, las preguntas antes de pegar varias líneas y de cerrar con órdenes en marcha, recuperar las pestañas, los enlaces de la salida, las marcas de orden, cómo se escriben las órdenes de las acciones, las sugerencias del historial en cada shell, el banner al abrir y los alias propios.",
         "steps": [
           "Ajustes › Terminal.",
           "Sube el tamaño de letra (o `Ctrl+=` con el foco en la terminal; `Ctrl+0` lo devuelve).",
-          "Elige el color de las sugerencias del historial: se ve en la siguiente orden que escribas."
+          "Elige el color de las sugerencias del historial: se ve en la siguiente orden que escribas.",
+          "En «Alias manuales», añade uno (nombre y orden): sale en las pestañas que abras después."
         ]
       },
       {
         "id": "ia",
         "title": "IA",
-        "has": "Chat de agentes, consejero, permisos, guía y control de WTerminal por las IA, clave de API",
+        "has": "Agentes y clave de API, chat lateral, historial, ayuda cuando falla una orden, permisos y guía",
         "explanation": "El chat de agentes, el modo consejero (el aviso cuando falla una orden), lo que pueden tocar los agentes, la guía de WTerminal que reciben, si pueden manejar WTerminal y la clave de API cuando falta.",
         "steps": [
           "Ajustes › IA.",
@@ -726,49 +760,60 @@
         ]
       },
       {
-        "id": "general",
-        "title": "General",
-        "has": "Inicio y paneles, secciones visibles, interfaz modular, entornos, carpeta propia, avisos, privacidad y red",
-        "explanation": "Qué se abre al arrancar, qué secciones y botones se ven (lo que sobra se quita), los entornos habilitados, la carpeta propia de descargas y cachés, los avisos y la privacidad. WTerminal no envía telemetría.",
+        "id": "entornos",
+        "title": "Entornos",
+        "has": "Qué shell se abre, cuáles se ofrecen, cómo se detectan y la carpeta propia de descargas",
+        "explanation": "Con qué shell abren las pestañas nuevas, qué entornos se ofrecen, cómo se detectan y la carpeta propia donde WTerminal guarda lo que descarga y sus cachés.",
         "steps": [
-          "Ajustes › General.",
+          "Ajustes › Entornos.",
           "Elige el entorno con el que abren las pestañas nuevas.",
           "«Gestionar la carpeta propia…» enseña cuánto ocupa cada carpeta, para qué sirve y si se puede borrar."
         ]
       },
       {
-        "id": "atajos",
-        "title": "Atajos",
-        "has": "Atajos de teclado y alias manuales",
-        "explanation": "Los atajos de teclado de todas las acciones y los alias propios que se añaden a cada shell.",
-        "steps": [
-          "Ajustes › Atajos.",
-          "Pulsa en el campo de «Nueva pestaña» y después la combinación nueva.",
-          "Añade un alias (nombre y orden): sale en las pestañas que abras después."
-        ]
-      },
-      {
-        "id": "sistema",
-        "title": "Sistema",
-        "has": "PATH, integración de Windows y permisos de administrador, perfiles portables, plugins y LTools",
-        "explanation": "Lo que toca Windows: el PATH (invocar `wterminal` desde cualquier consola), la integración con Windows (también WTerminal como terminal predeterminada: las consolas de Windows se abren en sus pestañas, las de administrador si se quiere y el banner en cada shell), los permisos de administrador (gsudo y NSudo), los perfiles portables (con un perfil automático siempre al día), los plugins y LTools.",
-        "steps": [
-          "Ajustes › Sistema.",
-          "Activa la integración con el PATH y abre una consola nueva.",
-          "`wterminal open .` abre en WTerminal una pestaña en esa carpeta.",
-          "En Integración de Windows › Terminal predeterminada, marca «Abrir las consolas de Windows en WTerminal» y abre `cmd` desde Ejecutar: sale en una pestaña de WTerminal con su banner. Desmarcarlo devuelve lo que había.",
-          "En Perfiles portables, «Guardar mis ajustes en un perfil automático» (encendido de fábrica) mantiene WTerminal-Perfil-automatico.ps1 con tu configuración más reciente cada vez que cambias un ajuste; tus perfiles van aparte."
-        ]
-      },
-      {
         "id": "programas",
         "title": "Programas",
-        "has": "cmd, PowerShell y Git",
-        "explanation": "Ajustes de los propios cmd, PowerShell y Git que WTerminal puede escribir por ti en su perfil o su configuración: salida en UTF-8, rutas largas y los valores recomendados de cada uno.",
+        "has": "Los ajustes propios de cmd, PowerShell, Git y los demás programas",
+        "explanation": "Los ajustes que cada programa documenta y que se notan al trabajar: el prompt, el historial y la tecla Tab de las shells, cómo enseña Git los conflictos, la memoria de WSL, las compilaciones a la vez de Rust, la telemetría… WTerminal los guarda donde los lee el propio programa, valen también fuera de ella y se deshacen con un botón. Solo salen los programas instalados.",
         "steps": [
           "Ajustes › Programas.",
           "Abre el desplegable de Git y activa «Rutas largas» (`core.longpaths`).",
           "Los valores recomendados de cada programa se aplican de una vez."
+        ]
+      },
+      {
+        "id": "aplicacion",
+        "title": "Aplicación",
+        "has": "Idioma e inicio, carpetas y archivos, bajo consumo, privacidad y red, actualizaciones y avisos",
+        "explanation": "Lo que WTerminal hace por su cuenta: el idioma, qué se abre al arrancar, con qué se abren carpetas y archivos, el modo de bajo consumo, la privacidad, qué actualizaciones se buscan y qué avisos salen. WTerminal no envía telemetría.",
+        "steps": [
+          "Ajustes › Aplicación.",
+          "Elige el idioma: el cambio se ve al momento.",
+          "En «Actualizaciones», marca de qué orígenes quieres aviso.",
+          "En «Avisos» salen los que apagaste, para volver a encenderlos."
+        ]
+      },
+      {
+        "id": "integracion",
+        "title": "Integración",
+        "has": "PATH, integración con Windows, permisos de administrador, plugins y LTools",
+        "explanation": "Lo que toca el sistema: el PATH (invocar `wterminal` desde cualquier consola), la integración con Windows (también WTerminal como terminal predeterminada: las consolas de Windows se abren en sus pestañas, las de administrador si se quiere y el banner en cada shell), los permisos de administrador (gsudo y NSudo), los plugins y LTools.",
+        "steps": [
+          "Ajustes › Integración.",
+          "Activa la integración con el PATH y abre una consola nueva.",
+          "`wterminal open .` abre en WTerminal una pestaña en esa carpeta.",
+          "En Integración de Windows › Terminal predeterminada, marca «Abrir las consolas de Windows en WTerminal» y abre `cmd` desde Ejecutar: sale en una pestaña de WTerminal con su banner. Desmarcarlo devuelve lo que había."
+        ]
+      },
+      {
+        "id": "perfiles",
+        "title": "Perfiles",
+        "has": "Perfiles portables, el automático y qué guarda cada uno",
+        "explanation": "Llevar la configuración a otro equipo: perfiles portables con los ajustes, temas y programas que elijas (sin contraseñas ni claves), y uno automático siempre al día.",
+        "steps": [
+          "Ajustes › Perfiles.",
+          "«Guardar mis ajustes en un perfil automático» (encendido de fábrica) mantiene WTerminal-Perfil-automatico.ps1 con tu configuración más reciente cada vez que cambias un ajuste; tus perfiles van aparte.",
+          "Elige qué guarda un perfil y expórtalo."
         ]
       },
       {
@@ -795,18 +840,58 @@
       },
       {
         "key": "themeId",
-        "type": "silver, winslim, ocean, forest, amber, violet, nordic, crimson, matrix, contrast, slate, plum, teal o el id custom-… de un tema propio",
+        "type": "silver, slate, winslim, ocean, nordic, teal, mint, forest, matrix, amber, gold, crimson, ruby, violet, plum o el id custom-… de un estilo propio. El id antiguo contrast se lee como Negro y plata con themeHighContrast encendido",
         "default": "silver"
       },
       {
         "key": "themeRecolorAll",
-        "type": "booleano: el tema recolorea fondos, superficies y texto y no solo el acento",
+        "type": "booleano: el estilo recolorea fondos, superficies y texto, no solo el acento, en todos los estilos",
         "default": "false"
       },
       {
+        "key": "themeHighContrast",
+        "type": "booleano: alto contraste sobre cualquier estilo, de fábrica o propio. Se calcula al aplicarlo (texto blanco, fondos más oscuros, acento y texto secundario a 7:1, bordes a 3:1, estados y los 16 ANSI a 4,5:1 sobre negro; highContrastPreferences en theme.ts); los colores que ves en Ajustes siguen siendo los tuyos",
+        "default": "false"
+      },
+      {
+        "key": "terminalContrast",
+        "type": "off, aa (4,5:1) o aaa (7:1): contraste mínimo del texto de la terminal sobre su fondo; solo cambia el que no llega",
+        "default": "aa"
+      },
+      {
+        "key": "systemContrast",
+        "type": "booleano, solo Windows: con un tema de contraste de Windows puesto, toda la ventana usa sus colores",
+        "default": "true"
+      },
+      {
+        "key": "screenReader",
+        "type": "auto, on u off: pasar al lector de pantalla lo que sale en la terminal; en auto, si Windows dice que hay uno",
+        "default": "auto"
+      },
+      {
+        "key": "skinId",
+        "type": "id de un tema, de los de fábrica o de los instalados; vacío, ninguno. Se pinta por encima sin cambiar los demás ajustes",
+        "default": "\"\""
+      },
+      {
+        "key": "skinStyle",
+        "type": "solo para los temas con colores propios: id de una de sus combinaciones, user (los colores de tu estilo) o vacío, el original. Siguen a themeRecolorAll y themeHighContrast como cualquier estilo",
+        "default": "\"\""
+      },
+      {
         "key": "customThemes",
-        "type": "hasta 24 temas propios (id, label, palette con los 11 colores, ansi opcional)",
+        "type": "hasta 24 estilos propios (id, label, palette con los 11 colores; ansi, parts y shells opcionales)",
         "default": "[]"
+      },
+      {
+        "key": "themeParts",
+        "type": "los colores propios de cada pieza de la ventana (barra, pestañas, chat, menús, avisos…): pieza → color → #rrggbb, transparent o el nombre de un color general. Vacío, los generales (Colores de cada parte)",
+        "default": "{}"
+      },
+      {
+        "key": "themeShells",
+        "type": "los colores de la terminal y los 16 ANSI de una sola clase de shell: clase → colors y ansi. Vacío, los de todas",
+        "default": "{}"
       },
       {
         "key": "accentColor",
@@ -816,12 +901,12 @@
       {
         "key": "terminalBackground",
         "type": "#rrggbb",
-        "default": "#0d0d0d"
+        "default": "#080808"
       },
       {
         "key": "terminalForeground",
         "type": "#rrggbb",
-        "default": "#d4d4d4"
+        "default": "#d7d7d7"
       },
       {
         "key": "terminalAnsiColors",
@@ -869,6 +954,11 @@
         "default": "true"
       },
       {
+        "key": "terminalCommandMarks",
+        "type": "booleano: marcas de cada orden (OSC 133): dónde empieza y acaba, si falló, copiar su salida y saltar entre órdenes. Sin ellas no hay nombre de pestaña ocupada, aviso al terminar ni buscador del historial",
+        "default": "true"
+      },
+      {
         "key": "terminalLinks",
         "type": "booleano: URL y OSC 8 clicables con Ctrl+clic",
         "default": "true"
@@ -889,8 +979,98 @@
         "default": "true"
       },
       {
+        "key": "applyProgramDefaults",
+        "type": "booleano: poner a cada programa instalado, una vez y sin pisar lo que tuviera el usuario, los valores que recomienda WTerminal (Ajustes › Programas)",
+        "default": "true"
+      },
+      {
+        "key": "busyTabRename",
+        "type": "booleano: una orden que tarda más de busyTabSeconds pone su nombre en la pestaña mientras corre. El puesto a mano manda. Necesita terminalCommandMarks",
+        "default": "true"
+      },
+      {
+        "key": "busyTabColor",
+        "type": "booleano: y un color según el tipo de orden, las reglas propias o, si no, por turno. El puesto a mano manda",
+        "default": "true"
+      },
+      {
+        "key": "busyTabSeconds",
+        "type": "1–3600: segundos que tarda una orden en contar como larga",
+        "default": "5"
+      },
+      {
+        "key": "busyTabSecondsLowPower",
+        "type": "1–3600: lo mismo en el modo de bajo consumo",
+        "default": "10"
+      },
+      {
+        "key": "busyTabColors",
+        "type": "texto: color de cada tipo de orden, tipo=color separados por comas",
+        "default": "logs=blue,server=green,build=orange,install=purple,network=cyan"
+      },
+      {
+        "key": "busyTabRules",
+        "type": "texto: reglas propias, «principio de la orden=color» separadas por ;",
+        "default": "\"\""
+      },
+      {
+        "key": "busyTabExclude",
+        "type": "texto: programas que duran pero se están usando: solo cambian el nombre, sin color. Separados por comas",
+        "default": "vim,nvim,vi,nano,micro,emacs,hx,less,more,man,htop,top,btop,glances,ssh,mosh,telnet,tmux,screen,zellij,wsl,cmd,powershell,pwsh,bash,zsh,fish,sh,claude,codex,gemini,qwen,opencode,aider,copilot,ollama"
+      },
+      {
+        "key": "busyDoneMarkSeconds",
+        "type": "0–3600: segundos que la pestaña enseña que la orden terminó",
+        "default": "8"
+      },
+      {
+        "key": "busyTabGroup",
+        "type": "booleano: al entrar en una pestaña ocupada, verla junto a las demás en marcha (hasta 4)",
+        "default": "false"
+      },
+      {
+        "key": "busyTabUngroup",
+        "type": "booleano: sacar de esa vista la que termina, salvo la que se está mirando",
+        "default": "true"
+      },
+      {
+        "key": "busyTabUngroupSeconds",
+        "type": "0–3600: segundos que espera antes de sacarla",
+        "default": "5"
+      },
+      {
+        "key": "commandDoneNotice",
+        "type": "booleano: avisar al terminar una orden larga, con lo que tardó y su código si falló",
+        "default": "true"
+      },
+      {
+        "key": "commandDoneSeconds",
+        "type": "1–86400: segundos a partir de los que avisa",
+        "default": "10"
+      },
+      {
+        "key": "commandDoneSecondsLowPower",
+        "type": "1–86400: lo mismo en el modo de bajo consumo",
+        "default": "20"
+      },
+      {
+        "key": "commandDoneOtherTab",
+        "type": "booleano: si termina en otra pestaña, avisarlo en la que se está viendo, con un botón para ir",
+        "default": "true"
+      },
+      {
+        "key": "commandDoneNoticeSeconds",
+        "type": "0–3600: segundos que se ve ese aviso. 0: hasta cerrarlo",
+        "default": "12"
+      },
+      {
+        "key": "commandHistoryMax",
+        "type": "0–100000: órdenes que recuerda el buscador del historial (en memoria, se pierden al cerrar). 0: ninguna",
+        "default": "10000"
+      },
+      {
         "key": "keepActionCommandLine",
-        "type": "booleano: la línea que teclea una acción se queda a la vista (de fábrica se borra porque la orden ya sale en la cabecera; 22-11). Desde el 13-12 vale también para las órdenes internas (:theme, :banner…): encendido, la orden se queda en su línea detrás del prompt, como una escrita a mano; apagado, se repite atenuada encima de su respuesta",
+        "type": "booleano: la línea que teclea una acción se queda a la vista (de fábrica se borra, porque la orden ya sale en la cabecera). Vale también para las órdenes internas (:style, :banner…): encendido, la orden se queda en su línea detrás del prompt, como una escrita a mano; apagado, se repite atenuada encima de su respuesta",
         "default": "false"
       },
       {
@@ -910,12 +1090,12 @@
       },
       {
         "key": "agentChatCanEdit",
-        "type": "booleano: el chat deja elegir los modos que editan («Aceptar ediciones», que pasa a ser el de fábrica, y «Auto»). Apagado, solo leen (Manual y Plan)",
+        "type": "booleano: el chat deja elegir los modos que editan («Aceptar ediciones», que pasa a ser el de fábrica, y «Aprobar automáticamente»). Apagado, solo leen (Solicitar aprobación y Plan)",
         "default": "false"
       },
       {
         "key": "agentGuideLanguage",
-        "type": "en (de fábrica), es o auto: el idioma de la guía que WTerminal da a las IA (no el de su respuesta: la guía le dice el idioma del usuario y que conteste en él). En inglés la siguen mejor y gasta menos; auto la da en español si la interfaz lo está (13-12)",
+        "type": "en (de fábrica), es o auto: el idioma de la guía que WTerminal da a las IA (no el de su respuesta: la guía le dice el idioma del usuario y que conteste en él). En inglés la siguen mejor y gasta menos; auto la da en español si la interfaz lo está",
         "default": "\"en\""
       },
       {
@@ -945,13 +1125,83 @@
       },
       {
         "key": "agentChatAllowBypass",
-        "type": "booleano: el chat deja elegir «Omitir permisos» (el agente hace todo sin preguntar, órdenes incluidas). Pide también agentChatCanEdit; nunca es el modo de fábrica",
+        "type": "booleano: el chat deja elegir «Acceso completo» (el agente hace todo sin preguntar, órdenes incluidas). Pide también agentChatCanEdit; nunca es el modo de fábrica",
         "default": "false"
       },
       {
         "key": "agentChatRemember",
         "type": "booleano: el chat manda con cada pregunta las últimas 6 vueltas de la conversación, para que el agente la recuerde; «Nueva conversación» la borra",
         "default": "true"
+      },
+      {
+        "key": "agentChatMaxOpen",
+        "type": "1–20: chats abiertos a la vez",
+        "default": "6"
+      },
+      {
+        "key": "agentChatMaxAttachments",
+        "type": "1–20: archivos por pregunta",
+        "default": "5"
+      },
+      {
+        "key": "agentChatAdvisorSend",
+        "type": "booleano: la pregunta del modo consejero se manda sola; apagado, se deja escrita",
+        "default": "false"
+      },
+      {
+        "key": "agentChatHistory",
+        "type": "booleano: los chats se guardan en el historial y se pueden volver a abrir",
+        "default": "true"
+      },
+      {
+        "key": "agentChatRestore",
+        "type": "booleano: al abrir el chat vuelven las pestañas de la última vez",
+        "default": "true"
+      },
+      {
+        "key": "agentChatNativeSessions",
+        "type": "booleano: Claude Code y Codex retoman su propia sesión: cada pregunta manda solo lo nuevo. Pide agentChatRemember",
+        "default": "true"
+      },
+      {
+        "key": "agentChatAutoTitle",
+        "type": "booleano: el agente pone el título del chat; gasta una pregunta más",
+        "default": "false"
+      },
+      {
+        "key": "agentChatShowResumed",
+        "type": "booleano: marca discreta en las respuestas que retoman la sesión",
+        "default": "true"
+      },
+      {
+        "key": "agentChatPinHelp",
+        "type": "booleano: el chat de ayuda, fijado arriba del historial",
+        "default": "true"
+      },
+      {
+        "key": "agentChatForgetNative",
+        "type": "booleano: al borrar un chat, borrar también su sesión de Claude Code o Codex",
+        "default": "false"
+      },
+      {
+        "key": "agentChatCleanup",
+        "type": "booleano: borrar solos los chats sin usar, salvo los abiertos y los fijados",
+        "default": "false"
+      },
+      {
+        "key": "agentChatCleanupDays",
+        "type": "1–3650: días sin usarse para borrarlos",
+        "default": "90"
+      },
+      {
+        "key": "agentChatHelpMaxDays",
+        "type": "0–3650: empezar otro chat de ayuda pasados estos días. 0: nunca",
+        "default": "0"
+      },
+      {
+        "key": "agentChatHelpMaxMessages",
+        "type": "0–10000: lo mismo por mensajes. 0: nunca",
+        "default": "0"
       },
       {
         "key": "showAgentChatButton",
@@ -965,8 +1215,38 @@
       },
       {
         "key": "copyOnSelect",
-        "type": "booleano",
+        "type": "booleano: al soltar el ratón, lo seleccionado va al portapapeles (la selección sigue marcada). Casilla en Terminal y :terminal copy-on-select on/off",
         "default": "true"
+      },
+      {
+        "key": "pasteWarning",
+        "type": "booleano: preguntar antes de pegar varias líneas",
+        "default": "true"
+      },
+      {
+        "key": "pasteWarningHeld",
+        "type": "booleano: también cuando la shell las recibe juntas y espera al Intro. Necesita pasteWarning",
+        "default": "true"
+      },
+      {
+        "key": "closeWarning",
+        "type": "booleano: preguntar antes de cerrar una pestaña o la ventana con órdenes en marcha. Necesita terminalCommandMarks",
+        "default": "true"
+      },
+      {
+        "key": "restoreTabs",
+        "type": "booleano: al abrir, volver a abrir las pestañas de la última vez, sin repetir ninguna orden. Apagado, borra pestanas.json",
+        "default": "true"
+      },
+      {
+        "key": "terminalMenuHidden",
+        "type": "texto: las opciones del menú del clic derecho que NO salen, separadas por comas, entre copy, cut, delete, paste, selectAll, search, clear, saveOutput, copyLastOutput, settings, openDirectory (TERMINAL_MENU_ITEMS, igual en preferences.rs y terminal-menu.ts). Una opción nueva sale sola. Si se ocultan todas, el clic derecho no abre nada. Casillas en Terminal › «Opciones del menú del clic derecho»",
+        "default": "selectAll,clear"
+      },
+      {
+        "key": "terminalRightClick",
+        "type": "menu, paste (pegar, como las consolas de Windows) o copyPaste (copiar si hay selección y si no pegar, como Windows Terminal). Con Mayús, siempre el menú",
+        "default": "menu"
       },
       {
         "key": "terminalPadding",
@@ -975,18 +1255,23 @@
       },
       {
         "key": "terminalScrollback",
-        "type": "1000–100000. Con presupuesto de memoria (scrollbackForColumns, unos 20M celdas ≈ 240 MB): xterm guarda cada fila al ancho de la rejilla, así que con la reserva horizontal por encima de 2048 columnas se conservan menos líneas (5120 a 4096, 1280 a 16384, nunca menos de 500). Se fija antes de cada cambio de ancho; sin él, compilar con cargo en modo detallado (órdenes de rustc de miles de columnas) dejaba la interfaz sin memoria (28-11). Con 40M celdas aún llegaba a 2,9 GB: cada cambio de ancho tiene a la vez el búfer viejo y el nuevo",
+        "type": "1000–100000. Con presupuesto de memoria (scrollbackForColumns, unos 20M celdas ≈ 240 MB): xterm guarda cada fila al ancho de la rejilla, así que con la reserva horizontal por encima de 2048 columnas se conservan menos líneas (5120 a 4096, 1280 a 16384, nunca menos de 500). Se fija antes de cada cambio de ancho, que tiene a la vez el búfer viejo y el nuevo",
         "default": "10000"
       },
       {
         "key": "fastfetchColor",
-        "type": "#rrggbb",
-        "default": "color del banner de información del sistema"
+        "type": "#rrggbb: color de la información del sistema",
+        "default": "#b8bec6"
       },
       {
         "key": "terminalCursorColor",
-        "type": "#rrggbb",
-        "default": "color del cursor"
+        "type": "#rrggbb: color del cursor",
+        "default": "#b8bec6"
+      },
+      {
+        "key": "uiFontFamily",
+        "type": "terminal (la misma letra que la terminal) o system (la del sistema: Segoe UI en Windows). Variable --ui-font",
+        "default": "terminal"
       },
       {
         "key": "uiDensity",
@@ -995,7 +1280,7 @@
       },
       {
         "key": "uiScale",
-        "type": "80–500 (%), escrito en un cuadro numérico (se aplica con Intro o al salir de él): tamaño de barra, pestañas, explorador, avisos, paleta y contenido de los paneles; las casillas de terminal no se escalan. Por encima del 200 % se aplica como mucho lo que deja la interfaz en 480 px de ancho (effectiveUiScale) y Ajustes lo avisa. Con la barra estrecha (640 px de CSS o menos: una ventana pequeña o el 137 % en una de 800), Proyectos, Biblioteca, Dependencias y Ajustes pasan a icono, con su nombre en un aviso propio que sale enseguida bajo el botón al pasar el ratón o llegar con el teclado (data-tip; el title nativo de WebView2 tardaba, a veces no salía y se perdía entre botones pegados, 14-11; lo llevan también ⟳ y el de idioma), y el selector de entorno recupera el sitio (antes se quedaba en «(»). Lo comprueba test:toolbar-layout. Atajos Ctrl+Alt+=, Ctrl+Alt+- (pasos de 10), Ctrl+Alt+0 y paleta",
+        "type": "80–500 (%), escrito en un cuadro numérico (se aplica con Intro o al salir de él): tamaño de barra, pestañas, explorador, avisos, paleta y contenido de los paneles; las casillas de terminal no se escalan. Por encima del 200 % se aplica como mucho lo que deja la interfaz en 480 px de ancho (effectiveUiScale) y Ajustes lo avisa. Si la ventana tiene menos de 420 px de alto en esa escala (al 200 %, menos de 840; al 100 %, casi la ventana mínima), cada panel se desplaza entero, con su cabecera y su pie, y no se redimensiona con el ratón. Con la barra estrecha (640 px de CSS o menos: una ventana pequeña o el 137 % en una de 800), Proyectos, Biblioteca, Dependencias y Ajustes pasan a icono, con su nombre en un aviso propio que sale enseguida bajo el botón al pasar el ratón o llegar con el teclado (data-tip; lo llevan también ⟳ y el de idioma), y el selector de entorno ocupa el sitio que dejan. Lo comprueba test:toolbar-layout. Atajos Ctrl+Alt+=, Ctrl+Alt+- (pasos de 10), Ctrl+Alt+0 y paleta",
         "default": "100"
       },
       {
@@ -1025,17 +1310,17 @@
       },
       {
         "key": "scriptRunCommands",
-        "type": "cómo ejecuta «Ejecutar en WTerminal» las extensiones que WTerminal no conoce o que se quieren de otra forma: una línea ext=orden {file} por extensión (hasta 32; las que no se entienden se descartan)",
-        "default": "mysh=mysh {file}"
+        "type": "cómo ejecuta «Ejecutar en WTerminal» las extensiones que WTerminal no conoce o que se quieren de otra forma: una línea ext=orden {file} por extensión, por ejemplo mysh=mysh {file} (hasta 32; las que no se entienden se descartan)",
+        "default": "\"\""
       },
       {
         "key": "lowPowerMode",
-        "type": "booleano: modo de bajo consumo. La precarga del catálogo de Dependencias no se hace al arrancar (se construye al abrir el panel), la comprobación de actualizaciones de WinGet espera dos minutos y las sondas de ecosistema van de una en una. Se aplica en el siguiente arranque",
+        "type": "booleano: modo de bajo consumo. La precarga del catálogo de Dependencias no se hace al arrancar (se construye al abrir el panel), la comprobación de actualizaciones de los programas espera dos minutos y las sondas de ecosistema van de una en una. Se aplica en el siguiente arranque",
         "default": "false"
       },
       {
         "key": "probeLowPriority",
-        "type": "booleano: las sondas de detección (versiones de lenguajes, IA, gestores de paquetes, WinGet) corren con prioridad baja para ceder el paso a las pestañas. 26-11: con todas a la vez y prioridad normal, cmd sacaba 49 líneas por segundo durante la detección del arranque y 153 después. Solo las sondas (run_with_timeout y output_text_probe), nunca los programas que abre el usuario. Casilla: General › «Detectar entornos con prioridad baja»",
+        "type": "booleano: las sondas de detección (versiones de lenguajes, IA, gestores de paquetes, WinGet) corren con prioridad baja para ceder el paso a las pestañas. Solo las sondas (run_with_timeout y output_text_probe), nunca los programas que abre el usuario. Casilla: General › «Detectar entornos con prioridad baja»",
         "default": "true"
       },
       {
@@ -1054,9 +1339,39 @@
         "default": "true"
       },
       {
-        "key": "checkPackageUpdatesOnStartup",
-        "type": "booleano: preguntar al gestor de paquetes por actualizaciones al arrancar",
+        "key": "checkProjectUpdatesOnStartup",
+        "type": "booleano: al arrancar, mirar si las releases descargadas de tus proyectos de GitHub tienen versión nueva y si tus clones tienen commits nuevos (git ls-remote). Solo avisa",
         "default": "true"
+      },
+      {
+        "key": "checkPackageUpdatesOnStartup",
+        "type": "booleano: preguntar al arrancar, en paralelo y sin instalar nada, a todos los orígenes de programas del equipo (WinGet, Microsoft Store, Chocolatey, Scoop, npm, pip, rustup, cargo; en Linux el gestor de la distro, AUR, Flatpak y Snap; en macOS Homebrew y la Mac App Store)",
+        "default": "true"
+      },
+      {
+        "key": "packageUpdateMutedSources",
+        "type": "texto: orígenes de los que no avisa el aviso de actualizaciones de programas, ids separados por comas (winget, msstore, choco, scoop, npm, pip, rustup, cargo…; en Linux y macOS los suyos). A esos ni se les pregunta al arrancar. Se elige con casillas en Ajustes › Aplicación o con «No avisar de X» en el propio aviso",
+        "default": "\"\" (avisa de todos)"
+      },
+      {
+        "key": "packageUpdateAllSkip",
+        "type": "texto: orígenes que «Actualizar todo (todos los orígenes)» se salta, los mismos ids separados por comas. Su botón propio sigue funcionando. Se elige con casillas en Ajustes › Aplicación",
+        "default": "\"\""
+      },
+      {
+        "key": "updateReinstall",
+        "type": "booleano: si la versión nueva de un programa usa otro tipo de instalador, «Actualizar todo» lo reinstala (descarga la nueva, quita la vieja, instala y, si falla, repone la anterior). Apagado, solo dice las órdenes. Lo que WTerminal está usando no se desinstala nunca. Casilla: Ajustes › Aplicación › «Reinstalar lo que no se pueda actualizar»",
+        "default": "true"
+      },
+      {
+        "key": "packageUpdateReminderHours",
+        "type": "0–720: horas que «Más tarde» calla el aviso de programas y el de proyectos si no cambia lo pendiente. 0: hasta volver a abrir WTerminal",
+        "default": "24"
+      },
+      {
+        "key": "lowDiskWarnGb",
+        "type": "0–500: con menos de estos GB libres en el disco del sistema, las acciones que actualizan todo un origen piden confirmación. 0: nunca",
+        "default": "5"
       },
       {
         "key": "webview2Missing",
@@ -1089,6 +1404,11 @@
         "default": "\"\""
       },
       {
+        "key": "handoffBanner",
+        "type": "booleano: el banner también en las consolas que Windows traspasa a WTerminal cuando es la terminal predeterminada",
+        "default": "true"
+      },
+      {
         "key": "scriptsHereDepth",
         "type": "0–10",
         "default": "3"
@@ -1096,7 +1416,7 @@
       {
         "key": "autoStartDocker",
         "type": "booleano",
-        "default": "true"
+        "default": "false"
       },
       {
         "key": "exclusiveAccordionGroups",
@@ -1110,8 +1430,8 @@
       },
       {
         "key": "fileManagerId",
-        "type": "id de gestor",
-        "default": "\"\""
+        "type": "gestor de archivos con el que se abren las carpetas (nautilus, dolphin, thunar, nemo, caja, pcmanfm…). Se elige en Ajustes › Aplicación si hay más de uno, o con ★ en el Explorador",
+        "default": "\"\" (el del sistema)"
       },
       {
         "key": "viewportCols",
@@ -1194,11 +1514,6 @@
         "default": "true"
       },
       {
-        "key": "showQuickActions",
-        "type": "booleano: acciones rápidas bajo el banner",
-        "default": "true"
-      },
-      {
         "key": "ltoolsEnabled",
         "type": "booleano: integración experimental de LTools en la Biblioteca",
         "default": "false"
@@ -1235,7 +1550,12 @@
       },
       {
         "key": "showTerminalOnlyGuide",
-        "type": "booleano: la guía del modo de pantalla limpia con su atajo de salida; su «No volver a mostrar» la apaga y se vuelve a encender con su casilla («Guía visible en pantalla limpia») o desde Ajustes › Avisos",
+        "type": "booleano: la guía del modo de pantalla limpia con su atajo de salida; su «No volver a mostrar» la apaga y se vuelve a encender con su casilla («Guía visible en pantalla limpia») o desde Ajustes › Aplicación",
+        "default": "true"
+      },
+      {
+        "key": "showFirstSteps",
+        "type": "booleano: la guía de primeros pasos sale al arrancar; terminarla o saltarla lo apaga",
         "default": "true"
       },
       {
@@ -1409,6 +1729,11 @@
         "default": "Ctrl+Shift+W"
       },
       {
+        "key": "shortcutReopenTab",
+        "type": "atajo: Volver a abrir la última pestaña cerrada (vacío = sin tecla; ver Atajos de teclado)",
+        "default": "Ctrl+Shift+Z"
+      },
+      {
         "key": "shortcutRenameTab",
         "type": "atajo: Renombrar la pestaña (vacío = sin tecla; ver Atajos de teclado)",
         "default": "\"\""
@@ -1450,33 +1775,63 @@
       },
       {
         "key": "uiBackgroundColor",
-        "type": "#rrggbb: fondo de la interfaz (lo rellena el tema; se puede retocar)",
-        "default": "#0d0d0d"
+        "type": "#rrggbb: fondo de la interfaz (lo rellena el estilo; se puede retocar)",
+        "default": "#080808"
       },
       {
         "key": "uiSurfaceColor",
         "type": "#rrggbb: superficie de paneles y barras",
-        "default": "#1e1e1e"
+        "default": "#191919"
       },
       {
         "key": "uiSurfaceAltColor",
         "type": "#rrggbb: superficie alternativa (filas, cajas)",
-        "default": "#161616"
+        "default": "#111111"
       },
       {
         "key": "uiBorderColor",
         "type": "#rrggbb: bordes",
-        "default": "#333333"
+        "default": "#3b3d40"
       },
       {
         "key": "uiTextColor",
         "type": "#rrggbb: texto",
-        "default": "#d4d4d4"
+        "default": "#d7d7d7"
       },
       {
         "key": "uiMutedColor",
         "type": "#rrggbb: texto secundario",
-        "default": "#888888"
+        "default": "#a2a4a7"
+      },
+      {
+        "key": "accentSoftColor",
+        "type": "#rrggbb: fondo de lo activo (pestaña, botón o estilo elegidos)",
+        "default": "#34383d"
+      },
+      {
+        "key": "uiDangerColor",
+        "type": "#rrggbb: errores",
+        "default": "#e06c75"
+      },
+      {
+        "key": "uiWarningColor",
+        "type": "#rrggbb: avisos",
+        "default": "#e5c07b"
+      },
+      {
+        "key": "uiSuccessColor",
+        "type": "#rrggbb: correcto",
+        "default": "#4ec9b0"
+      },
+      {
+        "key": "uiFavoriteColor",
+        "type": "#rrggbb: favoritos",
+        "default": "#f2c94c"
+      },
+      {
+        "key": "uiOnlineColor",
+        "type": "#rrggbb: «disponible»",
+        "default": "#54d6b0"
       },
       {
         "key": "terminalSelectionColor",
@@ -1485,7 +1840,17 @@
       },
       {
         "key": "suggestMissingTools",
-        "type": "booleano: si una orden no existe y WTerminal sabe instalarla, un aviso abajo lo ofrece (nunca instala solo); su «No volver a mostrar» lo apaga. Casilla: Terminal › «Ofrecer instalar las órdenes que faltan»",
+        "type": "booleano: si una orden no existe y WTerminal sabe instalarla, un aviso abajo lo ofrece (nunca instala solo); su «No volver a mostrar» lo apaga. Si lo que falta lo pide un panel (clonar sin Git, entrar en GitHub sin gh), sale un popup con «Sí» (instala en una pestaña, a la vista), «No», «Más tarde» (no vuelve en esta sesión) y «No volver a mostrar» (MissingToolDialog.svelte). Casilla: Terminal › «Ofrecer instalar las órdenes que faltan»",
+        "default": "true"
+      },
+      {
+        "key": "autoDetectAfterInstall",
+        "type": "booleano: al terminar una instalación lanzada desde la app (Entorno y dependencias, el popup o el aviso), se vuelve a detectar esa herramienta y los entornos, sin tener que pulsar «Detectar»",
+        "default": "true"
+      },
+      {
+        "key": "checkWslVirtualization",
+        "type": "booleano, solo Windows: al abrir una pestaña de WSL, avisa si algo impide virtualizar (la plataforma de máquina virtual activada sin virtualización por hardware, o una distro WSL2 sin la plataforma); su «No volver a mostrar» lo apaga (Avisos)",
         "default": "true"
       },
       {
@@ -1494,9 +1859,24 @@
         "default": "true"
       },
       {
-        "key": "terminalAdminByDefault",
-        "type": "booleano: solo Windows: pide el UAC al iniciar para que las shells, intérpretes y herramientas hereden permisos de administrador",
-        "default": "false"
+        "key": "offerProfileUpdate",
+        "type": "booleano: al cerrar Ajustes con cambios, si ya hay un perfil, un aviso ofrece guardarlos en él o en uno nuevo (Perfiles portables)",
+        "default": "true"
+      },
+      {
+        "key": "profileAutoSave",
+        "type": "booleano: cada cambio de ajustes se guarda solo en un perfil automático fijo de la carpeta de los perfiles",
+        "default": "true"
+      },
+      {
+        "key": "profileParts",
+        "type": "texto: las partes que guarda un perfil, separadas por comas, de settings, plugins, programs, projects y library; nunca queda vacío (qué guarda un perfil, por partes)",
+        "default": "\"settings,plugins,programs,projects,library\""
+      },
+      {
+        "key": "profileSettingsKeys",
+        "type": "texto: de los ajustes, solo estas claves (las de los apartados elegidos); vacío = todos",
+        "default": "\"\""
       },
       {
         "key": "toolchainStorePrograms",
@@ -1529,6 +1909,36 @@
         "default": "\"\""
       },
       {
+        "key": "regenerableAutoClean",
+        "type": "booleano: limpiar solo, cada cierto tiempo, los archivos que se pueden volver a generar",
+        "default": "false"
+      },
+      {
+        "key": "regenerableAutoCleanDays",
+        "type": "1–365: cada cuántos días",
+        "default": "30"
+      },
+      {
+        "key": "regenerableCleanCaches",
+        "type": "booleano: esa limpieza incluye las cachés de la carpeta propia",
+        "default": "true"
+      },
+      {
+        "key": "regenerableCleanDownloads",
+        "type": "booleano: … las descargas del panel",
+        "default": "true"
+      },
+      {
+        "key": "regenerableCleanDetection",
+        "type": "booleano: … la caché de detección",
+        "default": "true"
+      },
+      {
+        "key": "regenerableCleanLogs",
+        "type": "booleano: … la copia rotada del registro",
+        "default": "true"
+      },
+      {
         "key": "shellAssist",
         "type": "booleano: sugerencias del historial y colores en la línea de órdenes (Clink, PSReadLine, ble.sh o plugins de zsh) si están instalados",
         "default": "true"
@@ -1558,19 +1968,23 @@
   "tests": [
     {
       "id": "compilar",
+      "title": "compilar",
+      "description": "",
       "scenarios": [
         "Recorrido E2E completo (desempaquetado)"
       ],
-      "guarantees": "Que lo recién compilado y firmado arranca y funciona entero antes de pasar a las demás suites: la carpeta desempaquetada y el portable de un solo archivo.",
-      "how": "Dentro de la etapa «compilar y firmar», el recorrido E2E completo corre sobre cada uno de los dos."
+      "guarantees": "Que lo recién compilado y firmado arranca y funciona entero antes de pasar a las demás suites.",
+      "how": "Dentro de la etapa «compilar y firmar», el recorrido E2E completo corre sobre la carpeta desempaquetada, que lleva los mismos archivos que el ZIP y el instalador."
     },
     {
       "id": "focused",
+      "title": "Regresiones enfocadas",
+      "description": "Escenarios que reproducen fallos ya corregidos: eco despegado, filas tras redimensionar, entrada larga y scroll horizontal, estilos ANSI, cursor, selección, Ajustes, PATH y cachés.",
       "scenarios": [
         "Pie de Ajustes sin huecos a 800x600",
         "Entornos y descargas: lista, variable en la terminal y vaciado",
         "Invocar desde el PATH sin alterar el registro del usuario",
-        "Contrato público (11-12): wterminal ping y open abren una pestaña con carpeta, shell, nombre y orden en la ventana abierta, una URL wterminal:// no ejecuta nada y una consola de verdad se traspasa a una pestaña (handoff-launch) y se cierra con su programa",
+        "Contrato público: wterminal ping y open abren una pestaña con carpeta, shell, nombre y orden en la ventana abierta, una URL wterminal:// no ejecuta nada y una consola de verdad se traspasa a una pestaña (handoff-launch) y se cierra con su programa. WTerminal como terminal predeterminada: las consolas nuevas de cmd y PowerShell llegan a su pestaña con el banner delante y su primera línea entera, también si el banner choca con la shell y hay que rehacerlo, y sin el ejecutable registrado se siguen abriendo. Varias ventanas abiertas en el mismo instante se ven todas, y varias peticiones a la vez sin ninguna abierta van a una sola ventana",
         "Escribir justo tras redimensionar (visible y oculta)",
         "Entrada en cola antes del prompt y filas tras redimensionar",
         "Primera orden en pestañas nacidas en casillas diminutas",
@@ -1578,9 +1992,10 @@
         "Casilla de 1-2 filas que crece tras desplazar el historial",
         "Entrada larga: el cursor sigue a la vista (tecleo, scroll manual, rueda, Inicio/Fin, ventana, >1024 columnas, Intro)",
         "Entrada larga con comillas: integridad y reserva horizontal",
-        "Leer el historial mientras llega salida: la vista no baja sola, ni al cambiar de foco o de pestaña, y teclear vuelve al final",
+        "Leer el historial mientras llega salida: la vista no baja sola, ni al cambiar de foco o de pestaña, y teclear vuelve al final; al agrandar la ventana con salida en marcha no se pierde nada y la orden sale en la fila de su prompt",
         "Separar pestañas divididas: botón y :panes 1 vuelven a una sola vista sin cerrar ni abrir pestañas, el menú de la pestaña saca una sola y la vuelve a poner, y aviso mientras arranca WSL",
         "Integridad horizontal y reflujo de órdenes largas",
+        "Leer una línea larga con la barra horizontal: la vista no vuelve sola a la izquierda ni se queda en blanco mientras la app vuelve a medir la salida o al volver a la ventana, al escribir no se mueve y, de vuelta de una línea larga del historial, la barra se va",
         "Colores ANSI, negrita, subrayado y cursiva (hojas dinámicas de xterm bajo la CSP)",
         "Parpadeo del cursor enfocado y desenfocado",
         "Selección de texto con arrastre real del ratón",
@@ -1590,45 +2005,48 @@
         "Asistentes de IA y modelos locales simulados: selector, Claude Code de la app de escritorio, pestaña, Dependencias y acción de cmd en una sola línea",
         "IA de terminal a pantalla completa (simulador): ancho visible en su pestaña y al encoger la ventana, desde cmd en pantalla alternativa y en línea, sin parpadeo, sin bloqueo y la shell sigue bien al salir",
         "IA de terminal reales instaladas sin iniciar sesión: Claude Code, Gemini, Codex, OpenCode, Qwen y Amp al ancho visible, sin barra ni parpadeo, y claude tecleado en cmd con la shell intacta al salir; además, TODAS las demás del catálogo que estén instaladas se abren sin teclear nada y no pueden acabar con error (si piden clave, la pestaña ofrece configurarla)",
-        "Temas sobre la base neutra, recolorear todo, tema propio, paleta ANSI y Biblioteca abierta al marcar",
+        "Recorrido de Ajustes: cambia cada ajuste desde su control, comprueba su efecto (densidad, letra, alto contraste, copiar al seleccionar, menú del clic derecho y qué hace), lo restaura y comprueba que todo queda como al principio; y que cambiar de pestaña vuelve arriba",
+        "Ajustes se usa sin esperar a la integración con Windows; estilos sobre la base neutra, recolorear todo, editor de estilos (códigos, contraste, estilo propio retocado), paletas ANSI y Biblioteca abierta al marcar",
+        "Lo elegido en el instalador: empieza solo al abrir, en su pestaña y de uno en uno, sin mezclarse con lo que se teclea; un fallo no lo para, se puede saltar, otra ventana no lo repite, y al cerrar a medias pregunta y otro día sigue por ahí",
+        "No perder el trabajo: pregunta antes de pegar varias líneas (atajo, menú y navegador) y enseña cuáles, en cmd y en bash, que espera al Intro; pregunta antes de cerrar una pestaña o la ventana con órdenes en marcha y dice cuáles; la última pestaña cerrada vuelve en su carpeta, y al abrir otra vez vuelven todas con su nombre, color, orden, carpeta y división sin repetir órdenes",
+        "Accesibilidad: cada texto de la terminal llega al contraste elegido y el que ya se leía no cambia, el lector de pantalla recibe la salida solo cuando toca, y con un tema de contraste de Windows toda la ventana usa sus colores y al quitarlo vuelven los de antes",
+        "Colores de cada parte de un estilo: cada pieza ofrece los suyos y todos se guardan, la ventana cambia, una clase de terminal lleva otro fondo, se quitan de golpe y viajan con el estilo propio",
+        "Temas: se prueban, se quitan solos y se conservan; con cada uno de los diez de fábrica se usan barra, pestañas, paneles, menús, explorador, chat y terminal, con sus colores, cada combinación (con y sin «Recolorear» y en alto contraste), los del usuario y dos estilos más; cada texto e icono a la vista se lee contra su fondo, las listas de la barra se abren dos veces dentro de la ventana, los iconos van centrados y los textos caben, también en cada pestaña de los paneles; uno hostil no tapa los avisos ni su salida, y los ajustes del usuario no cambian",
+        "Alcance de los temas: cada pieza de la ventana de verdad (chat con conversación, explorador, paneles, menús, ventanas emergentes y avisos) con cada opción que ofrece el editor; todas tienen que cambiar lo que se ve",
+        "Editor de temas: cada parte de la terminal con su vista previa y sin nada cortado, también con los temas de fábrica; se elige una pieza pulsándola y cada opción (tamaños, letra, bordes, sombras, colores, icono, texto) cambia lo suyo y se deshace; menús del clic derecho, colores por shell, barras de desplazamiento y ventanas emergentes iguales en la terminal de verdad; orden, arrastre y menús sin salir de su barra; las 16 combinaciones de barras en la ventana de verdad; estilos, y el archivo exportado se vuelve a instalar igual",
         "Enlaces: Ctrl+clic con confirmación, OSC 8, file:// sin ejecutar, rechazos del backend y desactivación (sin abrir el navegador)",
         "Primer arranque: la guía de primeros pasos sale la primera, nada más abrir y sin abrir Ajustes; se ve entera, resalta el botón +, el teclado la mueve sin llegar a la terminal y al cerrarla queda apagada",
         "Paleta de comandos: Ctrl+Shift+P, flechas y Escape, filtrado, Ajustes, comandos `:` con eco pegado al prompt, :keys y :ui-scale, aviso con texto sin enviar, limpiar y nueva pestaña",
         "Marcas de orden OSC 133 en cmd, PowerShell y Git Bash: fin de orden, código de salida, marca de fallo, Intro vacío, eco pegado al prompt, copiar la salida, saltos con el teclado, aviso de orden larga y aviso del consejero aunque la orden falle antes de detectarse las IA",
-        ":set desde la terminal: sí/no, nombre con guiones, valor no válido, fuera de rango, lista filtrada y ajuste desconocido",
-        "Órdenes internas tecleadas: help y clear, :shell, :panel, :theme, :font, :language, :terminal, :panes, :keys, :ui-scale y :default-terminal, sin que la shell las reciba",
-        "Intro con la ventana minimizada: una orden larga y una corta de PowerShell se ejecutan aunque la ventana no se vea (el fallo intermitente de tab-tools en las builds 56 y 58)",
+        ":set desde la terminal: sí/no, nombre con guiones, valor no válido, fuera de rango, lista filtrada, ajuste desconocido y varias órdenes escritas de golpe",
+        "Órdenes internas tecleadas: help y clear, :shell, :panel, :style, :theme, :font, :language, :terminal, :panes, :keys, :ui-scale y :default-terminal, sin que la shell las reciba",
+        "Intro con la ventana minimizada: una orden larga y una corta de PowerShell se ejecutan aunque la ventana no se vea",
         "Velocidad de la salida: 2000 líneas en cmd y PowerShell, cuánto tardan y en cuántos trozos llegan",
         "Pestañas ocupadas: una orden larga pone su nombre y color a la pestaña, avisa al terminar desde otra pestaña con «Ir a la pestaña» y el botón «En marcha» junta las que siguen y suelta la que termina",
         "Pestañas y salida: renombrar con doble clic y paleta, Escape, nombre vacío, el nombre sobrevive al cambio de shell, color desde el menú de la pestaña, guardar el historial en un archivo y buscar una orden escrita para volver a escribirla sin ejecutarla",
         "Menú contextual: cortar y Supr sobre una parte interior de lo escrito (cmd, PowerShell, Git Bash), portapapeles, cursor de la shell donde estaba la selección y «Buscar» con la selección",
         "Mi GitHub con un gh simulado: sin sesión, gh auth login en una pestaña, cuenta y repositorios, crear, visibilidad, archivar y desarchivar, renombrar, borrar escribiendo el nombre y pidiendo delete_repo, y cerrar sesión",
-        "Ajustes: índice de apartados, búsqueda en todas las secciones (sin tildes), aviso sin coincidencias, Esc que vacía sin cerrar y explicación de cada fila al pasar el ratón",
+        "Ajustes: índice de apartados, búsqueda en todas las secciones (sin tildes), aviso sin coincidencias, Esc que vacía sin cerrar, explicación de cada fila al pasar el ratón y vistas previas de los temas dibujadas al llegar a ellas",
         "Ajustes de arriba abajo: todas las pestañas en dos tamaños, los desplegables de Programas (abrir de arriba abajo, cerrar de abajo arriba y a medias), la rueda en los dos sentidos y un cambio deshecho, con el pie pegado abajo en el DOM y en la captura",
+        "Una pestaña nueva acepta teclas en cuanto enseña su prompt: en los 15 idiomas, con filas del banner ocultas, sin imagen y en una carpeta llamada como la app",
         "Imagen a la izquierda del banner: logo de fábrica encima del margen, eco alineado, imagen propia validada, archivo ilegible con aviso, 12 columnas, apagada y restaurada",
         "Importar repositorios: sugerencia al entrar con cd, importar sin mover, estado de Git del importado, quitar de la lista, no volver a sugerir y apagarla en Ajustes",
-        "Tamaño de la interfaz al 80, 100, 150 y 200 %: márgenes, nada fuera de la ventana, la terminal sin escalar, atajos y valor guardado",
+        "Tamaño de la interfaz del 80 al 500 % y ventana mínima: márgenes, nada fuera de la ventana, un control entero a la vista en cada panel, la cabecera en su sitio con el teclado, la terminal sin escalar, atajos y valor guardado",
         "Modo de bajo consumo: sugerencia en un equipo de 2 hilos (simulado), activar, reflejo en Ajustes y apagar",
         "Python tecleado en cmd: ancho visible mientras corre (pyreadline3 repinta la ventana a cada tecla), tiempo de una línea, vuelta a la reserva al salir y opción de Ajustes",
         "Banner y fastfetch en cmd, PowerShell y Git Bash: al abrir, tras cls y tras redimensionar, con y sin imagen, sin líneas cortadas",
         "Shells de administrador de verdad: gsudo y NSudo (cmd y PowerShell) abren con permisos de administrador según Windows (sin simular), pulsadas en un menú de entornos que no se mueve cuando llega el resto del inventario",
         "Al actualizar desde otra build: el catálogo guardado por ella (con sus órdenes viejas) se tira y se rehace (la 82 instaló VirtualBox con la orden vieja)",
-        "Recorrido visual: capturas de Ajustes, Proyectos, Biblioteca y Dependencias, y márgenes mínimos en ambas densidades",
+        "Recorrido visual: todas las pestañas de Ajustes, Proyectos, Biblioteca y Dependencias de arriba abajo, sin controles que desentonen y con márgenes mínimos en ambas densidades",
         "Permisos de administrador: sección igual al backend, arranque elevado apagado y persistente, NSudo deshabilitado con motivo o a través de gsudo (simulado), sin RUNASADMIN y sin pedir nunca el UAC"
       ],
-      "guarantees": "Que no vuelve ningún fallo ya corregido: el eco que se despega del prompt, las filas que se pierden al redimensionar, la entrada larga y el scroll horizontal, los colores ANSI, el cursor, la selección, los enlaces, Ajustes, el PATH, las cachés, la paleta, las marcas de orden, las IA de terminal y más.",
+      "guarantees": "Que no vuelve ningún fallo ya corregido: el eco que se despega del prompt, las filas que se pierden al redimensionar, la primera letra que Git Bash se comía después, la entrada larga, el scroll horizontal y que la vista no se mueva sola al leer, escribir o volver a la ventana, las preguntas antes de pegar varias líneas o de cortar lo que está en marcha, las pestañas que vuelven al abrir, el contraste del texto, el lector de pantalla y los temas de contraste de Windows, los colores ANSI, el cursor, la selección, los enlaces, Ajustes, los temas y sus colores, los temas instalables (también uno que intenta esconder los avisos), el PATH, las cachés, la paleta, las marcas de orden, las IA de terminal y más. El recorrido visual mira además que ningún texto salga cortado sin poder leerse entero.",
       "how": "Cada prueba reproduce un fallo concreto en la aplicación de verdad: la abre, teclea y pulsa como una persona, y comprueba lo que pinta la terminal y lo que queda en el registro. Las que fallaban a ratos se repiten 3 veces."
     },
     {
-      "id": "video",
-      "scenarios": [
-        "Recorrido completo con vídeo"
-      ],
-      "guarantees": "Que la aplicación funciona de principio a fin: la ventana, todas las shells y REPL del equipo, los paneles, los menús, Ajustes, los idiomas, las dependencias y el redimensionado.",
-      "how": "El recorrido completo, grabado en vídeo; cada fase y cada captura llevan su instante, para revisarlo con «Ver vídeo»."
-    },
-    {
       "id": "downloads",
+      "title": "Descargas reales",
+      "description": "pip, npm, Deno, Bun y Go descargan desde la terminal a la carpeta propia y «Vaciar cachés» lo borra (necesita red).",
       "scenarios": [
         "Descargas reales en la carpeta de cachés"
       ],
@@ -1636,57 +2054,67 @@
       "how": "Con red: descarga de verdad un paquete con cada uno y mira dónde ha quedado."
     },
     {
-      "id": "dependency-audit",
+      "id": "dependency-catalog",
+      "title": "Catálogo de Entorno y dependencias",
+      "description": "Lee todas las secciones, grupos y acciones sin instalar nada, comprueba que cada una se ve y se lee entera, y repite la detección para comparar. Se desplaza y hace captura de una muestra por grupo.",
       "scenarios": [
-        "Auditoría completa del catálogo"
+        "Catálogo completo de dependencias: cada acción se lee, se ve y no cambia al repetir la detección; familias anidadas, acciones confirmadas y comprobar la actualización"
       ],
       "guarantees": "Que cada sección, grupo y acción del catálogo de Entorno y dependencias (casi 800 acciones) se ve, se abre y dice lo que hace, sin textos rotos ni botones fuera de sitio.",
-      "how": "Recorre el catálogo entero sin instalar nada, con una captura por acción y vídeo. Aquí se ve una captura de cada 40; todas van en el zip."
+      "how": "Lee el catálogo grupo a grupo sin instalar nada: cada acción tiene su estado y su botón, se ve entera y no tiene textos cortados. Después repite la detección y compara que salga lo mismo. Hace capturas de cada grupo y de una muestra de acciones."
     },
     {
       "id": "installer",
+      "title": "Instalador NSIS",
+      "description": "Instala (un solo UAC), verifica archivos, registro y accesos directos, ejecuta el recorrido completo sobre lo instalado, desinstala comprobando que no queda nada y recorre a la vista las páginas de los dos asistentes.",
       "scenarios": [
         "Instalador NSIS"
       ],
-      "guarantees": "Que el instalador instala con un solo aviso de Windows, deja archivos, registro y accesos directos donde deben, que lo instalado funciona y que al desinstalar no queda nada.",
-      "how": "Instala de verdad, pasa el recorrido completo sobre lo instalado y desinstala comprobando cada rastro."
+      "guarantees": "Que el instalador instala con un solo aviso de Windows, deja archivos, registro y accesos directos donde deben, que lo instalado funciona, que lo que se marca en la página de componentes llega a la aplicación y que al desinstalar no queda nada, tampoco en el PATH.",
+      "how": "Instala de verdad, pasa el recorrido completo sobre lo instalado y desinstala comprobando cada rastro. Otra pasada recorre los dos asistentes con sus ventanas a la vista, con una captura de cada página."
     },
     {
       "id": "components",
+      "title": "Con los componentes del usuario",
+      "description": "Eco, entrada larga, reflujo horizontal y marcas de orden con Clink y PSReadLine encendidos.",
       "scenarios": [
         "Integridad horizontal con Clink y PSReadLine",
+        "Leer una línea larga con la barra horizontal con Clink y PSReadLine",
         "Entrada larga con comillas con Clink y PSReadLine",
         "El cursor sigue a la vista con Clink y PSReadLine",
         "Marcas de orden OSC 133 con Clink y PSReadLine",
         "Órdenes de las acciones de una vez (actionCommandsAtOnce) con Clink",
-        "Scripts de la Biblioteca de una vez (actionCommandsAtOnce) con Clink y PSReadLine"
+        "Scripts de la Biblioteca de una vez (actionCommandsAtOnce) con Clink y PSReadLine, también si la terminal cambia de alto a media orden"
       ],
       "guarantees": "Que con lo que muchos usuarios tienen puesto (Clink en cmd y PSReadLine en PowerShell) siguen bien el eco, la entrada larga, el reflujo horizontal, las marcas de orden y las órdenes de las acciones.",
       "how": "Las mismas pruebas enfocadas, con Clink y PSReadLine encendidos."
     },
     {
-      "id": "distribution",
-      "scenarios": [
-        "Shells y un REPL",
-        "Paneles y márgenes",
-        "Invocar desde el PATH"
-      ],
-      "guarantees": "Que el portable y lo instalado arrancan desde su sitio, abren shells, un REPL y los paneles, y se pueden invocar desde el PATH.",
-      "how": "Una prueba corta con vídeo sobre cada forma de distribución; el recorrido completo ya pasó sobre los mismos archivos (la build y el instalador lo comprueban por hash)."
-    },
-    {
       "id": "nuevas",
+      "title": "Pruebas en rodaje",
+      "description": "Atajos, casillas de Ajustes y avisos emergentes; pasan a focused cuando salgan verdes varias veces.",
       "scenarios": [
+        "Cabecera siempre encima del prompt en las distros que no ven el disco de Windows, aunque se prepare tarde (carrera forzada)",
         "Atajos de teclado pulsados de verdad: paleta, búsquedas, paneles (con atajos asignados a los que vienen vacíos), pestañas nueva/anterior/siguiente/cerrar, explorador y terminal limpia; todo vuelve como estaba",
+        "Tipos de archivo de la Biblioteca y la Ruta actual: los de la tabla común, una herramienta de Rust y una orden propia ejecutadas desde el panel, y el código fuente de un proyecto sin ofrecer",
         "Avisos emergentes (gsudo, ayudante de la shell, perfil portable, actualizaciones de la app y de los programas, consejero de IA): Ahora no, No volver a mostrar guardado y Restaurar desde Ajustes",
         "Barrido de los 15 idiomas: cada pestaña y subpestaña de Ajustes y la ventana, sin textos del catálogo español, palabras en -ción, claves ni {marcadores} a la vista",
-        "Todas las casillas de Ajustes una a una: se guarda, cambia su ajuste y al desmarcarla todo queda como estaba (sin las que tocan Windows)"
+        "Cada ajuste que se ve hace su efecto en pantalla y al devolverlo vuelve a como estaba: botones de la barra, colores, letra, cursor, márgenes, entorno oculto y entorno predeterminado",
+        "Todas las casillas y números de Ajustes: se guarda, cambia su ajuste y al desmarcarla todo queda como estaba (sin las que tocan Windows)",
+        "La ventana sigue maximizada al abrir una pestaña y un REPL",
+        "Iniciar maximizada se guarda y sigue así al reabrir Ajustes",
+        "Ventana al máximo configurado tras rotar paneles: sigue respondiendo",
+        "Todas las divisiones de paneles, con varios entornos",
+        "Modo de terminal limpia: se entra, se sale y todo vuelve",
+        "Avance de una acción: la barra no mueve ni tapa la salida"
       ],
-      "guarantees": "Lo que está en rodaje: todos los atajos pulsados de verdad, los avisos emergentes, el barrido de los 15 idiomas y todas las casillas de Ajustes una a una. Pasan a las enfocadas cuando salen verdes varias veces.",
+      "guarantees": "Lo que está en rodaje: todos los atajos pulsados de verdad, los avisos emergentes, el barrido de los 15 idiomas, todas las casillas de Ajustes una a una y el efecto en pantalla de cada ajuste que se ve. Pasan a las enfocadas cuando salen verdes varias veces.",
       "how": "Como las enfocadas, en la aplicación real. El barrido de idiomas recorre cada pestaña de Ajustes en los 15 idiomas buscando textos sin traducir, claves o marcadores sin rellenar."
     },
     {
       "id": "admin-actions",
+      "title": "Acciones de administrador de verdad",
+      "description": "gsudo tecleado en cmd y PowerShell, y cada acción de Dependencias que necesita administrador pulsada desde su botón con WTerminal sin elevar: la app la eleva con gsudo sin UAC, su salida llega a la pestaña, acaba con ✔ y la comprobación de la herramienta lo ve. «Desinstalar cliente SSH» solo con la capacidad de Windows instalada. Lo que no se ejecuta sale con su motivo.",
       "scenarios": [
         "Acciones de administrador de verdad: gsudo tecleado, todas las actualizaciones y quitar y volver a poner Ant y Maven, sin UAC y sin elevar WTerminal"
       ],
@@ -1695,11 +2123,60 @@
     },
     {
       "id": "entornos-opcionales",
+      "title": "Entornos que el recorrido omite (opcional)",
+      "description": "Abre uno a uno gsudo y NSudo (comprueba que son administrador y TrustedInstaller), los asistentes de IA (arrancan y enseñan algo; no se escribe nada ni se guarda su pantalla), los clientes de bases de datos sin servidor (prompt, contraseña o «no conecta», sin colgarse) y k9s sin clúster. Docker solo con E2E_OPTIONAL_DOCKER=1.",
       "scenarios": [
         "Abrir los entornos omitidos del recorrido completo"
       ],
       "guarantees": "Que los entornos que el recorrido completo se salta (gsudo y NSudo, los asistentes de IA, los clientes de bases de datos sin servidor y k9s sin clúster) arrancan y responden sin colgarse.",
-      "how": "Los abre uno a uno sin escribir credenciales; de los asistentes de IA no se guarda ni su texto ni su pantalla.",
+      "how": "Los abre uno a uno sin escribir credenciales; de los asistentes de IA no se guarda ni su texto ni su pantalla."
+    },
+    {
+      "id": "intermitentes",
+      "title": "Las que alguna vez fallaron, tres veces cada una",
+      "description": "Repite las pruebas que han fallado a ratos en alguna build para confirmar un arreglo antes de una larga.",
+      "scenarios": [
+        "Leer el historial mientras llega salida: la vista no baja sola, ni al cambiar de foco o de pestaña, y teclear vuelve al final; al agrandar la ventana con salida en marcha no se pierde nada y la orden sale en la fila de su prompt",
+        "Ajustes: índice de apartados, búsqueda en todas las secciones (sin tildes), aviso sin coincidencias, Esc que vacía sin cerrar, explicación de cada fila al pasar el ratón y vistas previas de los temas dibujadas al llegar a ellas",
+        "Marcas de orden OSC 133 con Clink y PSReadLine",
+        "Órdenes de las acciones de una vez (actionCommandsAtOnce) con Clink"
+      ],
+      "guarantees": "Que los fallos que solo salían a veces no han vuelto: cada prueba que falla a ratos se repite tres veces seguidas, hasta que pasa cinco builds seguidas bien.",
+      "how": "Solo con todo lo demás en verde y sobre lo instalado. En la tabla, cada columna es una repetición."
+    },
+    {
+      "id": "video",
+      "title": "Recorrido completo con vídeo",
+      "description": "El mismo recorrido completo grabando vídeo para revisión visual.",
+      "scenarios": [
+        "Recorrido completo con vídeo"
+      ],
+      "guarantees": "Que la aplicación funciona de principio a fin: la ventana, todas las shells y REPL del equipo, los paneles, los menús, Ajustes, los idiomas, las dependencias y el redimensionado.",
+      "how": "El recorrido completo, grabado en vídeo; cada fase y cada captura llevan su instante, para revisarlo con «Ver vídeo».",
+      "notRun": true
+    },
+    {
+      "id": "dependency-audit",
+      "title": "Auditoría del catálogo tarjeta a tarjeta (opcional)",
+      "description": "Recorre dos veces todas las secciones, grupos y acciones sin instalar nada, con una captura por acción y vídeo. Tarda más de hora y media: se lanza a mano; en las builds va `dependency-catalog`.",
+      "scenarios": [
+        "Auditoría completa del catálogo"
+      ],
+      "guarantees": "Lo mismo que la prueba del catálogo, con la pantalla puesta en cada tarjeta.",
+      "how": "Recorre dos veces el catálogo entero, con una captura por acción y vídeo. Solo se lanza a mano.",
+      "notRun": true
+    },
+    {
+      "id": "distribution",
+      "title": "Comprobación de la forma de distribución",
+      "description": "Prueba corta del portable o de lo instalado: shells, un REPL, paneles y PATH, con vídeo.",
+      "scenarios": [
+        "Shells y un REPL",
+        "Paneles y márgenes",
+        "Invocar desde el PATH"
+      ],
+      "guarantees": "Que lo instalado arranca desde su sitio, abre shells, un REPL y los paneles, y se puede invocar desde el PATH.",
+      "how": "Una prueba corta con vídeo sobre cada forma de distribución; el recorrido completo ya pasó sobre los mismos archivos (la build y el instalador lo comprueban por hash).",
       "notRun": true
     },
     {
@@ -1719,53 +2196,80 @@
       "guarantees": "Que, tras el reinicio, Hyper-V está activado, el panel ya no ofrece activarlo y «Comprobar Hyper-V» acaba con ✔.",
       "how": "Corre después del reinicio que pide la suite destructiva; tarda unos 2 minutos.",
       "notRun": true
-    },
-    {
-      "id": "intermitentes",
-      "scenarios": [
-        "Escribir justo tras redimensionar (visible y oculta)",
-        "Entrada en cola antes del prompt y filas tras redimensionar",
-        "Primera orden en pestañas nacidas en casillas diminutas",
-        "Primera orden con geometría heredada obsoleta y banner tardío (carrera forzada)",
-        "Entrada larga: el cursor sigue a la vista (tecleo, scroll manual, rueda, Inicio/Fin, ventana, >1024 columnas, Intro)",
-        "Entrada larga con comillas: integridad y reserva horizontal",
-        "Leer el historial mientras llega salida: la vista no baja sola, ni al cambiar de foco o de pestaña, y teclear vuelve al final",
-        "Integridad horizontal y reflujo de órdenes largas",
-        "Anchos de emoji y CJK alineados con ConPTY al editar una línea",
-        "Sugerencia del historial con el color elegido en Ajustes en PowerShell 7, Windows PowerShell, cmd (Clink) y bash de WSL (ble.sh)",
-        "Asistentes de IA y modelos locales simulados: selector, Claude Code de la app de escritorio, pestaña, Dependencias y acción de cmd en una sola línea",
-        "IA de terminal a pantalla completa (simulador): ancho visible en su pestaña y al encoger la ventana, desde cmd en pantalla alternativa y en línea, sin parpadeo, sin bloqueo y la shell sigue bien al salir",
-        "IA de terminal reales instaladas sin iniciar sesión: Claude Code, Gemini, Codex, OpenCode, Qwen y Amp al ancho visible, sin barra ni parpadeo, y claude tecleado en cmd con la shell intacta al salir; además, TODAS las demás del catálogo que estén instaladas se abren sin teclear nada y no pueden acabar con error (si piden clave, la pestaña ofrece configurarla)",
-        "Paleta de comandos: Ctrl+Shift+P, flechas y Escape, filtrado, Ajustes, comandos `:` con eco pegado al prompt, :keys y :ui-scale, aviso con texto sin enviar, limpiar y nueva pestaña",
-        "Marcas de orden OSC 133 en cmd, PowerShell y Git Bash: fin de orden, código de salida, marca de fallo, Intro vacío, eco pegado al prompt, copiar la salida, saltos con el teclado, aviso de orden larga y aviso del consejero aunque la orden falle antes de detectarse las IA",
-        "Intro con la ventana minimizada: una orden larga y una corta de PowerShell se ejecutan aunque la ventana no se vea (el fallo intermitente de tab-tools en las builds 56 y 58)",
-        "Pestañas y salida: renombrar con doble clic y paleta, Escape, nombre vacío, el nombre sobrevive al cambio de shell, color desde el menú de la pestaña, guardar el historial en un archivo y buscar una orden escrita para volver a escribirla sin ejecutarla",
-        "Menú contextual: cortar y Supr sobre una parte interior de lo escrito (cmd, PowerShell, Git Bash), portapapeles, cursor de la shell donde estaba la selección y «Buscar» con la selección",
-        "Ajustes: índice de apartados, búsqueda en todas las secciones (sin tildes), aviso sin coincidencias, Esc que vacía sin cerrar y explicación de cada fila al pasar el ratón",
-        "Python tecleado en cmd: ancho visible mientras corre (pyreadline3 repinta la ventana a cada tecla), tiempo de una línea, vuelta a la reserva al salir y opción de Ajustes",
-        "Banner y fastfetch en cmd, PowerShell y Git Bash: al abrir, tras cls y tras redimensionar, con y sin imagen, sin líneas cortadas",
-        "Shells de administrador de verdad: gsudo y NSudo (cmd y PowerShell) abren con permisos de administrador según Windows (sin simular), pulsadas en un menú de entornos que no se mueve cuando llega el resto del inventario",
-        "Al actualizar desde otra build: el catálogo guardado por ella (con sus órdenes viejas) se tira y se rehace (la 82 instaló VirtualBox con la orden vieja)",
-        "Integridad horizontal con Clink y PSReadLine",
-        "El cursor sigue a la vista con Clink y PSReadLine",
-        "Marcas de orden OSC 133 con Clink y PSReadLine",
-        "Órdenes de las acciones de una vez (actionCommandsAtOnce) con Clink",
-        "Scripts de la Biblioteca de una vez (actionCommandsAtOnce) con Clink y PSReadLine"
-      ],
-      "guarantees": "Que los fallos que solo salían a veces no han vuelto: cada prueba que alguna vez falló de forma intermitente pasa tres veces seguidas.",
-      "how": "Solo con todo lo demás en verde y sobre lo instalado. En la tabla, cada columna es una repetición.",
-      "notRun": true
     }
   ],
+  "windowsAudit": {
+    "generatedAt": "2026-12-31T08:59:50.581Z",
+    "passed": 14,
+    "failed": 0,
+    "checks": [
+      {
+        "ok": true,
+        "text": "Cada extensión de la tabla tiene una sola entrada en su menú, WTerminal sale entre las dos primeras de «Abrir con» y lo de las demás aplicaciones no cambia"
+      },
+      {
+        "ok": true,
+        "text": "Un archivo con espacios, acentos, símbolos o emojis en el nombre llega entero desde el menú, «Abrir con» y el doble clic, con sus argumentos"
+      },
+      {
+        "ok": true,
+        "text": "Varios archivos seleccionados se abren todos"
+      },
+      {
+        "ok": true,
+        "text": "«Abrir WTerminal aquí», también como administrador, en carpetas, discos y su fondo, y en ningún archivo"
+      },
+      {
+        "ok": true,
+        "text": "Con su casilla, «Abrir con WTerminal» sale en cualquier archivo menos en los programas, los accesos directos y las extensiones con su propia entrada"
+      },
+      {
+        "ok": true,
+        "text": "Una extensión que ya abre otra aplicación conserva su icono, su tipo y su dueño, y Windows pregunta al usuario"
+      },
+      {
+        "ok": true,
+        "text": "Con el doble clic apagado, WTerminal no se queda con ninguna extensión"
+      },
+      {
+        "ok": true,
+        "text": "Los .bat y .cmd se siguen ejecutando sin preguntar"
+      },
+      {
+        "ok": true,
+        "text": "Se abre desde Win+R, una dirección wterminal:// y un acceso directo"
+      },
+      {
+        "ok": true,
+        "text": "Si falta el ejecutable de WTerminal, las demás aplicaciones siguen abriendo lo suyo"
+      },
+      {
+        "ok": true,
+        "text": "Al quitarla, los menús, «Abrir con» y el registro quedan como estaban"
+      },
+      {
+        "ok": true,
+        "text": "Cada tipo de archivo tiene un icono que Windows dibuja"
+      },
+      {
+        "ok": true,
+        "text": "Ajustes lee el estado de todas las extensiones en menos de 1,5 segundos"
+      },
+      {
+        "ok": true,
+        "text": "La entrada propia de una extensión sustituye a la general en su menú"
+      }
+    ],
+    "failures": []
+  },
   "news": [],
   "notes": [
     "Es una versión preliminar (prerelease) y la primera: todo lo que trae es nuevo, así que este informe explica las funciones enteras. Desde la siguiente, el apartado «Nuevas» contará solo lo que cambie.",
-    "La terminal predeterminada de Windows no está en Ajustes: solo sirve en los equipos donde la parte de sistema de WinSlim registra su servidor. Se consulta con `:default-terminal`, y en esos equipos Ajustes enseña su bloque.",
+    "WTerminal puede ser la terminal predeterminada de Windows 11 (22H2 o posterior): se enciende en Ajustes › Integración › Integración de Windows o con `:default-terminal on`, y al apagarla vuelve la que había.",
     "El registro de la aplicación (`logs/main.log`) y el detalle técnico de las comprobaciones del actualizador quedan en español a propósito: son para diagnosticar."
   ],
   "next": [
     "La build y las pruebas de Linux (LTerminal) en Linux, con su propio informe dentro de la misma release.",
-    "Una shell propia de WTerminal (los archivos `.mysh` ya están reservados), más adelante.",
     "Desde la siguiente versión, el apartado «Nuevas» con lo que cambie respecto a esta."
   ]
 }

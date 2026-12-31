@@ -13,6 +13,7 @@
 // generar en memoria y compara.
 import fs from 'node:fs';
 import path from 'node:path';
+import { reportChecks } from './lib/check-count.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -186,17 +187,19 @@ function analyzeRust(file, text) {
     let implOf = null;
     let inTests = false;
     lines.forEach((line, index) => {
+        // Un `#[cfg(test)]` vale para lo que tiene debajo, no para el resto del
+        // archivo: hay código detrás de algunos.
+        if (inTests && /^(?:\}|[^\s#/].*;$)/u.test(lines[index - 1])) inTests = false;
         if (/^#\[cfg\(test\)\]/u.test(line) || /^mod tests\b/u.test(line)) inTests = true;
         const impl = /^impl(?:<[^>]*>)?\s+(?:[\w:<>]+\s+for\s+)?([\w]+)/u.exec(line);
         if (impl) implOf = impl[1];
         if (/^\}/u.test(line)) implOf = null;
-        if (inTests) {
-            const test = /^\s*(?:async\s+)?fn\s+(\w+)\s*\(/u.exec(line);
-            if (test && blockBefore(lines, index, '//').length >= 0 && lines.slice(Math.max(0, index - 4), index).some((before) => /#\[(?:tokio::)?test/u.test(before))) {
-                tests.push(test[1]);
-            }
+        const test = /^\s*(?:async\s+)?fn\s+(\w+)\s*\(/u.exec(line);
+        if (test && lines.slice(Math.max(0, index - 4), index).some((before) => /#\[(?:tokio::)?test/u.test(before))) {
+            tests.push(test[1]);
             return;
         }
+        if (inTests) return;
         const isCommand = lines.slice(Math.max(0, index - 3), index).some((before) => before.trim().startsWith('#[tauri::command'));
         const fn = /^(\s*)(pub(?:\((?:crate|super)\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)\s*(<[^(]*>)?\s*\(([^)]*)\)?/u.exec(line);
         if (fn && (fn[2] || isCommand)) {
@@ -503,6 +506,7 @@ if (checkOnly) {
         process.exit(1);
     }
     console.log(`Referencia del código al día: ${generated.size} páginas.`);
+    reportChecks(generated.size);
 } else {
     fs.rmSync(outDir, { recursive: true, force: true });
     for (const [relative, text] of generated) {

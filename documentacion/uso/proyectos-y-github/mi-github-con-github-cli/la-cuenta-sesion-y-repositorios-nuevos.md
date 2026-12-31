@@ -9,7 +9,7 @@
   --git-protocol https --web` en una pestaña nueva y visible: `gh` abre el
   navegador con un código y sus preguntas (`Y/n`) se responden en esa pestaña.
   Una pestaña nueva da la shell por lista en cuanto ve, tras el banner, una
-  línea de prompt aunque lleve una orden detrás (`shellPromptAfterBanner`): sin
+  línea de prompt aunque lleve una orden detrás (`terminalStartupReady`): sin
   eso, un programa que pregunta nada más arrancar dejaba las teclas retenidas
   hasta el seguro de 35 s. **Comprobar de nuevo** lee la sesión
   (`gh api user`); con ella, WTerminal ejecuta una vez `gh auth setup-git` para

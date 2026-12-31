@@ -34,7 +34,7 @@ que en Windows depende del sistema tiene en Linux su equivalente:
 | En Windows | En Linux |
 |---|---|
 | Guardar la clave de API de una IA cifrada con DPAPI | En el llavero del escritorio (Secret Service: GNOME Keyring, KWallet…) con `secret-tool` de libsecret. En `ai-keys.json` solo queda la marca `secret-service`; borrarla en Ajustes la quita también del llavero. Sin `secret-tool` no se ofrece, como antes (`environments/ai_keys.rs`) |
-| «Abrir con WTerminal» en el Explorador | «Abrir con LTerminal» en «Abrir con» de las carpetas: una entrada de escritorio del usuario, `~/.local/share/applications/lterminal-open-here.desktop` con `MimeType=inode/directory`, que lanza la AppImage (`APPIMAGE`) y no su montaje temporal. Casilla en Ajustes › General (`platform/desktop_entry.rs`) |
+| «Abrir con WTerminal» en el Explorador | «Abrir con LTerminal» en «Abrir con» de las carpetas: una entrada de escritorio del usuario, `~/.local/share/applications/lterminal-open-here.desktop` con `MimeType=inode/directory`, que lanza la AppImage (`APPIMAGE`) y no su montaje temporal. Casilla en Ajustes › Integración (`platform/desktop_entry.rs`) |
 | Perfiles portables en `%LOCALAPPDATA%\WTerminal\entornos\configuracion\perfiles` | En `~/.local/share/LTerminal/entornos/configuracion/perfiles`, como `.sh` |
 | Acciones en `ui-N.ps1` / `ui-N.cmd` | En `ui-N.sh` (o `.fish`) de la carpeta de sesión, como en Git Bash y WSL |
 

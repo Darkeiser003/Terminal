@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Destinos HTTP/Git citados por código y docs.
 
-*JavaScript (Node) · 295 líneas · lo ejecuta `npm run check:links`*
+*JavaScript (Node) · 298 líneas · lo ejecuta `npm run check:links`*
 
 ## Funciones
 
@@ -18,3 +18,7 @@
 | `networkErrorText` | función | — |
 | `request` | función | — |
 | `checkUrl` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

@@ -14,7 +14,7 @@
 > permite que la salida que llegue justo entre el `close` de una pestaña y la
 > destrucción de su componente no vaya a parar a ninguna parte.
 
-*TypeScript · 156 líneas*
+*TypeScript · 170 líneas*
 
 ## Lo que expone
 

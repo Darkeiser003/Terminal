@@ -35,7 +35,7 @@ direcciones (cada entrada de `PALETTE_APP_ACTIONS` tiene su `case` en
 `runAppAction` y cada atajo con acción tiene su entrada en la paleta). La paleta
 añade lo que ya existía sin atajo —cambiar de entorno, abrir un REPL, tema,
 fuente, idioma, los comandos `:` y las acciones fijadas de LTools— llamando a
-los mismos manejadores que el selector, `:repl`, `:theme`/Ajustes, el
+los mismos manejadores que el selector, `:repl`, `:style`/Ajustes, el
 interceptor de `:` y la Biblioteca.
 
 Los defaults direccionales son `Ctrl+Alt+flechas` (22-11; antes `Ctrl

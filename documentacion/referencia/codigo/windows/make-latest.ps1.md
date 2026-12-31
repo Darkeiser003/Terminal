@@ -14,8 +14,8 @@
 >     enlaces y automatizaciones que siempre quieren la última:
 >
 >         WTerminal-Latest-x64-setup.exe
->         WTerminal-Latest-Portable.exe
 >         WTerminal-Unpacked-Latest.zip
+>         WTerminal-Latest-Portable.exe   (solo si la release se hizo con -SingleFile)
 >
 >     El script copia esos archivos desde una release (por defecto release\, la
 >     última que dejó la build), comprueba antes sus sumas, calcula las nuevas en
@@ -31,7 +31,7 @@
 >     powershell -ExecutionPolicy Bypass -File windows\make-latest.ps1
 >     powershell -ExecutionPolicy Bypass -File windows\make-latest.ps1 -From E:\WTerminal\releases\77 -KeysDir "C:\Users\yo\Desktop\Claves SSH"
 
-*PowerShell · 215 líneas*
+*PowerShell · 216 líneas*
 
 ## Funciones
 

@@ -117,17 +117,13 @@ fn read_store() -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// Se toma antes de leer las claves para cambiarlas: así no se pierde una
+/// guardada a la vez.
+static CHANGING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 fn write_store(map: &Map<String, Value>) -> anyhow::Result<()> {
-    let path = store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(&Value::Object(map.clone()))?,
-    )?;
-    std::fs::rename(&temporary, &path)?;
+    let bytes = serde_json::to_vec_pretty(map)?;
+    super::agent_chat_history::write_atomic(&store_path(), &bytes)?;
     Ok(())
 }
 
@@ -149,6 +145,7 @@ fn stored_key(env_var: &str) -> Option<String> {
 pub fn save_key(env_var: &str, key: &str) -> anyhow::Result<()> {
     let key = validate_key(key).map_err(|reason| anyhow::anyhow!("clave no válida: {reason}"))?;
     let sealed = seal(env_var, key.as_bytes())?;
+    let _changing = CHANGING.lock();
     let mut map = read_store();
     map.insert(
         env_var.to_string(),
@@ -159,6 +156,7 @@ pub fn save_key(env_var: &str, key: &str) -> anyhow::Result<()> {
 
 /// Borra la clave guardada de esa variable. `true` si había una.
 pub fn clear_key(env_var: &str) -> anyhow::Result<bool> {
+    let _changing = CHANGING.lock();
     let mut map = read_store();
     let removed = map.remove(env_var).is_some();
     if removed {

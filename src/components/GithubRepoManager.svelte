@@ -377,6 +377,7 @@
         if (!result) return;
         if (!result.ok) {
             show(result.error ?? app.t('projects.failed', 'No se pudo completar la acción.'), true);
+            if (result.suggestion) app.offerToolInstall(result.suggestion, result.error ?? '');
             return;
         }
         await onTerminal(result);
@@ -409,21 +410,21 @@
     <div class="detail" data-testid="gh-manage-item-detail" data-kind={kind} data-number={number} data-state={view.state}>
         <div class="row">
             <small>{view.state}{view.draft ? ` · ${app.t('ghm.draft', 'Borrador')}` : ''}{view.reviewDecision ? ` · ${view.reviewDecision}` : ''}</small>
-            {#each view.labels as label (label)}<span class="label">{label}</span>{/each}
+            {#each view.labels as label (label)}<span class="label" data-user-content>{label}</span>{/each}
         </div>
-        {#if view.body}<pre class="code-view body">{view.body}</pre>{/if}
+        {#if view.body}<pre class="code-view body" data-user-content>{view.body}</pre>{/if}
         {#if view.files.length}
             <details class="diff">
                 <summary>{app.t('ghm.prFiles', 'Archivos que cambia')} ({view.files.length})</summary>
                 {#each view.files as file (file.path)}
-                    <div class="row"><span class="path">{file.path}</span><small>+{file.additions} −{file.deletions}</small></div>
+                    <div class="row"><span class="path" data-user-content>{file.path}</span><small>+{file.additions} −{file.deletions}</small></div>
                 {/each}
             </details>
         {/if}
         {#each view.comments as comment, index (index)}
             <div class="comment" data-testid="gh-manage-comment">
-                <small><strong>{comment.author}</strong> · {comment.createdAt.slice(0, 10)}</small>
-                <pre class="code-view body">{comment.body}</pre>
+                <small data-user-content><strong>{comment.author}</strong> · {comment.createdAt.slice(0, 10)}</small>
+                <pre class="code-view body" data-user-content>{comment.body}</pre>
             </div>
         {/each}
         <textarea data-testid="gh-manage-comment-body" bind:value={itemComment} rows="2" placeholder={app.t('ghm.commentPlaceholder', 'Escribe un comentario…')}></textarea>
@@ -516,7 +517,7 @@
             {#if contents.type === 'dir'}
                 {#each contents.entries as entry (entry.path)}
                     <button type="button" class="row item entry" data-testid="gh-code-entry" data-kind={entry.kind} disabled={busy || entry.kind === 'submodule'} onclick={() => openPath(entry.path)}>
-                        <span class="path">{entry.kind === 'dir' ? '📁' : '📄'} {entry.name}</span>
+                        <span class="path" data-user-content>{entry.kind === 'dir' ? '📁' : '📄'} {entry.name}</span>
                         {#if entry.kind === 'file'}<small>{size(entry.size)}</small>{/if}
                     </button>
                 {:else}
@@ -534,14 +535,14 @@
             {#each commitList as item (item.sha)}
                 <div class="item" data-testid="gh-code-commit" data-sha={item.sha}>
                     <button type="button" class="row entry" disabled={busy} onclick={() => toggleCommit(item.sha)}>
-                        <span class="path"><code>{item.sha.slice(0, 7)}</code> {item.message}</span>
-                        <small>{item.author} · {item.date.slice(0, 10)}</small>
+                        <span class="path" data-user-content><code>{item.sha.slice(0, 7)}</code> {item.message}</span>
+                        <small data-user-content>{item.author} · {item.date.slice(0, 10)}</small>
                     </button>
                     {#if openCommit === item.sha}
                         {#each commitFiles as file (file.filename)}
                             <details class="diff">
-                                <summary><span class="path">{file.status} · {file.filename}</span> <small>+{file.additions} −{file.deletions}</small></summary>
-                                {#if file.patch}<pre class="code-view">{file.patch}</pre>{/if}
+                                <summary><span class="path" data-user-content>{file.status} · {file.filename}</span> <small>+{file.additions} −{file.deletions}</small></summary>
+                                {#if file.patch}<pre class="code-view" data-user-content>{file.patch}</pre>{/if}
                             </details>
                         {/each}
                     {/if}
@@ -559,8 +560,8 @@
                 {#if compareFiles}
                     {#each compareFiles as file (file.filename)}
                         <details class="diff">
-                            <summary><span class="path">{file.status} · {file.filename}</span> <small>+{file.additions} −{file.deletions}</small></summary>
-                            {#if file.patch}<pre class="code-view">{file.patch}</pre>{/if}
+                            <summary><span class="path" data-user-content>{file.status} · {file.filename}</span> <small>+{file.additions} −{file.deletions}</small></summary>
+                            {#if file.patch}<pre class="code-view" data-user-content>{file.patch}</pre>{/if}
                         </details>
                     {:else}
                         <small>{app.t('ghm.codeNoChanges', 'Sin diferencias.')}</small>
@@ -577,7 +578,7 @@
             </div>
             {#each branchList as branch (branch.name)}
                 <div class="row item" data-testid="gh-code-branch" data-name={branch.name}>
-                    <span class="path">{branch.name}{branch.name === details?.defaultBranch ? ` · ${app.t('ghm.codeDefault', 'por defecto')}` : ''}{branch.protected ? ' · 🔒' : ''}</span>
+                    <span class="path"><span data-user-content>{branch.name}</span>{branch.name === details?.defaultBranch ? ` · ${app.t('ghm.codeDefault', 'por defecto')}` : ''}{branch.protected ? ' · 🔒' : ''}</span>
                     <code>{branch.sha.slice(0, 7)}</code>
                 </div>
             {/each}
@@ -636,8 +637,8 @@
         {#each releases as release (release.tag)}
             <div class="item" data-testid="gh-manage-release" data-tag={release.tag}>
                 <div class="row">
-                    <strong>{release.tag}</strong>
-                    <small>{release.name !== release.tag ? release.name : ''}
+                    <strong data-user-content>{release.tag}</strong>
+                    <small><span data-user-content>{release.name !== release.tag ? release.name : ''}</span>
                         {release.draft ? ` · ${app.t('ghm.draft', 'Borrador')}` : ''}{release.prerelease ? ' · Prerelease' : ''}{release.latest ? ` · ${app.t('ghm.latest', 'Última')}` : ''}</small>
                 </div>
                 <div class="row">
@@ -651,7 +652,7 @@
                 {#if assetsOf === release.tag}
                     {#each assets as asset (asset.name)}
                         <div class="row small" data-testid="gh-manage-asset" data-asset={asset.name}>
-                            <span class="path">{asset.name} · {size(asset.size)}</span>
+                            <span class="path" data-user-content>{asset.name} · {size(asset.size)}</span>
                             <button type="button" class="icon danger" data-testid="gh-manage-asset-delete" title={app.t('projects.ghDelete', 'Borrar…')} disabled={busy} onclick={() => change(() => api.githubReleaseDeleteAsset(fullName, release.tag, asset.name))}>✕</button>
                         </div>
                     {:else}
@@ -711,7 +712,7 @@
             {#if git.files.length}
                 <div class="git-files" data-testid="gh-manage-git-files">
                     {#each git.files as file (`${file.code}-${file.path}`)}
-                        <div class="row small"><code>{file.code}</code><span class="path">{file.path}</span></div>
+                        <div class="row small"><code>{file.code}</code><span class="path" data-user-content>{file.path}</span></div>
                     {/each}
                 </div>
             {/if}
@@ -757,8 +758,8 @@
         {#each pulls as pull (pull.number)}
             <div class="item" data-testid="gh-manage-pull" data-number={pull.number}>
                 <div class="row">
-                    <strong>#{pull.number} {pull.title}</strong>
-                    <small>{pull.head} → {pull.base}{pull.draft ? ` · ${app.t('ghm.draft', 'Borrador')}` : ''}</small>
+                    <strong data-user-content>#{pull.number} {pull.title}</strong>
+                    <small><span data-user-content>{pull.head} → {pull.base}</span>{pull.draft ? ` · ${app.t('ghm.draft', 'Borrador')}` : ''}</small>
                 </div>
                 <div class="row">
                     <button type="button" class="run" data-testid="gh-manage-pull-merge" title={`gh pr merge ${pull.number} --${mergeMethod}${deleteBranch ? ' --delete-branch' : ''}`} disabled={busy || pull.draft} onclick={() => change(() => api.githubPullMerge(fullName, pull.number, mergeMethod, deleteBranch))}>{app.t('ghm.merge', 'Fusionar')}</button>
@@ -789,7 +790,7 @@
         {#each issues as issue (issue.number)}
             <div class="item" data-testid="gh-manage-issue" data-number={issue.number}>
                 <div class="row">
-                    <span class="path">#{issue.number} {issue.title}</span>
+                    <span class="path" data-user-content>#{issue.number} {issue.title}</span>
                     {#if issueState === 'open'}
                         <button type="button" data-testid="gh-manage-issue-close" title={`gh issue close ${issue.number}`} disabled={busy} onclick={() => change(() => api.githubIssueClose(fullName, issue.number))}>{app.t('ghm.closeIssue', 'Cerrar issue')}</button>
                     {/if}
@@ -805,7 +806,7 @@
     {:else if section === 'runs'}
         {#each runs as run (run.id)}
             <div class="row item" data-testid="gh-manage-run" data-id={run.id} data-conclusion={run.conclusion}>
-                <span class="path">{run.conclusion === 'success' ? '✔' : run.conclusion === 'failure' ? '✘' : run.status === 'completed' ? '•' : '…'} {run.workflow} · {run.title} · {run.branch}</span>
+                <span class="path" data-user-content>{run.conclusion === 'success' ? '✔' : run.conclusion === 'failure' ? '✘' : run.status === 'completed' ? '•' : '…'} {run.workflow} · {run.title} · {run.branch}</span>
                 {#if run.conclusion === 'failure' || run.conclusion === 'cancelled'}
                     <button type="button" data-testid="gh-manage-run-rerun" title={`gh run rerun ${run.id} --failed`} disabled={busy} onclick={() => change(() => api.githubRunRerun(fullName, run.id))}>{app.t('ghm.rerun', 'Relanzar lo que falló')}</button>
                     <button type="button" data-testid="gh-manage-run-log" class:active={openLog === run.id} disabled={busy} onclick={() => toggleLog(run.id)}>{app.t('ghm.runLog', 'Ver log')}</button>
@@ -846,7 +847,7 @@
         border: 1px solid var(--border);
         border-radius: 999px;
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
     .comment {
         display: flex;
@@ -867,7 +868,7 @@
         border-radius: 4px;
         background: var(--surface-alt);
         font-family: var(--terminal-font);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         white-space: pre;
     }
     .diff summary {
@@ -885,7 +886,7 @@
         height: calc(100vh / var(--ui-scale, 1) - 64px);
         margin: 0;
         overflow: auto;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     }
 
@@ -898,7 +899,7 @@
         border: 1px solid var(--accent);
         border-radius: 5px;
         background: var(--surface-alt);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     /* Con altura fija (vista grande), una columna flexible encoge a sus hijos
@@ -913,7 +914,7 @@
         min-height: 5.5em;
         resize: vertical;
         font-family: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         line-height: 1.4;
     }
 
@@ -952,7 +953,7 @@
     }
 
     .small {
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .path {
@@ -976,7 +977,7 @@
     }
 
     .message {
-        color: var(--text-muted);
+        color: var(--muted);
     }
 
     .message.error {
@@ -1000,7 +1001,7 @@
         font: inherit;
     }
 
-    .row input {
+    .row input:not([type='checkbox']) {
         flex: 1 1 140px;
     }
 

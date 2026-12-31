@@ -43,7 +43,9 @@ export const BLESH = {
 /** Carpeta de la distro donde el E2E instala ble.sh (`--install` crea `blesh/`).
  *  `/var/tmp` y no `/tmp`: con systemd (Ubuntu 26.04) `/tmp` es tmpfs y se
  *  vacía cada vez que la instancia de la distro se detiene por inactividad,
- *  así que ble.sh desaparecía entre la preparación y la pestaña de bash. */
+ *  así que ble.sh desaparecía entre la preparación y la pestaña de bash.
+ *  Detrás lleva el uid: si la distro cambia de usuario predeterminado, el
+ *  nuevo no puede borrar lo que instaló el anterior (root). */
 export const E2E_BLESH_PREFIX = '/var/tmp/wterminal-e2e-blesh';
 
 export const DEFAULT_TOOLS_DIR = join(projectRoot, 'artifacts', 'e2e-tools');
@@ -159,7 +161,8 @@ async function probeWslDistro(name) {
  *  pedida, Ubuntu si existe y luego las demás. La pedida y Ubuntu se
  *  reintentan ante un fallo pasajero de WSL; una distro a la que le falta
  *  algo, o donde ble.sh no se instala, cede el turno a la siguiente.
- *  `null` si no hay WSL o ninguna sirve. `deps` sustituye a WSL en los tests. */
+ *  `null` si no hay WSL o ninguna sirve, y error si alguna servía y ble.sh no
+ *  se instaló: así bash no se queda sin probar con la prueba en verde. `deps` sustituye a WSL en los tests. */
 export async function prepareWslBashWithBlesh(preferred = '', toolsDir = DEFAULT_TOOLS_DIR, log = (line) => console.log(line), deps = {}) {
     const {
         platform = process.platform,
@@ -171,6 +174,7 @@ export async function prepareWslBashWithBlesh(preferred = '', toolsDir = DEFAULT
     if (platform !== 'win32') return null;
     const names = await listDistros();
     const ordered = [preferred, 'Ubuntu', ...names].filter((name, index, list) => name && names.includes(name) && list.indexOf(name) === index);
+    let installError = null;
     for (const name of ordered) {
         const attempts = name === preferred || name === 'Ubuntu' ? PREFERRED_ATTEMPTS : 1;
         for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -190,10 +194,12 @@ export async function prepareWslBashWithBlesh(preferred = '', toolsDir = DEFAULT
                 return { distro: name, bleshPath };
             } catch (error) {
                 const reason = outputLines(error?.stderr || error?.message || error)[0] ?? 'sin detalles';
+                installError ??= `${name}: ${reason}`;
                 log(`E2E de bash con ble.sh: no se instaló en ${name} (intento ${attempt} de ${attempts}): ${reason}`);
             }
         }
     }
+    if (installError) throw new Error(`ble.sh no se instaló en ninguna distro de WSL (${installError})`);
     return null;
 }
 
@@ -208,24 +214,27 @@ export async function prepareBleshInWsl(distro, toolsDir = DEFAULT_TOOLS_DIR) {
         await writeFile(tarball, await download(BLESH.url, BLESH.sha256));
     }
     const inside = await wsl(['-d', distro, '--exec', 'wslpath', '-a', tarball]);
+    const uid = await wsl(['-d', distro, '--exec', 'id', '-u']);
+    if (!/^\d+$/u.test(uid)) throw new Error(`uid inesperado en ${distro}: ${uid}`);
+    const prefix = `${E2E_BLESH_PREFIX}-${uid}`;
     // --exec: los argumentos llegan tal cual a bash, sin pasar por la login
     // shell de la distro (que expandiría $1 antes de tiempo).
     const script = [
         'set -e',
-        `rm -rf ${E2E_BLESH_PREFIX}`,
-        `mkdir -p ${E2E_BLESH_PREFIX}/src`,
+        `rm -rf ${prefix}`,
+        `mkdir -p ${prefix}/src`,
         // El tar de Ubuntu no crea subcarpetas en WSL 1: Python sí.
-        `{ tar -xJf "$1" -C ${E2E_BLESH_PREFIX}/src 2>/dev/null || python3 -m tarfile -e "$1" ${E2E_BLESH_PREFIX}/src; }`,
-        `bash ${E2E_BLESH_PREFIX}/src/${BLESH.directory}/ble.sh --install ${E2E_BLESH_PREFIX} >/dev/null`,
-        `test -r ${E2E_BLESH_PREFIX}/blesh/ble.sh`,
+        `{ tar -xJf "$1" -C ${prefix}/src 2>/dev/null || python3 -m tarfile -e "$1" ${prefix}/src; }`,
+        `bash ${prefix}/src/${BLESH.directory}/ble.sh --install ${prefix} >/dev/null`,
+        `test -r ${prefix}/blesh/ble.sh`,
         // Un init-term.sh más nuevo que la caché obliga a ble.sh a regenerarla
         // al cargarse y a imprimir «updating tput cache», como tras instalarlo
         // o actualizarlo. Ese aviso dejaba a ConPTY una fila por debajo de
         // xterm; el E2E lo provoca siempre para que no vuelva a pasar.
-        `touch ${E2E_BLESH_PREFIX}/blesh/lib/init-term.sh`,
+        `touch ${prefix}/blesh/lib/init-term.sh`,
     ].join('; ');
     await wsl(['-d', distro, '--exec', 'bash', '-c', script, 'prepare-blesh', inside]);
-    return `${E2E_BLESH_PREFIX}/blesh/ble.sh`;
+    return `${prefix}/blesh/ble.sh`;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

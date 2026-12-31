@@ -17,6 +17,7 @@
     import { app } from '../lib/appState.svelte';
     import { panels, type PanelId } from '../lib/panels.svelte';
     import * as perf from '../lib/performance';
+    import { effectiveUiScale } from '../lib/theme';
 
     interface Props {
         id: PanelId;
@@ -33,7 +34,9 @@
         height?: number;
         children: Snippet;
         /** Fila propia bajo la cabecera (filtros, pestañas de modo). */
-        header?: Snippet;
+        header?: Snippet<[boolean]>;
+        /** Con ancho de sobra, esa fila pasa a columna a la izquierda. */
+        sideNav?: boolean;
         /** Fila fija al pie, fuera del scroll (el «Cambios guardados /
          *  Restablecer» de Ajustes). */
         footer?: Snippet;
@@ -50,6 +53,7 @@
         height,
         children,
         header,
+        sideNav = false,
         footer
     }: Props = $props();
 
@@ -119,6 +123,8 @@
             ? null
             : Math.max(MIN_HEIGHT, Math.min(boxHeight, Math.max(MIN_HEIGHT, viewport.height - 60)))
     );
+
+    const side = $derived(sideNav && clampedWidth >= 6.4 * effectiveUiScale(app.preferences?.uiScale ?? 100, viewport.width));
 
     /** Arrastre en curso: qué borde y desde dónde empezó. */
     let drag = $state<{
@@ -265,7 +271,9 @@
 {#if panels.isOpen(id)}
     <div
         class="panel"
+        data-part="panel"
         class:resizing={drag !== null}
+        class:side-nav={side}
         style="width: {clampedWidth}px; {clampedHeight === null
             ? ''
             : `height: ${clampedHeight}px`}"
@@ -299,13 +307,13 @@
             onpointerup={endResize}
             ondblclick={resetSize}
             role="presentation"
-                    title={app.t('tabs.dragHint', 'Arrastra para reordenar; doble clic para restablecer.')}
+                    title={app.t('panel.resizeHint', 'Arrastra para cambiar el tamaño; doble clic para restablecerlo.')}
         ></div>
 
         <!-- La cabecera queda fuera del scroller: así nunca tapa una fila
              cuando una lista larga se desplaza hasta el borde superior. Las
              asas también son hermanas y permanecen ancladas al marco. -->
-        <div class="panel-header">
+        <div class="panel-header" data-part="panel-header">
             <div class="panel-heading">
                 <div class="panel-title">{title}</div>
                 {#if subtitle}
@@ -330,7 +338,7 @@
                  contenido desplazable. Mantenerlos fuera del scroller evita
                  que el sticky deje pasar filas por detrás al hacer scroll. -->
             <div class="panel-subheader">
-                {@render header()}
+                {@render header(side)}
             </div>
         {/if}
 
@@ -354,20 +362,21 @@
 <style>
     .panel {
         position: fixed;
-        top: 44px;
+        /* Bajo la barra, que crece con el tamaño de la interfaz. */
+        top: calc(var(--toolbar-size, 40px) * var(--ui-scale, 1) + 4px);
         right: 8px;
         z-index: 50;
         display: flex;
         flex-direction: column;
         min-width: 0;
         max-width: calc(100vw - 16px);
-        max-height: calc(100vh - 60px);
+        max-height: calc(var(--frame-height, 100vh) - var(--toolbar-size, 40px) * var(--ui-scale, 1) - 20px);
         overflow: hidden;
         border: 1px solid var(--border);
         border-radius: 6px;
         background: var(--surface);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         /* Referencia para las consultas de contenedor de los paneles: lo que
            decide si algo cabe es el ancho del PANEL, no el de la ventana. */
         container-type: inline-size;
@@ -377,6 +386,9 @@
        que este hijo flex se encoja cuando el panel alcanza su `max-height`, en
        vez de hacer crecer el marco y desplazar el asa inferior con la lista. */
     .panel-scroll {
+        /* Lo absoluto de dentro (los radios ocultos de los temas) se va con la
+           lista: anclado al marco, al enfocarlo se desplazaba el marco. */
+        position: relative;
         flex: 1 1 auto;
         min-width: 0;
         min-height: 0;
@@ -387,6 +399,37 @@
            variable: un pie sticky necesita la misma medida para tocar el borde. */
         --panel-scroll-bottom: 14px;
         padding: var(--space-min, 6px) var(--space-min, 6px) var(--panel-scroll-bottom);
+    }
+
+    /* Sin alto para todo (interfaz muy grande o ventana muy baja), el panel se
+       desplaza entero, con su cabecera y su pie, en vez de dejar la lista en
+       una franja. Las asas se irían con el contenido: ahí no se redimensiona. */
+    :global(html[data-ui-short]) .panel {
+        overflow-y: auto;
+    }
+
+    :global(html[data-ui-short]) .panel > .panel-scroll {
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+
+    :global(html[data-ui-short]) .panel > .grip {
+        display: none;
+    }
+
+    :global(html:not([data-ui-short])) .panel.side-nav {
+        display: grid;
+        grid-template: auto minmax(0, 1fr) auto / auto minmax(0, 1fr);
+    }
+
+    :global(html:not([data-ui-short])) .panel.side-nav > :is(.panel-header, .panel-footer) {
+        grid-column: 1 / -1;
+    }
+
+    :global(html:not([data-ui-short])) .panel.side-nav > .panel-subheader {
+        width: 210px;
+        overflow: hidden auto;
+        border-inline-end: 1px solid var(--border);
     }
 
     /* Mientras se arrastra no se selecciona texto ni se disparan estados de
@@ -477,7 +520,6 @@
         flex-wrap: wrap;
         gap: 8px;
         padding: 8px 10px 10px;
-        background: var(--surface);
         border-top: 1px solid var(--border);
         color: var(--text);
         position: relative;
@@ -488,7 +530,6 @@
         flex: 0 0 auto;
         min-width: 0;
         overflow: hidden;
-        background: var(--surface);
         border-bottom: 1px solid var(--border);
         color: var(--text);
         position: relative;
@@ -513,7 +554,7 @@
     .panel-subtitle {
         min-width: 0;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.25;
         overflow-wrap: anywhere;
         white-space: normal;
@@ -528,8 +569,8 @@
         padding: 0 6px;
         border-radius: 8px;
         background: var(--surface-hover);
-        color: var(--muted);
-        font-size: 10px;
+        color: var(--text);
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .panel-close {
@@ -538,12 +579,13 @@
         width: 24px;
         height: 24px;
         place-items: center;
+        padding: 0;
         border: 1px solid transparent;
         border-radius: 4px;
         background: transparent;
         color: var(--muted);
         cursor: pointer;
-        font-size: 18px;
+        font-size: calc(18px * var(--letters, 1));
         line-height: 1;
     }
 

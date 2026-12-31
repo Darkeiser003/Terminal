@@ -25,6 +25,11 @@
         onTerminal: (result: GitRunResult) => Promise<void>;
     } = $props();
 
+    /** Áreas cuyo título o estado escribe la app: se traducen. En las demás lo
+     *  escribe GitHub o el usuario y va tal cual. */
+    const OUR_TITLES: GhAdminArea[] = ['protection', 'community'];
+    const OUR_STATES: GhAdminArea[] = ['artifacts', 'hooks', 'deployKeys', 'sshKeys', 'community'];
+
     const AREAS: Record<Group, GhAdminArea[]> = {
         actions: ['workflows', 'artifacts', 'secrets', 'variables', 'environments'],
         settings: ['collaborators', 'hooks', 'deployKeys', 'pages', 'protection'],
@@ -222,7 +227,10 @@
         if (!app.activeTabId) return;
         const result = await api.githubCliTerminal(app.activeTabId, 'grant-admin');
         if (result.ok) await onTerminal(result);
-        else say(result.error ?? app.t('ghm.grantFailed', 'No se pudo abrir la terminal.'), true);
+        else {
+            say(result.error ?? app.t('ghm.grantFailed', 'No se pudo abrir la terminal.'), true);
+            if (result.suggestion) app.offerToolInstall(result.suggestion, result.error ?? '');
+        }
     }
 
     async function download(row: GhAdminRow): Promise<void> {
@@ -272,13 +280,13 @@
             <input data-testid="gh-admin-secret-name" placeholder={app.t('ghm.secretName', 'NOMBRE_DEL_SECRETO')} bind:value={secretName} />
             <textarea data-testid="gh-admin-secret-value" class="secret" class:masked={!showSecret} data-masked={!showSecret} rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder={app.t('ghm.secretValue', 'Valor (no se vuelve a mostrar)')} bind:value={secretValue}></textarea>
             <label class="check"><input type="checkbox" data-testid="gh-admin-secret-show" bind:checked={showSecret} />{app.t('ghm.secretShow', 'Mostrar el valor')}</label>
-            <button type="button" data-testid="gh-admin-secret-save" disabled={busy || !secretName || !secretValue} onclick={() => void act({ kind: 'secretSet', name: secretName, value: secretValue })}>{app.t('ghm.save', 'Guardar')}</button>
+            <button type="button" data-testid="gh-admin-secret-save" disabled={busy || !secretName || !secretValue} onclick={() => void act({ kind: 'secretSet', name: secretName, value: secretValue })}>{app.t('ghm.save', 'Guardar cambios')}</button>
         </div>
     {:else if area === 'variables'}
         <div class="form">
             <input data-testid="gh-admin-variable-name" placeholder={app.t('ghm.variableName', 'NOMBRE')} bind:value={variableName} />
             <input data-testid="gh-admin-variable-value" placeholder={app.t('ghm.variableValue', 'Valor')} bind:value={variableValue} />
-            <button type="button" disabled={busy || !variableName} onclick={() => void act({ kind: 'variableSet', name: variableName, value: variableValue })}>{app.t('ghm.save', 'Guardar')}</button>
+            <button type="button" disabled={busy || !variableName} onclick={() => void act({ kind: 'variableSet', name: variableName, value: variableValue })}>{app.t('ghm.save', 'Guardar cambios')}</button>
         </div>
     {:else if area === 'collaborators'}
         <!-- Los repositorios del panel son de la cuenta personal (`gh repo list`
@@ -347,12 +355,12 @@
         <div class="row" data-testid="gh-admin-row" data-id={row.id}>
             <div class="grow">
                 {#if row.url}
-                    <a href={row.url} target="_blank" rel="noreferrer">{row.title || row.id}</a>
+                    <a href={row.url} target="_blank" rel="noreferrer" data-user-content={OUR_TITLES.includes(area) ? undefined : ''}>{OUR_TITLES.includes(area) ? api.shownMessage(row.title) : row.title || row.id}</a>
                 {:else}
-                    <strong>{row.title || row.id}</strong>
+                    <strong data-user-content={OUR_TITLES.includes(area) ? undefined : ''}>{OUR_TITLES.includes(area) ? api.shownMessage(row.title) : row.title || row.id}</strong>
                 {/if}
-                {#if row.detail}<small>{row.detail}</small>{/if}
-                {#if row.state}<small class="state">{row.state}</small>{/if}
+                {#if row.detail}<small data-user-content={area === 'environments' || area === 'community' ? undefined : ''}>{row.detail}</small>{/if}
+                {#if row.state}<small class="state">{OUR_STATES.includes(area) ? api.shownMessage(row.state) : row.state}</small>{/if}
             </div>
             {#if area === 'artifacts'}
                 <button type="button" disabled={busy || row.state === 'expirado'} onclick={() => void download(row)}>{app.t('ghm.download', 'Descargar…')}</button>
@@ -420,7 +428,7 @@
     }
 
     small {
-        color: var(--text-muted, #9a9a9a);
+        color: var(--muted);
     }
 
     .state {
@@ -470,7 +478,7 @@
         gap: 4px;
     }
 
-    input,
+    input:not([type='checkbox']),
     textarea,
     select {
         min-width: 0;

@@ -123,6 +123,10 @@ pub struct Environment {
     /// Distribución WSL a la que pertenece, si viene de ahí.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
+    /// La distro no ve los discos de Windows donde WTerminal los espera
+    /// (`automount` apagado o con otra raíz en `wsl.conf`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_files_hidden: bool,
     /// Aviso que se pinta en amarillo bajo el banner de la pestaña.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -173,6 +177,7 @@ impl Default for Environment {
             group: SYSTEM_SHELLS_GROUP.to_string(),
             shell: None,
             distro: None,
+            host_files_hidden: false,
             note: None,
             initial_host_cwd: None,
             host_home: None,
@@ -191,6 +196,11 @@ fn yes() -> bool {
 }
 
 impl Environment {
+    /// Si esta shell puede leer los temporales que genera la app.
+    pub fn loads_host_files(&self) -> bool {
+        self.transport.loads_host_files() && !self.host_files_hidden
+    }
+
     pub fn new(id: &str, label: &str, kind: ShellKind, exe: &str, args: &[&str]) -> Environment {
         Environment {
             id: id.to_string(),
@@ -215,6 +225,17 @@ pub fn is_git_bash_path(candidate: &str) -> bool {
     let normalized = candidate.replace('/', "\\").to_lowercase();
     normalized.ends_with("\\git\\bin\\bash.exe")
         || normalized.ends_with("\\git\\usr\\bin\\bash.exe")
+}
+
+/// El bash de Git, si escribir `bash` en cmd o PowerShell abre otro: con WSL
+/// instalado, el de `System32`, que no entiende las rutas `/c/…`.
+pub fn git_bash_behind_wsl() -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let git_bash = find_git_bash()?;
+    let typed = which("bash").and_then(|bash| bash.parent().map(Path::to_path_buf));
+    (typed.as_deref() != git_bash.parent()).then(|| git_bash.to_string_lossy().into_owned())
 }
 
 pub fn find_git_bash() -> Option<PathBuf> {
@@ -293,7 +314,7 @@ pub fn git_bash_in_root(root: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<P
     .find(|candidate| exists(candidate))
 }
 
-fn detect_windows_shells() -> Vec<Environment> {
+pub(crate) fn detect_windows_shells() -> Vec<Environment> {
     let mut envs = Vec::new();
     // El inicializador de cada pestaña se escribe en un .ps1 temporal. Una
     // política local "Restricted" impediría cargarlo si PowerShell heredase
@@ -486,21 +507,27 @@ fn detect_windows_shells() -> Vec<Environment> {
         envs.push(env);
     }
 
-    // Nushell (04-12): el grupo «Shells» de Dependencias lo instala también en
-    // Windows, pero solo se ofrecía como entorno en Linux. Igual que allí, en
-    // el modo seguro de REPL: su sintaxis es propia y no se le inyectan alias.
-    if let Some(nu) = which("nu.exe") {
-        envs.push(nushell_environment(&nu.to_string_lossy()));
+    // Las que instala el grupo «Shells» de Dependencias. Igual que en Linux, en
+    // el modo seguro de REPL: su sintaxis es propia y no se les inyectan alias.
+    for (id, label) in OWN_SYNTAX_SHELLS {
+        if let Some(exe) = which(id) {
+            envs.push(own_syntax_shell(id, label, &exe.to_string_lossy()));
+        }
     }
 
     envs
 }
 
-/// El entorno de Nushell en Windows: como el de Linux (`detect_unix_shells`),
-/// pero con su nombre completo en el selector.
-fn nushell_environment(exe: &str) -> Environment {
-    let mut env = Environment::new("nu", "Nushell", ShellKind::Repl, exe, &[]);
-    env.shell = Some("nu".to_string());
+/// Las shells con sintaxis propia que se ofrecen en Windows: su orden y su
+/// nombre.
+const OWN_SYNTAX_SHELLS: [(&str, &str); 3] =
+    [("nu", "Nushell"), ("xonsh", "Xonsh"), ("elvish", "Elvish")];
+
+/// El entorno de una shell con sintaxis propia en Windows: como en Linux
+/// (`detect_unix_shells`), pero con su nombre completo en el selector.
+fn own_syntax_shell(id: &str, label: &str, exe: &str) -> Environment {
+    let mut env = Environment::new(id, label, ShellKind::Repl, exe, &[]);
+    env.shell = Some(id.to_string());
     env.repl = true;
     env.no_auto_select = true;
     env.note =
@@ -676,7 +703,7 @@ fn nsudo_launch_parts(
             false,
             t.t(
                 "env.nsudoNeedsAdmin",
-                "NSudo necesita que WTerminal sea administrador. Reinícialo como administrador desde Ajustes → Comportamiento → Permisos de administrador, instala gsudo desde Entorno y dependencias o activa el sudo de Windows en modo «En línea» (Configuración → Sistema → Para programadores).",
+                "NSudo necesita que WTerminal sea administrador. Reinícialo como administrador desde Ajustes → Sistema → Permisos de administrador, instala gsudo desde Entorno y dependencias o activa el sudo de Windows en modo «En línea» (Configuración → Sistema → Para programadores).",
             ),
         ),
     }
@@ -694,10 +721,19 @@ pub fn detect_system_shells() -> Vec<Environment> {
 pub const WSL_UNVERIFIED_SUFFIX: &str = " (sin comprobar)";
 
 /// Las distros WSL instaladas, cada una como un entorno.
+/// Las distros instaladas tal como se vieron la última vez, sin entrar en
+/// ellas: es lo que enseña el selector mientras llega la detección de verdad.
+pub fn remembered_wsl_environments() -> Vec<Environment> {
+    wsl_environments(wsl_env::remembered_installed())
+}
+
 fn detect_wsl_environments(options: wsl_env::ContextOptions) -> Vec<Environment> {
-    let context = wsl_env::get_wsl_context(options);
+    wsl_environments(wsl_env::get_wsl_context(options).installed)
+}
+
+fn wsl_environments(installed: Vec<wsl_env::InstalledDistro>) -> Vec<Environment> {
     let mut envs = Vec::new();
-    for distro in context.installed {
+    for distro in installed {
         let note = distro.probe_error.then(|| {
             "La distribución está instalada, pero WSL no respondió durante la detección. \
              Refresca el selector o revisa wsl --status."
@@ -719,6 +755,7 @@ fn detect_wsl_environments(options: wsl_env::ContextOptions) -> Vec<Environment>
             shell: Some(distro.shell.clone()),
             transport: Transport::Wsl,
             distro: Some(distro.name.clone()),
+            host_files_hidden: distro.host_files_hidden,
             exe: "wsl.exe".into(),
             // Ejecutar la login shell detectada explícitamente en modo
             // interactivo evita que WSL1 deje la terminal vacía cuando el
@@ -746,6 +783,7 @@ fn detect_wsl_environments(options: wsl_env::ContextOptions) -> Vec<Environment>
                 shell: Some(shell.clone()),
                 transport: Transport::Wsl,
                 distro: Some(distro.name.clone()),
+                host_files_hidden: distro.host_files_hidden,
                 exe: "wsl.exe".into(),
                 args: vec![
                     "-d".into(),
@@ -790,18 +828,17 @@ pub struct Inventory {
     pub pkg_manager: Option<String>,
 }
 
-/// El primer gestor de paquetes conocido que esté en el PATH. El orden importa:
-/// una distribución puede tener varios instalados (un Fedora con `apt` de algún
-/// contenedor), y el primero de la lista es el nativo de esa familia.
-fn detect_pkg_manager() -> Option<String> {
+/// El gestor de paquetes del sistema. Una distribución puede tener varios
+/// instalados (un Fedora con `apt` de algún contenedor): manda el de la
+/// familia que declara os-release, y en un sistema de imagen (ostree,
+/// MicroOS) el suyo. La tabla y las reglas están en `system_profile`.
+pub fn detect_pkg_manager() -> Option<String> {
     if crate::platform::host().is_windows() {
         return None;
     }
-    let managers = &["apt", "dnf", "pacman", "zypper", "apk"];
-    managers
-        .iter()
-        .find(|manager| which(manager).is_some())
-        .map(|manager| (*manager).to_string())
+    crate::packages::system_profile::detect_local(|cmd| which(cmd).is_some())
+        .manager
+        .map(str::to_string)
 }
 
 /// Inventario completo.
@@ -1186,6 +1223,7 @@ mod tests {
         assert!(!python_launcher_keeps(&ProbeOutput::NotFound));
     }
 
+    #[cfg(windows)]
     #[test]
     fn los_lanzadores_de_pip_se_reconocen_por_nombre_o_por_su_carpeta_scripts() {
         let repl = |language: &str, exe: &str| Environment {
@@ -1245,9 +1283,33 @@ mod tests {
         assert!(!is_git_bash_path(""));
     }
 
+    /// 25-12: Xonsh y Elvish entraron en el catálogo de Windows sin salir en el
+    /// selector.
+    #[test]
+    fn las_shells_que_instala_el_catalogo_estan_en_el_selector() {
+        for (id, _) in OWN_SYNTAX_SHELLS {
+            assert!(
+                crate::packages::actions::installer_of(id, true).is_some(),
+                "{id}"
+            );
+        }
+        for runner in crate::scripts::runners::FILE_RUNNERS {
+            let own = runner.group == crate::scripts::runners::Group::Shells;
+            for program in runner.programs.iter().filter(|_| own) {
+                let offered = OWN_SYNTAX_SHELLS.iter().any(|(id, _)| id == program);
+                let installable = crate::packages::actions::installer_of(program, true).is_some();
+                assert_eq!(offered, installable, "{program}");
+            }
+        }
+    }
+
     #[test]
     fn nushell_en_windows_se_abre_en_modo_seguro_de_repl() {
-        let env = nushell_environment(r"C:\Users\U\AppData\Local\Programs\nu\bin\nu.exe");
+        let env = own_syntax_shell(
+            "nu",
+            "Nushell",
+            r"C:\Users\U\AppData\Local\Programs\nu\bin\nu.exe",
+        );
         assert_eq!(env.id, "nu");
         assert_eq!(env.kind, ShellKind::Repl);
         assert!(env.repl && env.no_auto_select);

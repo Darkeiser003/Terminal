@@ -30,6 +30,8 @@ export function interactiveReplPromptIsVisible(text: string, environmentId?: str
         // La CLI de DuckDB termina el prompt predeterminado con ` D`.
         duckdb: /^.+\sD(?:\s.*)?$/u,
         'common-lisp-sbcl': /^\*{1,4}(?:\s.*)?$/u,
+        // SML/NJ: `-`, y `=` mientras la expresión no ha acabado en `;`.
+        'standard-ml': /^[-=](?:\s.*)?$/u,
         // IRB numera el prompt como `irb(main):001:0>` (la parte `:0` no
         // aparece en algunas versiones). Es un prompt interactivo válido,
         // aunque no empieza por una ruta ni por un marcador de shell.
@@ -95,6 +97,7 @@ export function interactiveReplInputLine(text: string, environmentId?: string | 
         maxima: /^\(%[io]\d+\)\s?/u,
         duckdb: /^.+?\sD\s?/u,
         'common-lisp-sbcl': /^\*{1,4}\s?/u,
+        'standard-ml': /^[-=](?:\s+|$)/u,
         ruby: /^irb\([^)]*\):\d+(?::\d+)?[>]\s?/iu,
         java: /^jshell>\s?/iu,
         'swi-prolog': /^(?:\d+\s+)?(?:\?-|\|\s*\?-)\s?/u,

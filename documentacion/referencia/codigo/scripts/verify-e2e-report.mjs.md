@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Estructura y coherencia del informe E2E.
 
-*JavaScript (Node) · 1040 líneas*
+*JavaScript (Node) · 1041 líneas*
 
 ## Funciones
 

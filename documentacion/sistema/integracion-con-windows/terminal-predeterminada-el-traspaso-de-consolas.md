@@ -12,11 +12,15 @@ WTerminal en vez de en la ventana clásica. Funciona en cualquier Windows 11
 
 | Dónde | Qué |
 |---|---|
-| Ajustes › Sistema › Integración de Windows › Terminal predeterminada | «Abrir las consolas de Windows en WTerminal», «También las consolas de administrador» (UAC) y «Banner de WTerminal en las shells traspasadas» |
+| Ajustes › Integración › Integración de Windows › Terminal predeterminada | «Abrir las consolas de Windows en WTerminal», «También las consolas de administrador» (UAC) y «Banner de WTerminal en las shells traspasadas» |
 | `:default-terminal [on\|off \| admin on\|off \| banner on\|off \| open]` | lo mismo desde la pestaña; sin nada, el estado |
-| `wterminal integration set default-terminal\|default-terminal-admin\|default-terminal-banner on\|off` | lo mismo desde fuera |
+| `wterminal integration set default-terminal\|default-terminal-admin on\|off` | lo mismo desde fuera |
 | Instalador | la casilla «WTerminal como terminal predeterminada de Windows», **marcada**: la aplica el primer arranque (`first-run.json`, `defaultTerminal`); las consolas de administrador las registra el propio instalador, que ya está elevado |
-| Instalación silenciosa (`/S`), carpeta y portable | **apagada** hasta que se encienda en Ajustes (la build instala con `/S`: encendida, sus consolas acabarían en pestañas) |
+| Instalación silenciosa (`/S`) | **encendida**: lo del usuario, al abrir WTerminal por primera vez; las consolas de administrador, el instalador. Encima de otra versión no se toca |
+| Copia sin instalar | la casilla de la guía del primer arranque, **marcada**; hasta aceptarla no se toca nada. Las consolas de administrador quedan apagadas: registrarlas para todo el equipo con un ejecutable que cualquiera puede cambiar sin permisos sería un riesgo |
+
+En todos los casos se enciende sola **solo si Windows tenía «Que decida
+Windows»**: si el usuario había elegido otra terminal, se queda la suya.
 
 **Pon y quita.** Al encenderlo se guarda lo que había en `%%Startup`
 (`HKCU\Software\WTerminal\Handoff`, `PreviousDelegationConsole` y
@@ -53,28 +57,51 @@ Terminal; y elegir otra terminal en Configuración › Sistema › Para
 programadores › Terminal sobrescribe `%%Startup` y lo desactiva. Sin Windows
 Terminal se usa el OpenConsole que lleva WTerminal.
 
-**El banner en las consolas traspasadas.** WTerminal no puede anteponerlo
-desde fuera: OpenConsole coloca parte de su salida con posiciones absolutas y
-lo pisaría. Lo imprime la propia shell (`platform/handoff_banner.rs`):
+**El banner en las consolas traspasadas.** Lo escribe el servidor de traspaso
+(`platform/handoff_banner.rs`) en la propia consola, conectándose a ella como un
+programa más, en cuanto se conecta la shell y antes de su primera línea. No se
+antepone a la salida porque OpenConsole coloca parte del texto en posiciones
+absolutas y lo pisaría. Los datos del equipo se leen antes de soltar la shell
+(`Banner::prepare`, mientras WTerminal abre la pestaña): `cmd` tarda unos 10 ms
+en escribir y leerlos cuesta más. Si aun así `cmd` se adelanta, el banner se pone
+por encima de lo que haya escrito, durante los primeros 100 ms: con una letra ya
+tecleada la consola recuerda la fila de esa línea y no se puede mover. No se escribe
+si `cmd` ya tiene otro programa en marcha, ni si se adelanta otra shell, porque sus
+editores de línea recuerdan la fila del prompt. Nunca queda detrás de la primera
+línea.
 
-1. Al adoptar una consola, WTerminal deja una marca de un minuto
-   (`%LOCALAPPDATA%\WTerminal\handoff\<pid>.pending`).
-2. Cada shell lleva un paso al arrancar que solo mira si hay marcas: el AutoRun
-   de cmd (al final, después de Clink, con `start /b /wait`), `profile.ps1` de
-   Windows PowerShell (solo si su política deja cargar perfiles; de fábrica es
-   Restricted) y de PowerShell 7, `.bashrc`/`.zshrc`/`config.fish` de Git
-   Bash, MSYS2 y Cygwin y de cada distro de WSL, `config.nu`, `.xonshrc` y
-   `rc.elv`. Cada paso va entre marcas y quitarlo deja el archivo como estaba
-   (un archivo que creó WTerminal y solo tenía el paso se borra).
-3. Con marca, `wterminal banner --if-adopted --label <shell>` comprueba que
-   esa consola es la adoptada (el PID de la marca está entre los procesos de la
-   consola, `GetConsoleProcessList`), borra la marca, limpia la pantalla y
-   escribe el banner con el tamaño de la consola.
+**La shell escribe cuando quiere**, también mientras se escribe el banner, así que
+nada de esto vacía la pantalla ni supone dónde está el cursor. El banner va en una
+sola escritura que guarda el cursor, abre filas arriba (lo que haya baja), lo pinta
+y devuelve el cursor a su línea, ahora más abajo. Queda bien escriba lo que escriba
+la shell en ese instante, incluso con su prompt ya puesto.
 
-Los programas que no son shells no llevan banner, como las pestañas de REPL.
-La preferencia es `handoffBanner` (de fábrica encendida) y además manda
-`showSystemBanner`. Al arrancar, WTerminal repone el paso si alguien lo quitó
-(Clink puede reescribir el AutoRun).
+El modo de la pantalla es común a todos los programas de la consola, y `cmd` los
+apaga todos una vez al empezar: entre 0,7 y 3 ms después de conectarse, durante una
+décima de milisegundo. Si el banner se escribe justo entonces, sus códigos de color
+salen como texto. Por eso se espera a que pase ese cambio (5 ms como mucho) y se
+escribe en los 9 ms que `cmd` tarda aún en escribir. Después se lee lo que ha
+quedado: si aun así hay códigos a la vista, se quitan solo ellos, lo que la shell
+haya escrito a continuación pasa al principio de su línea, y el banner se vuelve a
+poner por encima. Si al ir a escribir los modos siguen apagados, se encienden y se
+quedan así: devolverlos apagados rompería los saltos de línea de `cmd`. En una
+consola más estrecha que ese texto, con la shell ya en su
+prompt, no se vuelve a poner: esa consola se queda sin banner. Las pestañas de
+WTerminal tienen 1024 columnas. El registro apunta en cada consola cuántas veces
+hubo que rehacerlo (`remade`).
+
+- **Las shells y sus archivos de arranque no se tocan.** Las versiones anteriores
+  añadían un paso al AutoRun de cmd, a los perfiles de PowerShell y a los
+  `.bashrc`, `.zshrc` y demás: al arrancar, WTerminal lo quita y deja cada archivo
+  como estaba (`platform/shell_startup_legacy.rs`).
+- Lo llevan cmd, PowerShell, bash, sh, dash, zsh, fish, ksh, tcsh, Nushell, Xonsh,
+  Elvish y WSL. Los demás programas, no.
+- Se quita con `handoffBanner` (`:default-terminal banner off`), y también si el
+  banner está quitado del todo (`showSystemBanner`).
+
+**Si falta WTerminal.** Sin su ejecutable, las consolas se siguen abriendo en la
+de Windows. Si un antivirus borra parte del registro del traspaso, WTerminal lo
+repara al arrancar.
 
 ### Cómo funciona por dentro
 
@@ -125,7 +152,8 @@ elevados lo ignoran, así que una consola de administrador nunca llega) y, con
    una WTerminal abierta, los copia dentro de ella (`ping` da su PID) y le
    manda la consola; sin ninguna, esa copia abre la ventana con la consola
    como **única** pestaña (`Dispatch::StartWindowAdopt`, sin la shell de
-   siempre al lado). Elevado, todo esto va a la WTerminal elevada (tubería
+   siempre al lado). Si otra copia está abriendo la suya en ese momento, espera
+   a que se vea y le manda la consola. Elevado, todo esto va a la WTerminal elevada (tubería
    `.admin`) o abre una, sin otro UAC.
 4. Espera a que WTerminal conecte las tuberías y se las devuelve a
    OpenConsole. No se queda en medio: en cuanto COM suelta el objeto, termina.
@@ -155,8 +183,8 @@ ancho exacto:
 - **Al empezar.** OpenConsole pregunta los atributos del terminal (`ESC[c`) y
   no pinta hasta que se le contesta; la pestaña lo contesta
   (`take_startup_probes`). No pregunta por el cursor y coloca parte de su
-  salida con posiciones absolutas (`ESC[8;1H`): por eso el banner lo imprime
-  la shell.
+  salida con posiciones absolutas (`ESC[8;1H`): por eso el banner se escribe en
+  la propia consola.
 - **Al cerrar la pestaña** se sueltan las tuberías y la consola cierra a sus
   clientes.
 
@@ -165,9 +193,8 @@ ancho exacto:
 pseudoconsola creada fuera de WTerminal (`PseudoConsoleHost`): el lado de la
 terminal, sin COM ni `%%Startup`.
 
-**Y aparte, siempre:** los scripts (doble clic en `.bat`, `.cmd`, `.ps1`,
-`.py`, `.sh`) y las carpetas se abren en WTerminal con los verbos y el doble
-clic del punto 6, y cualquier programa puede usar `wterminal open|run`. El
+**Y aparte, siempre:** los scripts y las carpetas se abren en WTerminal con los
+menús, «Abrir con» y el doble clic del punto 6, y cualquier programa puede usar `wterminal open|run`. El
 **sudo de Windows** está en el mismo bloque de Ajustes: su estado
 (`windows_sudo_status`), «Activar sudo en línea» (`windows_sudo_enable`) y
 «Desactivar sudo de Windows» (`windows_sudo_disable`).

@@ -5,13 +5,16 @@
     import { onMount, tick, untrack } from "svelte";
     import { fingerprintDiff, fingerprintWhenSettled, latestProfile, preferencesFingerprint, shouldOfferProfileUpdate } from "./lib/profile-update";
     import type { UnlistenFn } from "@tauri-apps/api/event";
-    import type { AgentControlRequest, ImportableRepository, PackageUpdateStatus, Preferences, ProfileStatus, ShellAssistStatus, UpdateStatus } from "./lib/types";
-    import { DISMISSED_PACKAGE_UPDATE_KEY, DISMISSED_UPDATE_KEY } from "./lib/notices";
+    import type { AgentControlRequest, ImportableRepository, PackageUpdateStatus, Preferences, ProjectUpdates, ProfileStatus, ShellAssistStatus, Skin, UpdateStatus, WslVirtualizationNotice } from "./lib/types";
+    import { DISMISSED_PACKAGE_UPDATE_KEY, DISMISSED_PROJECT_UPDATE_KEY, DISMISSED_UPDATE_KEY } from "./lib/notices";
 
     import * as api from "./lib/api";
+    import { confirmLowDisk } from "./lib/low-disk";
     import { app } from "./lib/appState.svelte";
     import type { PaletteAppAction, PaletteEntry } from "./lib/command-palette";
+    import { AREAS, BAR_IDS, barControls, partKeys, selectorOf, SHELLS, skinDraft } from "./lib/skin-parts";
     import { formatShortcut } from "./lib/command-palette";
+    import { installQueue, type QueuedProgram } from "./lib/install-queue.svelte";
     import { panels } from "./lib/panels.svelte";
     import * as perf from "./lib/performance";
     import { goToTabIndex, matchesPaneShortcut, matchesShortcut } from "./lib/shortcuts";
@@ -26,39 +29,41 @@
     } from "./lib/theme";
     import { getTerminal, getTerminalControls, type TerminalLineRejection } from "./lib/terminalRegistry";
     import CommandPalette from "./components/CommandPalette.svelte";
-    import DependenciesPanel from "./components/DependenciesPanel.svelte";
+    import ConfirmDialog from "./components/ConfirmDialog.svelte";
     import ExplorerSidebar from "./components/ExplorerSidebar.svelte";
     import AgentChats from "./components/AgentChats.svelte";
     import HistorySearch from "./components/HistorySearch.svelte";
-    import ProjectsPanel from "./components/ProjectsPanel.svelte";
-    import ScriptsPanel from "./components/ScriptsPanel.svelte";
-    import SettingsPanel from "./components/SettingsPanel.svelte";
+    import type SettingsPanel from "./components/SettingsPanel.svelte";
     import FirstSteps from "./components/FirstSteps.svelte";
+    import InstallQueueStatus from "./components/InstallQueueStatus.svelte";
+    import MissingToolDialog from "./components/MissingToolDialog.svelte";
     import { openFirstSteps, shouldAutoShowFirstSteps } from "./lib/first-steps";
-    import StorePanel from "./components/StorePanel.svelte";
+    import { serverReplExample } from "./lib/server-repls";
     import TabBar from "./components/TabBar.svelte";
     import TerminalPane from "./components/TerminalPane.svelte";
     import Toolbar from "./components/Toolbar.svelte";
 
     let ready = $state(false);
+    /** Lo que dejan libre los avisos de abajo: los paneles no los tapan ni quedan debajo. */
+    let frameHeight = $state(0);
     let startupError = $state("");
-    let deps = $state<DependenciesPanel | null>(null);
     let settings = $state<SettingsPanel | null>(null);
-    let store = $state<StorePanel | null>(null);
-    let scripts = $state<ScriptsPanel | null>(null);
-    let projects = $state<ProjectsPanel | null>(null);
-    // Los paneles conservan su estado una vez abiertos, pero no construyen sus
-    // árboles DOM durante el arranque. `tick()` garantiza que la referencia ya
-    // existe antes de pedirle su carga, también en la primera apertura.
-    let depsMounted = $state(false);
-    let settingsMounted = $state(false);
-    let storeMounted = $state(false);
-    let scriptsMounted = $state(false);
+    // Los paneles conservan su estado una vez abiertos, pero ni su código ni su
+    // árbol DOM entran en el arranque: llegan la primera vez que se abren.
+    const PANEL_CODE = {
+        deps: () => import("./components/DependenciesPanel.svelte"),
+        projects: () => import("./components/ProjectsPanel.svelte"),
+        scripts: () => import("./components/ScriptsPanel.svelte"),
+        store: () => import("./components/StorePanel.svelte"),
+        settings: () => import("./components/SettingsPanel.svelte"),
+    };
+    type LazyPanel = keyof typeof PANEL_CODE;
+    let panelViews = $state.raw<{ [Id in LazyPanel]?: Awaited<ReturnType<(typeof PANEL_CODE)[Id]>>["default"] }>({});
+    const panelRefs: Partial<Record<LazyPanel, { load(): Promise<void> } | null>> = $state({});
     // KeyboardEvent.ctrlKey no distingue Ctrl izquierdo de Ctrl derecho en la
     // pulsación de W/A/S/D. Se conserva el estado del modificador físico para
     // que la navegación respete el contrato de fábrica.
     let leftControlPressed = false;
-    let projectsMounted = $state(false);
     /** La versión publicada, cuando una comprobación autenticada la confirma. */
     let update = $state<UpdateStatus | null>(null);
     let packageUpdates = $state<PackageUpdateStatus | null>(null);
@@ -69,6 +74,10 @@
     /** Tamaño de interfaz pedido con un atajo y aún sin guardar. */
     let pendingUiScale: number | null = null;
     let packageUpdateRunning = $state(false);
+    /** Releases nuevas de proyectos descargados y clones con commits nuevos. */
+    let projectUpdates = $state<ProjectUpdates | null>(null);
+    let projectUpdateRunning = $state(false);
+    let projectUpdateError = $state('');
     let packageUpdateError = $state('');
     let updating = $state(false);
     let updateError = $state("");
@@ -85,6 +94,33 @@
     let profileOffer = $state<ProfileStatus | null>(null);
     let profileSaving = $state(false);
     let profileOfferError = $state('');
+    /** El perfil automático, si existe: el aviso dice que está y que lo que
+     *  falta es uno propio (20-12). */
+    const profileOfferAuto = $derived(profileOffer?.profiles.find((profile) => profile.auto) ?? null);
+    // Al abrir una pestaña de WSL, lo que impide virtualizar (21-12, Romen:
+    // «el hipervisor de Windows estaba deshabilitado y no se estaba
+    // comprobando»). Una vez por distro y sesión; nunca solo en las E2E (lo
+    // fuerzan con `wslVirtualization`).
+    let wslVirtualizationNotice = $state<WslVirtualizationNotice | null>(null);
+    const wslVirtualizationChecked = new Set<string>();
+    $effect(() => {
+        const envId = app.activeTab?.envId ?? '';
+        if (!envId.startsWith('wsl:') || app.appInfo?.platform !== 'windows' || app.appInfo?.e2eTesting) return;
+        if (app.preferences?.checkWslVirtualization === false) return;
+        const distro = envId.split(':')[1] ?? '';
+        if (!distro || wslVirtualizationChecked.has(distro)) return;
+        wslVirtualizationChecked.add(distro);
+        void api.wslVirtualizationCheck(distro)
+            .then((notice) => {
+                if (notice && app.preferences?.checkWslVirtualization !== false) wslVirtualizationNotice = notice;
+            })
+            .catch(() => {});
+    });
+    const wslVirtualizationText = $derived(
+        wslVirtualizationNotice?.issue === 'platformDisabled'
+            ? app.t('wslVirtualization.platformDisabled', '{distro} es WSL2 y la plataforma de máquina virtual de Windows está desactivada: no arrancará. Actívala en Entorno y dependencias › Virtualización (pide reiniciar) o pásala a WSL1 con «wsl --set-version {distro} 1».').replaceAll('{distro}', wslVirtualizationNotice.distro)
+            : app.t('wslVirtualization.noHardware', 'Windows tiene activada la plataforma de máquina virtual, pero este equipo no expone virtualización por hardware (VT-x/AMD-V con SLAT): el hipervisor de Windows no arranca, WSL2 no funciona y lo que lo use puede fallar. En una máquina virtual, activa la virtualización anidada en el anfitrión y apágala del todo antes de volver a encenderla; en un equipo físico, actívala en la BIOS/UEFI.')
+    );
     // «Ahora no» del modo de bajo consumo: solo esta sesión (17-11).
     let hideLowPowerForSession = $state(false);
     // Una acción necesita administrador y no hay gsudo ni sudo de Windows
@@ -105,6 +141,39 @@
     // La guía de primeros pasos (21-11): sale sola una vez cargados los
     // ajustes, y mientras se ve los avisos de abajo esperan (CSS en <main>).
     let firstStepsActive = $state(false);
+    /** Los programas marcados en el instalador que faltan. Empiezan en cuanto hay
+     *  una shell donde lanzarlos, aunque siga abierta la guía de primeros pasos;
+     *  hasta entonces el aviso de abajo dice que se están preparando. */
+    let chosenPrograms = $state<QueuedProgram[] | null>(null);
+    $effect(() => {
+        if (!chosenPrograms || !app.activeTabId || !app.environments.some((environment) => environment.available)) return;
+        const programs = chosenPrograms;
+        chosenPrograms = null;
+        untrack(() => installQueue.start(programs, (ids) => void api.profilePendingKeep(ids).catch(() => undefined)));
+    });
+    // Las pestañas que hay, para volver a abrirlas la próxima vez. Al apagar el
+    // ajuste, lo guardado se borra en el momento.
+    let rememberedTabs = '';
+    $effect(() => {
+        if (!ready || app.tabs.length === 0) return;
+        const tabs = app.shownTabs;
+        const now = JSON.stringify([app.preferences?.restoreTabs, tabs]);
+        if (now === rememberedTabs) return;
+        rememberedTabs = now;
+        void api.rememberTabs(tabs);
+    });
+    // El tema de contraste y el lector de pantalla de Windows.
+    $effect(() => {
+        const contrast = window.matchMedia('(forced-colors: active)');
+        const read = () => void app.readSystemAccessibility();
+        untrack(read);
+        contrast.addEventListener('change', read);
+        window.addEventListener('focus', read);
+        return () => {
+            contrast.removeEventListener('change', read);
+            window.removeEventListener('focus', read);
+        };
+    });
     let firstStepsConsidered = false;
     $effect(() => {
         const preferences = app.preferences;
@@ -149,11 +218,56 @@
                 profileOffer = { dir: '(prueba)', profiles: [], customized: true };
                 return true;
             }
+            // El popup de herramienta que falta (20-12): como si un panel la
+            // pidiera; «Unasked», como un aviso sin pedirlo (respeta «Más
+            // tarde» y el aviso apagado). Con una acción de prueba: «Sí» no se
+            // pulsa en las pruebas.
+            if (kind === 'missingTool' || kind === 'missingToolUnasked') {
+                const suggestion = { tool: 'e2e-tool', label: 'Herramienta E2E', actionId: 'e2e-tool' };
+                return app.offerToolInstall(suggestion, 'Prueba E2E', kind === 'missingTool');
+            }
+            // El aviso de virtualización al abrir WSL (21-12), con datos de
+            // prueba: como en la VM sin virtualización anidada.
+            if (kind === 'wslVirtualization') {
+                if (app.preferences?.checkWslVirtualization === false) return false;
+                wslVirtualizationNotice = { issue: 'noHardwareSupport', distro: 'Ubuntu', wslVersion: 1 };
+                return true;
+            }
+            // Con el perfil automático y ninguno propio (20-12).
+            if (kind === 'portableProfileAuto') {
+                if (app.preferences?.offerPortableProfile === false) return false;
+                profileOffer = {
+                    dir: '(prueba)',
+                    profiles: [{ name: 'WTerminal-Perfil-automatico.ps1', path: '(prueba)', modifiedMs: 0, auto: true }],
+                    customized: true
+                };
+                return true;
+            }
             // Las dos de actualizaciones, con datos de prueba (no se pulsa
             // «Actualizar»: solo «Ahora no» y «No volver a mostrar»).
             if (kind === 'packageUpdates') {
                 if (app.preferences?.checkPackageUpdatesOnStartup === false) return false;
-                packageUpdates = { available: true, manager: 'winget' };
+                packageUpdates = {
+                    available: true,
+                    manager: 'winget,choco,pip',
+                    sources: [
+                        { id: 'winget', label: 'WinGet', count: 3, actionId: 'winget-upgrade' },
+                        { id: 'choco', label: 'Chocolatey', count: 1, actionId: 'choco-upgrade-all' },
+                        // 23-12: pip con su botón, como los demás.
+                        { id: 'pip', label: 'pip (Python)', count: 2, actionId: 'pip-upgrade' },
+                    ],
+                    allActionId: 'upgrade-everything',
+                };
+                return true;
+            }
+            if (kind === 'projectUpdates') {
+                if (app.preferences?.checkProjectUpdatesOnStartup === false) return false;
+                projectUpdates = {
+                    available: true,
+                    releases: [{ fullName: 'e2e/herramienta', currentTag: 'v1.0.0', latestTag: 'v1.1.0', htmlUrl: '', assets: ['herramienta-1.1.0.zip'] }],
+                    clones: [{ fullName: 'e2e/clon', branch: 'main' }],
+                    signature: 'e2e/herramienta@v1.1.0,e2e/clon',
+                };
                 return true;
             }
             if (kind === 'appUpdate') {
@@ -174,6 +288,21 @@
         // directamente en el backend no avisa a la interfaz.
         (window as unknown as { __wtE2eSavePreferences?: (patch: Record<string, unknown>) => Promise<void> }).__wtE2eSavePreferences =
             (patch: Record<string, unknown>) => app.savePreferences(patch as Partial<Preferences>);
+        // Un tema con esas fichas, a la vista (28-12): para medir en la ventana
+        // de verdad cada opción que ofrece el editor, que son miles.
+        (window as unknown as { __wtE2eSkin?: unknown }).__wtE2eSkin = {
+            parts: () => [...AREAS, ...SHELLS.flatMap((shell) => [`tab@${shell}`, `terminal@${shell}`]), ...BAR_IDS.flatMap(barControls)],
+            keys: (part: string, layout = {}) => [...partKeys(part, { ...skinDraft('prueba', []).layout, ...layout })],
+            selector: selectorOf,
+            layout: () => ({ ...app.skinDraft?.skin.layout }),
+            show: async (parts: Skin['parts'] | null, layout = {}) => {
+                if (!parts) return app.clearSkin();
+                const skin = skinDraft('prueba', []);
+                app.skinDraft = { skin: { ...skin, parts, layout: { ...skin.layout, ...layout } }, saved: '', first: '', isNew: true, style: '', live: true };
+                app.showSkinDraft(true);
+                await tick();
+            },
+        };
     });
     const gsudoOfferVisible = $derived(
         (Boolean(app.appInfo?.nsudoNeedsGsudo) || Boolean(e2eForcedNotices.gsudo))
@@ -341,7 +470,9 @@
 
     // Lo que se deja «para luego» vive en `lib/notices.ts`, que es también
     // quien lo olvida al volver a mostrar todos los avisos desde Ajustes.
-    const PACKAGE_UPDATE_REMINDER_MS = 24 * 60 * 60 * 1000;
+    /** Lo que calla «Ahora no» si no cambia lo pendiente
+     *  (`packageUpdateReminderHours`; 0: hasta volver a abrir). */
+    const packageUpdateReminderMs = $derived((app.preferences?.packageUpdateReminderHours ?? 24) * 60 * 60 * 1000);
 
     function updateWasDismissed(version: string | undefined): boolean {
         if (!version) return false;
@@ -371,13 +502,75 @@
                 | { manager?: string; at?: number }
                 | null;
             const age = Date.now() - (saved?.at ?? 0);
-            return saved?.manager === manager && age >= 0 && age < PACKAGE_UPDATE_REMINDER_MS;
+            return saved?.manager === manager && age >= 0 && age < packageUpdateReminderMs;
         } catch {
             return false;
         }
     }
 
+    function projectUpdateWasDismissed(signature: string): boolean {
+        if (!signature) return false;
+        try {
+            const saved = JSON.parse(localStorage.getItem(DISMISSED_PROJECT_UPDATE_KEY) ?? 'null') as
+                | { signature?: string; at?: number }
+                | null;
+            const age = Date.now() - (saved?.at ?? 0);
+            return saved?.signature === signature && age >= 0 && age < packageUpdateReminderMs;
+        } catch {
+            return false;
+        }
+    }
+
+    function dismissProjectUpdates(): void {
+        try {
+            localStorage.setItem(
+                DISMISSED_PROJECT_UPDATE_KEY,
+                JSON.stringify({ signature: projectUpdates?.signature, at: Date.now() }),
+            );
+        } catch {
+            // La notificación no depende de que el WebView permita persistirla.
+        }
+        projectUpdates = null;
+        projectUpdateError = '';
+    }
+
+    /** «Descargar» del aviso de proyectos: baja los adjuntos emparejados de
+     *  cada release nueva (el backend solo acepta las que encontró él) y, si
+     *  hay clones con commits nuevos, lanza «Actualizar repositorios clonados». */
+    async function runProjectUpdates(): Promise<void> {
+        if (projectUpdateRunning || !projectUpdates?.available || !app.activeTabId) return;
+        projectUpdateRunning = true;
+        projectUpdateError = '';
+        try {
+            for (const release of projectUpdates.releases.filter((item) => item.assets.length > 0)) {
+                const result = await api.downloadProjectUpdate(app.activeTabId, release.fullName);
+                if (!result.ok) {
+                    projectUpdateError = `${release.fullName}: ${result.error ?? ''}`;
+                    return;
+                }
+                if (result.tabId) await app.adoptTab(result.tabId, result.created);
+            }
+            if (projectUpdates.clones.length > 0) {
+                const result = await api.runInstallAction(app.activeTabId, 'git-pull-projects');
+                if (!result.ok) {
+                    projectUpdateError = result.error ?? app.t('update.failed', 'No se pudo actualizar.');
+                    return;
+                }
+                if (result.tabId) await app.adoptTab(result.tabId, result.created);
+            }
+            dismissProjectUpdates();
+        } catch (cause) {
+            projectUpdateError = String(cause);
+        } finally {
+            projectUpdateRunning = false;
+        }
+    }
+
+    /** La fila «No avisar de X» del aviso, abierta con «Elegir de qué avisar…». */
+    let packageUpdateChoosing = $state(false);
+
     function dismissPackageUpdates(): void {
+        packageUpdateChoosing = false;
         try {
             localStorage.setItem(
                 DISMISSED_PACKAGE_UPDATE_KEY,
@@ -392,6 +585,22 @@
 
     /** «No volver a mostrar» de un aviso: lo cierra y apaga su ajuste, que se
      *  vuelve a encender en Ajustes > Avisos (17-11). */
+    /** «No avisar de X» (23-12): solo ese origen deja de avisar (y de
+     *  preguntarle al arrancar); el resto del aviso sigue. Se vuelve a
+     *  encender en Ajustes › Personalización. */
+    function mutePackageSource(id: string): void {
+        const muted = (app.preferences?.packageUpdateMutedSources ?? '').split(',').map((item) => item.trim()).filter(Boolean);
+        if (!muted.includes(id)) void app.savePreferences({ packageUpdateMutedSources: [...muted, id].join(',') });
+        if (!packageUpdates) return;
+        const sources = (packageUpdates.sources ?? []).filter((source) => source.id !== id);
+        if (sources.length === 0) {
+            packageUpdates = null;
+            packageUpdateError = '';
+            return;
+        }
+        packageUpdates = { ...packageUpdates, sources, manager: sources.map((source) => source.id).join(',') };
+    }
+
     function neverShowAgain(patch: Partial<Record<string, boolean>>): void {
         void app.savePreferences(patch);
     }
@@ -406,7 +615,11 @@
             if (app.appInfo?.e2eTesting || app.preferences?.offerPortableProfile === false) return;
             void api.profileStatus()
                 .then((status) => {
-                    if (status.customized && status.profiles.length === 0 && app.preferences?.offerPortableProfile !== false) {
+                    // El perfil automático no cuenta como uno propio (20-12,
+                    // Romen: «no es que no existan perfiles, es que no hay
+                    // manuales, solo el automático»): el aviso lo dice.
+                    const own = status.profiles.filter((profile) => !profile.auto);
+                    if (status.customized && own.length === 0 && app.preferences?.offerPortableProfile !== false) {
                         profileOffer = status;
                     }
                 })
@@ -536,7 +749,7 @@
         const result = await api.importProject(suggestion.path);
         if (result.ok) {
             panels.show('projects');
-            void loadProjects();
+            void loadPanel("projects");
         }
     }
 
@@ -571,15 +784,30 @@
         void app.savePreferences({ lowPowerSuggest: false });
     }
 
-    async function runPackageUpdates(): Promise<void> {
-        if (packageUpdateRunning || !packageUpdates?.manager || !app.activeTabId) return;
+    /** Qué acción lanza «Actualizar»: la del único origen pendiente o, si hay
+     *  varios, «Actualizar todo (todos los orígenes)». Sin lista de orígenes
+     *  (un backend anterior) se mantiene lo de antes. */
+    function packageUpdateAction(status: PackageUpdateStatus): string | undefined {
+        const sources = status.sources ?? [];
+        const actionable = sources.filter((source) => source.actionId);
+        if (actionable.length === 1 && sources.length === 1) return actionable[0].actionId;
+        if (actionable.length > 0) return status.allActionId ?? actionable[0].actionId;
+        if (sources.length > 0) return undefined;
+        return status.manager === 'winget' ? 'winget-upgrade' : 'pkg-update';
+    }
+
+    async function runPackageUpdates(actionOverride?: string): Promise<void> {
+        if (packageUpdateRunning || !packageUpdates?.available || !app.activeTabId) return;
+        const actionId = actionOverride ?? packageUpdateAction(packageUpdates);
+        if (!actionId) return;
         packageUpdateRunning = true;
         packageUpdateError = '';
-        const actionId = packageUpdates.manager === 'winget' ? 'winget-upgrade' : 'pkg-update';
         try {
+            // El mismo aviso de poco disco que en Entorno y dependencias (23-12).
+            if (!(await confirmLowDisk(actionId, (key, fallback) => app.t(key, fallback), app.preferences?.lowDiskWarnGb))) return;
             const result = await api.runInstallAction(app.activeTabId, actionId);
             if (!result.ok) {
-                packageUpdateError = result.error ?? app.t('update.failed', 'No se pudo preparar la actualización.');
+                packageUpdateError = result.error ?? app.t('update.failed', 'No se pudo actualizar.');
                 return;
             }
             dismissPackageUpdates();
@@ -628,64 +856,28 @@
         return previous;
     }
 
-    async function loadDeps(): Promise<void> {
-        const finish = perf.start('panel.load', { panel: 'dependencies' });
-        depsMounted = true;
-        try {
-            await tick();
-            await deps?.load();
-            finish('ok');
-        } catch (cause) {
-            finish('error', { error: String(cause).slice(0, 300) });
-            throw cause;
-        }
-    }
+    /** Los ajustes que van dentro de lo que el backend manda ya escrito. Los
+     *  paneles lo conservan entre aperturas: si cambian, se montan de nuevo. */
+    const writtenWith = $derived(`${app.catalog.language}\n${app.preferences?.packageUpdateAllSkip}\n${app.preferences?.updateReinstall}`);
+    let loadedWith: string | undefined;
+    $effect(() => {
+        if (loadedWith === writtenWith) return;
+        const first = loadedWith === undefined;
+        loadedWith = writtenWith;
+        const open = untrack(() => panels.open);
+        if (!first && open && open !== "settings" && open in PANEL_CODE) void loadPanel(open as LazyPanel);
+    });
 
-    async function loadSettings(): Promise<void> {
-        const finish = perf.start('panel.load', { panel: 'settings' });
-        settingsMounted = true;
+    async function loadPanel(id: LazyPanel): Promise<void> {
+        const finish = perf.start('panel.load', { panel: id === 'deps' ? 'dependencies' : id });
         try {
+            if (!panelViews[id]) {
+                const { default: view } = await PANEL_CODE[id]();
+                panelViews = { ...panelViews, [id]: view };
+            }
+            // La referencia existe después de pintarlo, también la primera vez.
             await tick();
-            await settings?.load();
-            finish('ok');
-        } catch (cause) {
-            finish('error', { error: String(cause).slice(0, 300) });
-            throw cause;
-        }
-    }
-
-    async function loadStore(): Promise<void> {
-        const finish = perf.start('panel.load', { panel: 'store' });
-        storeMounted = true;
-        try {
-            await tick();
-            await store?.load();
-            finish('ok');
-        } catch (cause) {
-            finish('error', { error: String(cause).slice(0, 300) });
-            throw cause;
-        }
-    }
-
-    async function loadScripts(): Promise<void> {
-        const finish = perf.start('panel.load', { panel: 'scripts' });
-        scriptsMounted = true;
-        try {
-            await tick();
-            await scripts?.load();
-            finish('ok');
-        } catch (cause) {
-            finish('error', { error: String(cause).slice(0, 300) });
-            throw cause;
-        }
-    }
-
-    async function loadProjects(): Promise<void> {
-        const finish = perf.start('panel.load', { panel: 'projects' });
-        projectsMounted = true;
-        try {
-            await tick();
-            await projects?.load();
+            await (id === 'settings' ? settings : panelRefs[id])?.load();
             finish('ok');
         } catch (cause) {
             finish('error', { error: String(cause).slice(0, 300) });
@@ -804,6 +996,7 @@
             [preferences.shortcutUiScaleDown, 'uiScaleDown'],
             [preferences.shortcutUiScaleReset, 'uiScaleReset'],
             [preferences.shortcutCloseTab, 'closeTab'],
+            [preferences.shortcutReopenTab, 'reopenTab'],
             [preferences.shortcutRenameTab, 'renameTab'],
             [preferences.shortcutCopyLastOutput, 'copyLastOutput'],
             [preferences.shortcutSaveTerminalOutput, 'saveTerminalOutput'],
@@ -936,22 +1129,22 @@
                 return null;
             case 'openSettings':
                 panels.show('settings');
-                void loadSettings();
+                void loadPanel("settings");
                 return null;
             case 'openProjects':
                 if (preferences?.showProjectsPanel === false) return null;
                 panels.show('projects');
-                void loadProjects();
+                void loadPanel("projects");
                 return null;
             case 'openScripts':
                 if (preferences?.showScriptsPanel === false) return null;
                 panels.show('scripts');
-                void loadScripts();
+                void loadPanel("scripts");
                 return null;
             case 'openDependencies':
                 if (preferences?.showDependenciesPanel === false) return null;
                 panels.show('deps');
-                void loadDeps();
+                void loadPanel("deps");
                 return null;
             case 'closePanel':
                 panels.close();
@@ -1007,6 +1200,10 @@
             case 'closeTab':
                 if (app.activeTabId) await app.closeTab(app.activeTabId);
                 return null;
+            case 'reopenTab':
+                return (await app.reopenTab())
+                    ? null
+                    : app.t('palette.noClosedTab', 'No hay ninguna pestaña cerrada que volver a abrir.');
             case 'terminalFontUp':
             case 'terminalFontDown':
             case 'terminalFontReset': {
@@ -1068,6 +1265,12 @@
                 await app.savePreferences(patch ?? { themeId: action.themeId });
                 return null;
             }
+            case 'skin':
+                await (action.skinId ? app.trySkin(action.skinId) : app.clearSkin());
+                return null;
+            case 'skinStyle':
+                await app.setSkinStyle(action.style);
+                return null;
             case 'font':
                 await app.savePreferences({ terminalFontFamily: action.fontId });
                 return null;
@@ -1142,35 +1345,49 @@
         window.addEventListener('winslim:environment-switch-started', onEnvironmentSwitchStarted);
         const openSettingsFromTerminal = () => {
             panels.show('settings');
-            void loadSettings();
+            void loadPanel("settings");
         };
         window.addEventListener('winslim:open-settings', openSettingsFromTerminal);
         const openPanelFromTerminal = (event: Event) => {
-            const detail = (event as CustomEvent<{ panel?: string; query?: string; section?: string }>).detail;
+            const detail = (event as CustomEvent<{ panel?: string; query?: string; section?: string; heading?: string }>).detail;
             const panel = detail?.panel;
             if (panel === 'deps') {
                 if (detail?.query) panels.depsQuery = detail.query;
                 panels.show('deps');
-                void loadDeps();
+                void loadPanel("deps");
             } else if (panel === 'projects') {
                 panels.show('projects');
-                void loadProjects();
+                void loadPanel("projects");
             } else if (panel === 'scripts') {
                 panels.show('scripts');
-                void loadScripts();
+                void loadPanel("scripts");
             } else if (panel === 'settings') {
                 panels.show('settings');
                 // La guía avanzada abre Ajustes en la pestaña de la que habla.
-                const section = detail?.section;
-                void loadSettings().then(() => {
-                    if (section) settings?.showSection(section);
+                const { section, heading } = detail ?? {};
+                void loadPanel("settings").then(() => {
+                    if (section) settings?.showSection(section, heading);
                 });
             } else if (panel === 'store') {
                 panels.show('store');
-                void loadStore();
+                void loadPanel("store");
             }
         };
         window.addEventListener('winslim:open-panel', openPanelFromTerminal);
+        // Un perfil importado por su script (al instalar en otro equipo) deja
+        // sus programas pendientes: se abre Ajustes › Perfiles, donde se
+        // ofrecen para instalarlos (20-12).
+        void api.profilePending().then((pending) => {
+            if (!pending) return;
+            const [profile, programs] = pending;
+            if (profile) {
+                window.dispatchEvent(new CustomEvent('winslim:open-panel', { detail: { panel: 'settings', section: 'profiles' } }));
+                return;
+            }
+            // Sin perfil son los marcados en el instalador: se instalan solos.
+            if (programs.missing?.length) chosenPrograms = programs.missing;
+            else void api.profilePendingClear();
+        }).catch(() => undefined);
         const unlisteners: Promise<UnlistenFn>[] = [
             api.onData((tabId, data) => {
                 // CMD/ConPTY emite CSI 2J/3J para `cls`. Tratarlo como un
@@ -1278,7 +1495,7 @@
             // No usamos RIS/reset: restablece modos y buffer local de xterm en
             // un momento distinto al de la shell y vuelve a desincronizar la
             // fila donde se escribe la siguiente entrada.
-            api.onClear((tabId) => {
+            api.onClear((tabId, newSession) => {
                 const previous = invalidateTerminalOutput(tabId, true);
                 closeOutputBatch(tabId);
                 // Marcar el origen permite que TerminalPane descarte la
@@ -1287,7 +1504,7 @@
                 // esa reserva porque todavía puede estar llegando una línea
                 // larga legítima.
                 window.dispatchEvent(new CustomEvent('winslim:terminal-output-busy', {
-                    detail: { tabId, kind: 'clear' },
+                    detail: { tabId, kind: 'clear', newSession },
                 }));
                 const epoch = outputEpochs.get(tabId) ?? 0;
                 const queued = previous.catch(() => undefined).then(() => new Promise<void>((resolve) => {
@@ -1333,7 +1550,11 @@
                 });
             }),
 
+            api.onInstallQueueClose(() => (installQueue.closing = true)),
+            api.onRunningCommandsClose(() => void app.askCloseWindow()),
+
             api.onExit((tabId, code) => {
+                installQueue.tabGone(tabId);
                 // Detrás de la salida que aún está en cola: escrito al llegar
                 // se colaba entre dos trozos del último mensaje del programa
                 // (Elm quedaba «resource bu… Proceso finalizado… sy»).
@@ -1343,10 +1564,16 @@
                         "[Proceso finalizado con código {code}]",
                     )
                     .replace("{code}", String(code))}\x1b[0m`;
+                const environment = app.environments.find((candidate) => candidate.id === app.tabs.find((tab) => tab.id === tabId)?.envId);
+                const example = code ? serverReplExample(environment?.id) : undefined;
+                const guidance = example && environment
+                    ? app.t("tabs.needsServer", "{name} necesita un servidor en marcha y tus credenciales. Con tus datos, desde una shell: {example}").replace("{name}", environment.label).replace("{example}", example)
+                    : "";
                 closeOutputBatch(tabId);
                 const previous = outputQueues.get(tabId) ?? Promise.resolve();
                 const queued = previous.catch(() => undefined).then(() => {
                     getTerminal(tabId)?.writeln(notice);
+                    if (guidance) getTerminal(tabId)?.writeln(guidance);
                     // Con toda su salida ya pintada: la pestaña de una IA
                     // mira si lo último pedía su clave (`ai-key-offer`).
                     window.dispatchEvent(new CustomEvent('winslim:terminal-exited', { detail: { tabId, code } }));
@@ -1359,9 +1586,10 @@
                 });
             }),
 
-            api.onTabClosed((tabId, activeTabId) => {
-                invalidateTerminalOutput(tabId);
-                app.handleTabClosed(tabId, activeTabId);
+            api.onTabClosed((event) => {
+                invalidateTerminalOutput(event.tabId);
+                app.handleTabClosed(event);
+                installQueue.tabGone(event.tabId);
             }),
 
             api.onEnvironmentChanged((event) => {
@@ -1443,6 +1671,31 @@
                 });
             });
 
+        // Versiones nuevas de los proyectos de GitHub (21-12): releases
+        // descargadas y clones. Espera como la de programas en bajo consumo.
+        const projectUpdateCheck = perf.start('project-updates.check', { source: 'startup' });
+        void new Promise((resolveDelay) => setTimeout(resolveDelay, lowPowerDelay))
+            .then(() => api.checkProjectUpdatesOnStartup())
+            .then((status) => {
+                projectUpdateCheck(status.available ? 'available' : 'none', {
+                    releases: status.releases.length,
+                    clones: status.clones.length,
+                });
+                if (
+                    status.available
+                    && app.preferences?.checkProjectUpdatesOnStartup !== false
+                    && !projectUpdateWasDismissed(status.signature)
+                ) {
+                    projectUpdates = status;
+                }
+            })
+            .catch((cause) => {
+                projectUpdateCheck('error', { error: String(cause).slice(0, 300) });
+                void api.reportFrontendError({
+                    message: `No se pudieron comprobar las versiones nuevas de los proyectos: ${String(cause).slice(0, 300)}`,
+                });
+            });
+
         perf.markOnce('frontend-mounted', 'frontend.mounted');
         const initialLoad = perf.start('app.initial-load');
         void app.load()
@@ -1490,6 +1743,13 @@
             adminNeeded = (event as CustomEvent<{ actionId: string; error: string }>).detail;
         };
         window.addEventListener(api.ADMIN_NEEDED_EVENT, onAdminNeeded);
+        // Una instalación lanzada desde cualquier panel: al terminar se
+        // repite la detección sola (20-12, `appState` › `noteCommandFinished`).
+        const onInstallStarted = (event: Event) => {
+            const detail = (event as CustomEvent<{ tabId: string; actionId: string }>).detail;
+            app.trackInstall(detail.tabId, detail.actionId);
+        };
+        window.addEventListener(api.INSTALL_STARTED_EVENT, onInstallStarted);
         const onControlKeyState = (event: KeyboardEvent) => {
             if (event.code === "ControlLeft") leftControlPressed = event.type === "keydown";
         };
@@ -1507,6 +1767,7 @@
             window.removeEventListener("error", onError);
             window.removeEventListener("unhandledrejection", onRejection);
             window.removeEventListener(api.ADMIN_NEEDED_EVENT, onAdminNeeded);
+            window.removeEventListener(api.INSTALL_STARTED_EVENT, onInstallStarted);
             window.removeEventListener("keydown", onControlKeyState, true);
             window.removeEventListener("keyup", onControlKeyState, true);
             window.removeEventListener("blur", onWindowBlur);
@@ -1532,7 +1793,13 @@
     class:platform-linux={app.appInfo?.platform === "linux"}
     class:first-steps-active={firstStepsActive}
     class:terminal-only={app.preferences?.terminalOnlyMode === true}
+    style:--frame-height={frameHeight ? `${frameHeight}px` : undefined}
     data-window-mode={app.preferences?.terminalOnlyMode === true ? "terminal-only" : "normal"}
+    data-toolbar={app.skin?.layout.toolbar}
+    data-tabs={app.skin?.layout.tabs}
+    data-explorer={app.skin?.layout.explorer}
+    data-chat={app.skin?.layout.chat}
+    data-buttons={app.skin?.layout.buttons}
     aria-label={app.preferences?.terminalOnlyMode === true
         ? app.t("settings.terminalOnlyMode", "Modo de terminal limpia")
         : "Terminal"}
@@ -1543,17 +1810,20 @@
             <p>{startupError}</p>
         </section>
     {/if}
+    <!-- Las barras y la zona de trabajo, cada una en su hueco (app.css): un tema
+         instalable las mueve a cualquier lado y los avisos siguen debajo. -->
+    <div class="frame" bind:clientHeight={frameHeight}>
     {#if app.preferences?.terminalOnlyMode !== true}
         <Toolbar
-            onOpenDeps={() => void loadDeps()}
-            onOpenSettings={() => void loadSettings()}
-            onOpenScripts={() => void loadScripts()}
-            onOpenProjects={() => void loadProjects()}
+            onOpenDeps={() => void loadPanel("deps")}
+            onOpenSettings={() => void loadPanel("settings")}
+            onOpenScripts={() => void loadPanel("scripts")}
+            onOpenProjects={() => void loadPanel("projects")}
         />
         {#if app.preferences?.showTabBar !== false}<TabBar />{/if}
     {/if}
 
-    <div class="workspace">
+    <div class="workspace" data-part="workspace">
         {#if app.preferences?.showExplorerPanel !== false}
             <ExplorerSidebar />
         {/if}
@@ -1564,6 +1834,7 @@
              cuál se ve y en qué casilla. -->
         <div
             class="grid"
+            data-part="terminals"
             style="--panes: {app.panes.length < 2 ? 1 : app.panes.length}"
         >
             {#if ready}
@@ -1571,12 +1842,15 @@
                     {@const pane = app.visibleTabs.indexOf(tab.id)}
                     <div
                         class="cell"
+                        data-part="terminal"
+                        data-shell={app.shellOf(tab.id)}
                         class:hidden={pane === -1}
                         class:wide={app.panes.length === 3 && pane === 2}
                         data-tab-id={tab.id}
                         class:focused={app.panes.length > 1 &&
                             tab.id === app.activeTabId}
-                        style="order: {pane}"
+                        style:order={pane}
+                        style:--terminal-bg={app.skin?.shells?.[app.shellOf(tab.id)] ? app.paintedFor(tab.id)?.terminalBackground : undefined}
                         onpointerdown={() => void app.activateTab(tab.id)}
                         role="presentation"
                     >
@@ -1593,9 +1867,10 @@
             <AgentChats />
         {/if}
     </div>
+    </div>
 
     {#if app.preferences?.terminalOnlyMode === true && app.preferences.showTerminalOnlyGuide !== false && !hideTerminalOnlyGuideForSession}
-        <div class="terminal-only-guide" role="status" aria-live="polite">
+        <div class="terminal-only-guide" data-part="notice" role="status" aria-live="polite">
             <!-- Un atajo vacío está desasignado: anunciar el de fábrica sería
                  mentir, así que la guía indica la salida que siempre existe. -->
             <span>{app.preferences.shortcutToggleTerminalOnly
@@ -1630,12 +1905,33 @@
          va primero, porque la IA espera la respuesta. -->
     {#if controlQueue.length}
         {@const request = controlQueue[0]}
-        <div class="terminal-only-guide agent-control-request" role="alertdialog" aria-live="assertive" data-testid="agent-control-request">
+        <div class="terminal-only-guide agent-control-request" data-protected role="alertdialog" aria-live="assertive" data-testid="agent-control-request">
             <span>{app.t("agentControl.ask", "Una IA quiere {what}.").replace("{what}", describeControl(request))}{controlQueue.length > 1 ? ` (+${controlQueue.length - 1})` : ""}</span>
             <div class="terminal-only-guide-actions">
                 <button type="button" class="terminal-only-guide-action" data-testid="agent-control-allow" onclick={() => decideControl(true)}>{app.t("agentControl.allow", "Permitir")}</button>
                 <button type="button" class="terminal-only-guide-action" data-testid="agent-control-allow-session" onclick={() => decideControl(true, true)}>{app.t("agentControl.allowSession", "Permitir en esta sesión")}</button>
                 <button type="button" class="terminal-only-guide-action terminal-only-guide-action-danger" data-testid="agent-control-deny" onclick={() => decideControl(false)}>{app.t("agentControl.deny", "Denegar")}</button>
+            </div>
+        </div>
+    {/if}
+
+    <!-- Un tema instalable se prueba antes de guardarlo. `data-panel-toggle`:
+         pulsar aquí no cierra Ajustes, desde donde se suele probar. -->
+    {#if app.skinDraft?.live}
+        <div class="update" data-protected data-panel-toggle role="status" data-testid="skin-live">
+            <span>{app.t("skin.edit.liveBar", "Así queda el tema que editas: «{name}».").replace("{name}", app.skinDraft.skin.name)}</span>
+            <div class="update-actions">
+                <button type="button" data-testid="skin-live-undo" onclick={() => app.showSkinDraft(false)}>{app.t("skin.undo", "Quitar el tema")}</button>
+            </div>
+        </div>
+    {:else if app.skinTrial && app.skin}
+        <div class="update" data-protected data-panel-toggle role="alert" data-testid="skin-trial" data-skin-id={app.skinTrial.id}>
+            <span>{app.t("skin.trial", "Probando el tema «{name}». Si no lo conservas, se quita solo en {seconds} s.")
+                .replace("{name}", app.skinText(app.skin, "name"))
+                .replace("{seconds}", String(app.skinTrial.seconds))}</span>
+            <div class="update-actions">
+                <button type="button" class="primary" data-testid="skin-trial-keep" onclick={() => void app.endSkinTrial(true)}>{app.t("skin.keep", "Conservar")}</button>
+                <button type="button" data-testid="skin-trial-undo" onclick={() => void app.endSkinTrial(false)}>{app.t("skin.undo", "Quitar el tema")}</button>
             </div>
         </div>
     {/if}
@@ -1646,7 +1942,7 @@
          (gsudo y el ayudante de la shell: Clink, PSReadLine, ble.sh) van
          encima del de WinGet; si coinciden, se apilan. -->
     {#if gsudoOfferVisible}
-        <div class="update" role="status" aria-live="polite" data-testid="gsudo-offer">
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="gsudo-offer">
             <span>
                 {app.t("gsudoOffer.text", "NSudo está instalado, pero WTerminal no es administrador y no puede abrir sus pestañas. Con gsudo, cada pestaña de NSudo pide permiso (UAC) solo para ella, sin abrir WTerminal entero como administrador.")}
                 {#if gsudoError}<strong class="update-error" role="alert">{gsudoError}</strong>{/if}
@@ -1679,7 +1975,7 @@
     <!-- Una acción necesita administrador (21-11): la pidió el usuario, así
          que sale siempre, con las dos salidas posibles y «Cerrar». -->
     {#if adminNeeded}
-        <div class="update" role="alert" data-testid="admin-needed" data-action={adminNeeded.actionId}>
+        <div class="update" data-protected role="alert" data-testid="admin-needed" data-action={adminNeeded.actionId}>
             <span>
                 {app.t("adminNeeded.text", "Esta acción necesita permisos de administrador. Con gsudo, Windows pedirá permiso (UAC) solo para ella; también puedes reiniciar WTerminal como administrador.")}
                 {#if gsudoError}<strong class="update-error" role="alert">{gsudoError}</strong>{/if}
@@ -1723,7 +2019,7 @@
          17-11, la misma barra que WinGet, encima de ella. -->
     {#if shellAssistOffer}
         {@const offer = shellAssistOffer}
-        <div class="update" role="status" aria-live="polite" data-testid="shell-assist-offer" data-shell={offer.kind}>
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="shell-assist-offer" data-shell={offer.kind}>
             <span>{app.t("shellAssistOffer.text", "Esta pestaña de {shell} no tiene sugerencias ni colores al escribir: falta {tool}.")
                 .replace("{shell}", offer.distro ? `${offer.kind} (${offer.distro})` : offer.kind === "powershell" ? "PowerShell" : offer.kind)
                 .replace("{tool}", offer.label)}</span>
@@ -1751,32 +2047,40 @@
         </div>
     {/if}
 
+    <ConfirmDialog />
+    <MissingToolDialog onOpenDependencies={() => { panels.show("deps"); void loadPanel("deps"); }} />
+
     {#if app.activeTabId && app.suggestions[app.activeTabId]}
         {@const suggestion = app.suggestions[app.activeTabId]}
-        <div class="suggestion" role="status">
+        <div class="suggestion" data-part="notice" role="status">
             <span>
                 {app
                     .t("suggestion.missing", "{tool} no está instalado.")
                     .replace("{tool}", suggestion.label)}
             </span>
             <div class="suggestion-actions">
-                <!-- Aunque no exista una acción automática para esta plataforma,
-                     el catálogo puede ofrecerla bajo WSL, Chocolatey o una
-                     descarga manual. En todos los casos el botón lleva al panel
-                     de dependencias; nunca ejecuta comandos por detrás. -->
+                <!-- Con acción automática, el botón abre el popup que la
+                     instala directamente, a la vista en una pestaña (20-12:
+                     «ofreciendo instalar dicha herramienta directamente, para
+                     no buscarla»). Sin ella (WSL, Chocolatey o una descarga
+                     manual), lleva al panel de dependencias. -->
                 <button
                     type="button"
+                    data-testid="missing-tool-install"
                     onclick={() => {
                         app.dismissSuggestion(app.activeTabId!);
+                        if (suggestion.actionId) {
+                            app.offerToolInstall(suggestion, "", true);
+                            return;
+                        }
                         panels.show("deps");
-                        void loadDeps();
+                        void loadPanel("deps");
                     }}
                 >
                     {#if suggestion.actionId}
                         {app
                             .t("suggestion.install", "Instalar {tool}")
-                            .replace("{tool}", suggestion.label)
-                            .replace("{app}", suggestion.label)}
+                            .replace("{tool}", suggestion.label)}
                     {:else}
                         {app.t("toolbar.deps", "Entorno y dependencias")}
                     {/if}
@@ -1803,7 +2107,7 @@
 
     {#each app.commandDoneNotices as notice (notice.id)}
         <!-- La orden larga de otra pestaña terminó (26-11). -->
-        <div class="update command-done" class:failed={notice.failed} role="status" aria-live="polite" data-testid="command-done-notice" data-tab-id={notice.tabId}>
+        <div class="update command-done" data-part="notice" class:failed={notice.failed} role="status" aria-live="polite" data-testid="command-done-notice" data-tab-id={notice.tabId}>
             <span>{notice.text}</span>
             <div class="update-actions">
                 <button
@@ -1823,7 +2127,7 @@
     {/each}
 
     {#if lowPowerReason && !hideLowPowerForSession && !importSuggestion && !packageUpdates?.available && !update}
-        <div class="update" role="status" aria-live="polite" data-testid="low-power-suggestion">
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="low-power-suggestion">
             <span>
                 {app.t('lowPower.suggestion', 'Como {reason}, el modo de bajo consumo puede hacer que WTerminal arranque más ágil.').replace('{reason}', lowPowerReason)}
             </span>
@@ -1835,12 +2139,35 @@
         </div>
     {/if}
 
+    <!-- Algo impide virtualizar al abrir WSL (21-12). Lo pide la pestaña que
+         se acaba de abrir, así que no espera a los demás avisos. -->
+    {#if wslVirtualizationNotice}
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="wsl-virtualization-notice" data-issue={wslVirtualizationNotice.issue}>
+            <span>{wslVirtualizationText}</span>
+            <div class="update-actions">
+                <button type="button" data-testid="wsl-virtualization-notice-dismiss" onclick={() => (wslVirtualizationNotice = null)}>{app.t('update.later', 'Ahora no')}</button>
+                <button
+                    type="button"
+                    data-testid="wsl-virtualization-notice-never"
+                    onclick={() => {
+                        wslVirtualizationNotice = null;
+                        neverShowAgain({ checkWslVirtualization: false });
+                    }}
+                >{app.t('notice.never', 'No volver a mostrar')}</button>
+            </div>
+        </div>
+    {/if}
+
     <!-- Ningún perfil portable en su carpeta (17-11, Romen): un aviso cada
          vez, cuando no hay otro abajo. -->
     {#if profileOffer && !gsudoOfferVisible && !shellAssistOffer && !(lowPowerReason && !hideLowPowerForSession) && !importSuggestion && !packageUpdates?.available && !update}
-        <div class="update" role="status" aria-live="polite" data-testid="profile-offer">
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="profile-offer">
             <span>
-                {app.t('profileOffer.text', 'No tienes ningún perfil portable guardado. Con uno recuperas tus ajustes y tus plugins al reinstalar o en otro equipo.')}
+                {#if profileOfferAuto}
+                    <span data-testid="profile-offer-auto">{app.t('profileOffer.textAuto', 'Ya tienes el perfil automático ({name}), que se reescribe solo con cada cambio de ajustes. No tienes ninguno propio: guarda uno para tener una copia fija que no cambie.').replace('{name}', profileOfferAuto.name)}</span>
+                {:else}
+                    {app.t('profileOffer.text', 'No tienes ningún perfil portable guardado. Con uno recuperas tus ajustes y tus plugins al reinstalar o en otro equipo.')}
+                {/if}
                 <small>{app.t('profileOffer.where', 'Se guarda en {dir}').replace('{dir}', profileOffer.dir)}</small>
                 {#if profileOfferError}<strong class="update-error" role="alert">{profileOfferError}</strong>{/if}
             </span>
@@ -1864,7 +2191,7 @@
     <!-- Ajustes cambiados con un perfil ya guardado (21-11, Romen). Lo pide
          lo que el usuario acaba de hacer, así que no espera a los demás. -->
     {#if profileUpdateOffer}
-        <div class="update" role="status" aria-live="polite" data-testid="profile-update-offer">
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="profile-update-offer">
             <span>
                 {app.t('profileUpdate.text', 'Has cambiado ajustes. ¿Los guardas en tu perfil portable para no perderlos al reinstalar o en otro equipo?')}
                 <small>{app.t('profileUpdate.current', 'Perfil actual: {name}').replace('{name}', profileUpdateOffer.name)}</small>
@@ -1891,7 +2218,7 @@
     <!-- Un aviso cada vez: la sugerencia de importar espera a que no haya
          otro aviso abajo para no apilar barras. -->
     {#if importSuggestion && !packageUpdates?.available && !update}
-        <div class="update" role="status" aria-live="polite" data-testid="import-suggestion">
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="import-suggestion">
             <span>
                 {app
                     .t('projects.importSuggestion', 'Esta carpeta es el repositorio {repo}. ¿Añadirlo a Proyectos?')
@@ -1918,31 +2245,57 @@
         </div>
     {/if}
 
-    {#if packageUpdates?.available}
-        <div class="update" role="status" aria-live="polite">
+    {#if packageUpdates?.available && installQueue.total === 0}
+        <div class="update" data-part="notice" role="status" aria-live="polite">
             <span>
                 {app
-                    .t(
-                        'update.packagesAvailable',
-                        'Hay actualizaciones disponibles para las aplicaciones gestionadas por {manager}.',
-                    )
-                    .replace('{manager}', packageUpdates.manager === 'winget' ? 'WinGet' : packageUpdates.manager ?? '')}
+                    .t('update.packagesAvailable', 'Hay programas con versión nueva en {sources}.')
+                    .replace(
+                        '{sources}',
+                        (packageUpdates.sources ?? []).length > 0
+                            ? (packageUpdates.sources ?? []).map((source) => `${source.label} (${source.count})`).join(', ')
+                            : packageUpdates.manager === 'winget' ? 'WinGet' : packageUpdates.manager ?? '',
+                    )}
+
                 {#if packageUpdateError}
                     <strong class="update-error">{packageUpdateError}</strong>
                 {/if}
             </span>
             <div class="update-actions">
-                <button
-                    type="button"
-                    class="primary"
-                    data-testid="package-update-now"
-                    disabled={packageUpdateRunning || !app.activeTabId}
-                    onclick={runPackageUpdates}
-                >
-                    {packageUpdateRunning
-                        ? app.t('update.installing', 'Actualizando…')
-                        : app.t('update.packagesNow', 'Actualizar')}
-                </button>
+                {#if packageUpdateAction(packageUpdates)}
+                    <button
+                        type="button"
+                        class="primary"
+                        data-testid="package-update-now"
+                        disabled={packageUpdateRunning || !app.activeTabId}
+                        onclick={() => runPackageUpdates()}
+                    >
+                        {packageUpdateRunning
+                            ? app.t('update.installing', 'Actualizando…')
+                            : (packageUpdates.sources ?? []).length > 1
+                              ? app.t('update.packagesAll', 'Actualizar todo')
+                              : app.t('update.packagesNow', 'Actualizar')}
+                    </button>
+                {/if}
+                {#if (packageUpdates.sources ?? []).filter((source) => source.actionId).length > 1}
+                    {#each (packageUpdates.sources ?? []).filter((source) => source.actionId) as source (source.id)}
+                        <button
+                            type="button"
+                            data-testid={`package-update-source-${source.id}`}
+                            disabled={packageUpdateRunning || !app.activeTabId}
+                            title={app.t('update.packagesOnlyTitle', 'Actualizar solo {source}').replace('{source}', source.label)}
+                            onclick={() => runPackageUpdates(source.actionId)}
+                        >{source.label} · {source.count}</button>
+                    {/each}
+                {/if}
+                {#if (packageUpdates.sources ?? []).length > 0}
+                    <button
+                        type="button"
+                        data-testid="package-update-choose"
+                        aria-expanded={packageUpdateChoosing}
+                        onclick={() => { packageUpdateChoosing = !packageUpdateChoosing; }}
+                    >{app.t('update.packagesChoose', 'Elegir de qué avisar…')}</button>
+                {/if}
                 <button type="button" data-testid="package-update-dismiss" onclick={dismissPackageUpdates}>
                     {app.t('update.later', 'Ahora no')}
                 </button>
@@ -1957,13 +2310,103 @@
                     {app.t('notice.never', 'No volver a mostrar')}
                 </button>
             </div>
+            {#if packageUpdateChoosing}
+                <div class="update-actions update-choose" data-testid="package-update-choose-row">
+                    {#each packageUpdates.sources ?? [] as source (source.id)}
+                        <button
+                            type="button"
+                            class="update-mute"
+                            data-testid={`package-update-mute-${source.id}`}
+                            title={app.t('update.packagesMuteTitle', 'No avisar más de {source} (se cambia en Ajustes › Aplicación)').replace('{source}', source.label)}
+                            onclick={() => mutePackageSource(source.id)}
+                        >{app.t('update.packagesMute', 'No avisar de {source}').replace('{source}', source.label)}</button>
+                    {/each}
+                </div>
+            {/if}
+        </div>
+    {/if}
+
+    <!-- Los programas marcados en el instalador, o los de un perfil con los
+         Ajustes cerrados. Va antes que los avisos de actualizaciones. -->
+    {#if chosenPrograms}
+        <div class="update install-queue" data-part="notice" role="status" aria-live="polite" data-testid="install-queue-preparing">
+            <span>{app.t('queue.preparing', 'Preparando lo que elegiste en el instalador ({count})…').replace('{count}', String(chosenPrograms.length))}</span>
+        </div>
+    {:else if installQueue.total > 0}
+        <div class="update install-queue" data-part="notice" role="status" aria-live="polite" data-testid="install-queue-notice">
+            <InstallQueueStatus />
+        </div>
+    {/if}
+
+    <!-- Versiones nuevas de tus proyectos de GitHub (21-12). Espera a que no
+         haya otro aviso de actualizaciones abajo. -->
+    {#if projectUpdates?.available && !packageUpdates?.available && !update && installQueue.total === 0}
+        <div class="update" data-part="notice" role="status" aria-live="polite" data-testid="project-update">
+            <span>
+                {app.t('update.projectsAvailable', 'Hay versiones nuevas de tus proyectos de GitHub.')}
+                {#each projectUpdates.releases as release (release.fullName)}
+                    <small>{app
+                        .t('update.projectsRelease', '{repo}: de {from} a {to}')
+                        .replace('{repo}', release.fullName)
+                        .replace('{from}', release.currentTag)
+                        .replace('{to}', release.latestTag)}{release.assets.length === 0
+                        ? ` · ${app.t('update.projectsNoAsset', 'sin adjunto equivalente: míralo en Proyectos')}`
+                        : ''}</small>
+                {/each}
+                {#if projectUpdates.clones.length > 0}
+                    <small>{app
+                        .t('update.projectsClones', 'Commits nuevos en: {repos}')
+                        .replace('{repos}', projectUpdates.clones.map((clone) => `${clone.fullName} (${clone.branch})`).join(', '))}</small>
+                {/if}
+                {#if projectUpdateError}
+                    <strong class="update-error">{projectUpdateError}</strong>
+                {/if}
+            </span>
+            <div class="update-actions">
+                {#if projectUpdates.clones.length > 0 || projectUpdates.releases.some((release) => release.assets.length > 0)}
+                    <button
+                        type="button"
+                        class="primary"
+                        data-testid="project-update-now"
+                        disabled={projectUpdateRunning || !app.activeTabId}
+                        onclick={runProjectUpdates}
+                    >
+                        {projectUpdateRunning
+                            ? app.t('update.installing', 'Actualizando…')
+                            : app.t('update.projectsNow', 'Descargar y actualizar')}
+                    </button>
+                {/if}
+                <button
+                    type="button"
+                    data-testid="project-update-open"
+                    onclick={() => {
+                        panels.show('projects');
+                        dismissProjectUpdates();
+                    }}
+                >
+                    {app.t('update.projectsOpen', 'Ver en Proyectos')}
+                </button>
+                <button type="button" data-testid="project-update-dismiss" onclick={dismissProjectUpdates}>
+                    {app.t('update.later', 'Ahora no')}
+                </button>
+                <button
+                    type="button"
+                    data-testid="project-update-never"
+                    onclick={() => {
+                        dismissProjectUpdates();
+                        neverShowAgain({ checkProjectUpdatesOnStartup: false });
+                    }}
+                >
+                    {app.t('notice.never', 'No volver a mostrar')}
+                </button>
+            </div>
         </div>
     {/if}
 
     <!-- Aviso de versión nueva. Va abajo y no en un diálogo: encontrar una
          actualización no es motivo para interrumpir lo que se esté haciendo. -->
-    {#if update}
-        <div class="update" role="status">
+    {#if update && installQueue.total === 0}
+        <div class="update" data-part="notice" role="status">
             <span>
                 {app
                     .t(
@@ -2028,25 +2471,27 @@
         </div>
     {/if}
 
-    {#if depsMounted}
-        <DependenciesPanel bind:this={deps} />
+    {#key writtenWith}
+        {#if panelViews.deps}
+            <panelViews.deps bind:this={panelRefs.deps} />
+        {/if}
+        {#if panelViews.projects}
+            <panelViews.projects bind:this={panelRefs.projects} />
+        {/if}
+        {#if panelViews.scripts}
+            <panelViews.scripts bind:this={panelRefs.scripts} />
+        {/if}
+        {#if panelViews.store}
+            <panelViews.store bind:this={panelRefs.store} />
+        {/if}
+    {/key}
+    {#if panelViews.settings}
+        <panelViews.settings bind:this={settings} />
     {/if}
-    {#if projectsMounted}
-        <ProjectsPanel bind:this={projects} />
-    {/if}
-    {#if scriptsMounted}
-        <ScriptsPanel bind:this={scripts} />
-    {/if}
-    {#if settingsMounted}
-        <SettingsPanel bind:this={settings} />
-    {/if}
-    <!-- Siempre montada, no con Ajustes (04-12): dentro de `settingsMounted`
+    <!-- Siempre montada, no con Ajustes (04-12): dentro del panel
          la guía del primer arranque no salía hasta abrir Ajustes, y la paleta
          tampoco la abría. Sin activar no pinta nada. -->
     <FirstSteps bind:active={firstStepsActive} />
-    {#if storeMounted}
-        <StorePanel bind:this={store} />
-    {/if}
     {#if paletteOpen && ready}
         <CommandPalette onRun={runPaletteEntry} onClose={() => (paletteOpen = false)} />
     {/if}
@@ -2058,7 +2503,7 @@
 <style>
     /* Mientras se ve la guía de primeros pasos, los avisos de abajo esperan:
        siguen en su estado y salen al cerrarla (21-11). */
-    main.first-steps-active .update {
+    main.first-steps-active .update:not(.install-queue) {
         display: none;
     }
 
@@ -2082,6 +2527,7 @@
        desaparecen; quitar también este marco de 4px evita una franja vacía y
        deja que xterm aproveche cada fila y columna de la ventana. */
     main.terminal-only .workspace {
+        --terminal-padding: 0px;
         padding: 0;
     }
 
@@ -2109,7 +2555,7 @@
         border-radius: 5px;
         background: color-mix(in srgb, var(--surface) 92%, transparent);
         color: var(--muted);
-        font: 12px/1.35 var(--font-mono);
+        font: 12px/1.35 var(--terminal-font);
         text-align: right;
         user-select: none;
     }
@@ -2157,8 +2603,10 @@
        dejar una terminal de un palmo. */
     .grid {
         display: grid;
-        flex: 1 1 auto;
-        min-width: 0;
+        /* Se queda con lo que dejan el explorador y el chat, pero nunca sin
+           sitio: en una ventana estrecha son ellos los que encogen. */
+        flex: 1 1 0;
+        min-width: min(160px, 40%);
         grid-template-columns: repeat(min(var(--panes), 2), minmax(0, 1fr));
         grid-auto-rows: minmax(0, 1fr);
         gap: 6px;
@@ -2211,7 +2659,7 @@
         background: var(--accent-soft);
         border-top: 1px solid var(--border);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .suggestion-actions {
@@ -2240,7 +2688,7 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -2260,7 +2708,7 @@
         border-top: 1px solid var(--accent);
         background: var(--accent-soft);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     /* Una orden de otra pestaña que falló: con el color de los fallos. */
@@ -2277,22 +2725,36 @@
     .update small {
         display: block;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .update-error {
         display: block;
         color: var(--danger);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 400;
     }
 
+    /* Puede encoger: con `0 0 auto` los botones no bajaban de línea y, con
+       varios orígenes, «Ahora no» quedaba fuera de la ventana (23-12). */
     .update-actions {
         display: flex;
-        flex: 0 0 auto;
+        flex: 0 1 auto;
+        max-width: 100%;
         flex-wrap: wrap;
         justify-content: flex-end;
         gap: 6px;
+    }
+
+    .update-choose {
+        flex-basis: 100%;
+    }
+
+    /* «No avisar de X» (23-12): más discreto que los de actualizar. */
+    .update button.update-mute {
+        border-style: dashed;
+        color: var(--muted, inherit);
+        font-size: 0.9em;
     }
 
     .update button {
@@ -2302,7 +2764,7 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         cursor: pointer;
     }
 

@@ -21,7 +21,7 @@
 > La detección solo mira si el ejecutable existe; no se instala nada ni se
 > ejecuta el lenguaje durante el arranque.
 
-*Rust · 730 líneas*
+*Rust · 739 líneas*
 
 ## Lo que expone
 

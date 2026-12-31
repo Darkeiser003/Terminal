@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../../../../arquitectura/mapa-del-codigo/README.md)): Adaptador Linux.
 
-*Rust · 95 líneas*
+*Rust · 99 líneas*
 
 ## Lo que expone
 
@@ -14,6 +14,7 @@
 | `run_wsl` | función | — |
 | `probe_virtualization` | función | — |
 | `nsudo_path` | función | — |
+| `gsudo_path` | función | — |
 | `open_path` | función | — |
 | `open_directory` | función | — |
 

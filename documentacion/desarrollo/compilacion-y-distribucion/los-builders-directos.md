@@ -12,15 +12,17 @@ perder las opciones especializadas de release, Wine, E2E y WSL.
 ```powershell
 windows\build.ps1          # ruta directa: EXE + NSIS + checks + smoke + E2E
 windows\build.ps1 -Fast -NoExtendedTests -SkipChecks  # iteración rápida de desarrollo
-windows\build.ps1 -NoInstaller -NoRun  # solo portable, si se necesita explícitamente
+windows\build.ps1 -NoInstaller -NoRun  # solo la carpeta y su ZIP
+windows\build.ps1 -SingleFile  # además, la app en un solo .exe (no se publica: Defender lo bloquea)
 windows\build.ps1 -NoRun -NonInteractive -ReleaseValidation  # validación completa para dar una release por buena
 windows\build.ps1 -NoRun -NonInteractive -QuickValidation    # la misma validación sin repetir el recorrido completo
-windows\build.ps1 -WebView2 Offline  # variante sin Internet: NSIS, carpeta y portable con el instalador offline de WebView2
+windows\build.ps1 -GitHubSuite  # antes de compilar, los trabajos de Windows que hará GitHub (las dos de arriba ya la llevan; -NoGitHubSuite la quita)
+windows\build.ps1 -WebView2 Offline  # variante sin Internet: el NSIS y la carpeta llevan el instalador offline de WebView2
 ```
 
 ### 5.1 WebView2: Download u Offline
 
-`-WebView2 Download` (de serie) deja los tres paquetes en unos pocos MB más
+`-WebView2 Download` (de serie) deja los paquetes en unos pocos MB más
 la aplicación: el NSIS usa el `downloadBootstrapper` de Tauri y la carpeta y el
 portable no llevan instalador, porque el arranque lo resuelve si falta (ver
 [WebView2: si falta el runtime](../../uso/instalacion/webview2-si-falta-el-runtime.md#8-webview2-si-falta-el-runtime)).

@@ -296,12 +296,7 @@ pub fn projects_cd(
         &local.local_path,
         env.kind,
         true,
-        &crate::scripts::LaunchContext {
-            transport: Some(env.transport),
-            host_root: env.host_root.clone(),
-            container_root: env.container_root.clone(),
-            windows_host: None,
-        },
+        &crate::app::panel_commands::launch_context(&env),
     ) else {
         return ActionResult::failed_t(
             "error.folderNotInView",
@@ -501,22 +496,9 @@ pub fn projects_release(state: State<'_, Arc<AppState>>, full_name: String) -> R
 /// un ZIP desempaquetado. `_releases` no puede chocar con un propietario real:
 /// un login de GitHub nunca empieza por guion bajo.
 fn releases_folder_for(projects_folder: &str, repository: &Repository, tag: &str) -> PathBuf {
-    let safe_tag: String = tag
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || ".-_".contains(c) {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(60)
-        .collect();
-    let safe_tag = if safe_tag.is_empty() {
-        "latest".to_string()
-    } else {
-        safe_tag
-    };
+    // La misma regla que usa el aviso de releases nuevas para reconocer qué
+    // etiquetas ya están en el disco.
+    let safe_tag = super::release_watch::safe_tag_folder(tag);
     PathBuf::from(projects_folder)
         .join("_releases")
         .join(&repository.owner)
@@ -799,7 +781,22 @@ pub fn projects_download_release(
             "Ese repositorio no pertenece a la vista actual.",
         ));
     };
+    download_release_asset(&app, &state, &tab_id, &repository, &release, asset, &t)
+}
 
+/// Descarga un adjunto ya validado (de una release que la app consultó) y, si
+/// es un archivo comprimido, escribe en la terminal visible cómo extraerlo.
+/// La usan «Descargar» de Proyectos y el aviso de releases nuevas.
+fn download_release_asset(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    repository: &Repository,
+    release: &github::Release,
+    asset: &github::Asset,
+    t: &crate::i18n::Translator,
+) -> DownloadResult {
+    let pending_name = repository.full_name.clone();
     // La release de la PROPIA aplicación no es un proyecto que descargar a
     // Documentos: es la versión nueva de lo que está corriendo, y va donde la
     // app ya está instalada. Con esto no quedan dos copias — la instalada y
@@ -816,7 +813,7 @@ pub fn projects_download_release(
                 );
             }
             let projects_folder = github::projects_folder();
-            releases_folder_for(&projects_folder, &repository, &release.tag)
+            releases_folder_for(&projects_folder, repository, &release.tag)
         }
     };
     // Solo el nombre del archivo, nunca una ruta: el nombre viene de la API y
@@ -834,7 +831,7 @@ pub fn projects_download_release(
             "destination": destination.to_string_lossy(),
         })
     );
-    let bytes = match download_asset(&asset.download_url, &destination, &t) {
+    let bytes = match download_asset(&asset.download_url, &destination, t) {
         Ok(bytes) => bytes,
         Err(error) => {
             log_warn!(
@@ -879,8 +876,7 @@ pub fn projects_download_release(
     if asset.archive.is_none() {
         return downloaded;
     }
-    let Some((target_tab, env, created)) =
-        crate::commands_install::shell_tab(&app, &state, &tab_id)
+    let Some((target_tab, env, created)) = crate::commands_install::shell_tab(app, state, tab_id)
     else {
         return downloaded;
     };
@@ -926,8 +922,7 @@ pub fn projects_download_release(
                 &[("name", file_name.clone())],
                 "{name} · extraído",
             ));
-    let decorated =
-        crate::console_ui::decorate(&command, &notice, env.kind, env.transport, false, &t);
+    let decorated = crate::console_ui::decorate(&command, &notice, &env, false, t);
     if !state
         .tabs
         .write_command_shown(&target_tab, &decorated, &command)
@@ -940,6 +935,108 @@ pub fn projects_download_release(
         created,
         ..downloaded
     }
+}
+
+// ---- Versiones nuevas de los proyectos vigilados (21-12) ----
+
+/// `projects:updates-check`: al arrancar, si el ajuste lo permite, mira si
+/// las releases descargadas tienen versión nueva y si los clones tienen
+/// commits nuevos (`release_watch`). Solo lee y avisa.
+#[tauri::command(async)]
+pub fn projects_updates_check(
+    state: State<'_, Arc<AppState>>,
+) -> super::release_watch::ProjectUpdates {
+    // Como el aviso de programas: bajo E2E solo si la prueba lo pide.
+    if std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1")
+        && std::env::var("LTERMINAL_E2E_PROJECT_UPDATES").as_deref() != Ok("1")
+    {
+        return Default::default();
+    }
+    if !crate::preferences::current().check_project_updates_on_startup {
+        log_info!(
+            "Búsqueda de versiones nuevas de proyectos al arrancar desactivada en Ajustes",
+            serde_json::json!({})
+        );
+        return Default::default();
+    }
+    let folder = github::projects_folder();
+    if folder.is_empty() {
+        return Default::default();
+    }
+    let found = super::release_watch::check_releases(Path::new(&folder));
+    let clones = super::release_watch::check_clones();
+    // Los repositorios avisados entran en la lista blanca de la sesión, como
+    // los que se ven en Proyectos.
+    let known: Vec<Repository> = found
+        .iter()
+        .map(|(update, _)| update.full_name.as_str())
+        .chain(clones.iter().map(|update| update.full_name.as_str()))
+        .filter_map(github::repository_from_full_name)
+        .collect();
+    state.remember_repositories(known.iter());
+    state.remember_project_release_updates(
+        found
+            .iter()
+            .map(|(update, release)| {
+                (
+                    update.full_name.clone(),
+                    release.clone(),
+                    update.assets.clone(),
+                )
+            })
+            .collect(),
+    );
+    let status = super::release_watch::summarize(
+        found.into_iter().map(|(update, _)| update).collect(),
+        clones,
+    );
+    log_info!(
+        "Versiones nuevas de proyectos consultadas",
+        serde_json::json!({
+            "releases": status.releases.len(),
+            "clones": status.clones.len(),
+        })
+    );
+    status
+}
+
+/// `projects:updates-download`: baja los adjuntos emparejados de la release
+/// nueva de un proyecto vigilado. Solo acepta lo que encontró
+/// `projects_updates_check`; el frontend no manda URLs ni nombres de archivo.
+#[tauri::command(async)]
+pub fn projects_updates_download(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    full_name: String,
+) -> DownloadResult {
+    let t = translator();
+    let Some((release, names)) = state.project_release_update(&full_name) else {
+        return DownloadResult::failed(t.t(
+            "release.stale",
+            "Vuelve a consultar la release antes de descargarla.",
+        ));
+    };
+    let Some(repository) = github::repository_from_full_name(&full_name) else {
+        return DownloadResult::failed(t.t(
+            "error.repoNotInView",
+            "Ese repositorio no pertenece a la vista actual.",
+        ));
+    };
+    let mut last = DownloadResult::failed(t.t(
+        "release.assetGone",
+        "Ese archivo ya no pertenece a la release mostrada.",
+    ));
+    for name in &names {
+        let Some(asset) = release.assets.iter().find(|asset| &asset.name == name) else {
+            continue;
+        };
+        last = download_release_asset(&app, &state, &tab_id, &repository, &release, asset, &t);
+        if !last.ok {
+            return last;
+        }
+    }
+    last
 }
 
 // ---- Anclados y carpeta ----
@@ -1145,12 +1242,13 @@ pub fn projects_run(
     };
     // Dentro de WSL git es el de la distro, que la app no puede comprobar desde
     // aquí; fuera, si no está, el panel de dependencias lo instala.
-    if env.transport != Transport::Wsl && !crate::path_env::is_tool_installed("git") {
+    if env.transport != Transport::Wsl && !crate::path_env::is_tool_installed_fresh("git") {
         return GitRunResult {
             ok: false,
-            error: Some(
-                "Git no está instalado. Abre Entorno y dependencias para instalarlo.".to_string(),
-            ),
+            error: Some(translator().t(
+                "projects.gitMissing",
+                "Git no está instalado. Abre Entorno y dependencias para instalarlo.",
+            )),
             suggestion: Some(crate::command_not_found::ToolSuggestion {
                 tool: "git".to_string(),
                 label: "Git".to_string(),
@@ -1221,8 +1319,7 @@ pub fn projects_run(
             "{repo} · actualizado"
         },
     ));
-    let command =
-        crate::console_ui::decorate(&plan.command, &notice, env.kind, env.transport, false, &t);
+    let command = crate::console_ui::decorate(&plan.command, &notice, &env, false, &t);
     if !state
         .tabs
         .write_command_shown(&target_tab, &command, &plan.command)
@@ -1297,10 +1394,10 @@ pub fn github_cli_terminal(
     if crate::projects::gh_cli::gh_path().is_none() {
         return GitRunResult {
             ok: false,
-            error: Some(
-                "GitHub CLI no está instalado. Abre Entorno y dependencias para instalarlo."
-                    .to_string(),
-            ),
+            error: Some(translator().t(
+                "projects.ghMissingInstall",
+                "GitHub CLI no está instalado. Abre Entorno y dependencias para instalarlo.",
+            )),
             suggestion: Some(crate::command_not_found::ToolSuggestion {
                 tool: "gh".to_string(),
                 label: "GitHub CLI".to_string(),
@@ -1328,8 +1425,7 @@ pub fn github_cli_terminal(
         ),
     };
     let notice = crate::console_ui::Notice::new(verb, "GitHub", &command);
-    let decorated =
-        crate::console_ui::decorate(&command, &notice, env.kind, env.transport, false, &t);
+    let decorated = crate::console_ui::decorate(&command, &notice, &env, false, &t);
     let target_tab = state.tabs.create_tab(&app, &env, None).id;
     if !state
         .tabs
@@ -1408,8 +1504,7 @@ pub fn github_git_terminal(
         _ => t.t("verb.gitPublish", "Publicar rama"),
     };
     let notice = crate::console_ui::Notice::new(verb, &own.repository.full_name, &command);
-    let decorated =
-        crate::console_ui::decorate(&command, &notice, env.kind, env.transport, false, &t);
+    let decorated = crate::console_ui::decorate(&command, &notice, &env, false, &t);
     let target_tab = state.tabs.create_tab(&app, &env, None).id;
     if !state
         .tabs
@@ -1459,13 +1554,17 @@ mod tests {
         assert_eq!(catalog.fixed_profiles, vec!["Darkeiser003"]);
         assert_eq!(catalog.developers, vec!["Darkeiser003"]);
         assert!(catalog.project_leads.is_empty());
-        assert_eq!(catalog.repositories, vec!["Darkeiser003/Tools"]);
+        // 20-12, Romen: «quita las tools de anclados, deja solo mi perfil de
+        // github anclado».
+        assert!(catalog.repositories.is_empty());
     }
 
     #[test]
-    fn el_repositorio_de_actualizacion_no_se_convierte_en_un_anclado_visible_y_tools_si() {
+    fn el_repositorio_de_actualizacion_no_se_convierte_en_un_anclado_visible() {
         let catalog = github::default_catalog();
-        assert_eq!(catalog.repositories, vec!["Darkeiser003/Tools"]);
+        // 20-12, Romen: «quita las tools de anclados, deja solo mi perfil de
+        // github anclado».
+        assert!(catalog.repositories.is_empty());
         assert!(!catalog
             .repositories
             .contains(&"Darkeiser003/Terminal".to_string()));
@@ -1511,7 +1610,9 @@ mod tests {
         let catalog = github::default_catalog();
         assert!(catalog.owners.is_empty());
         assert_eq!(catalog.fixed_profiles, vec!["Darkeiser003"]);
-        assert_eq!(catalog.repositories, vec!["Darkeiser003/Tools"]);
+        // 20-12, Romen: «quita las tools de anclados, deja solo mi perfil de
+        // github anclado».
+        assert!(catalog.repositories.is_empty());
         assert_eq!(catalog.developers, vec!["Darkeiser003"]);
         assert!(catalog.project_leads.is_empty());
         assert_eq!(

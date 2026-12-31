@@ -2,12 +2,11 @@
 // «cuando cambias algún ajuste, no ofrece guardarlo»).
 //
 // Se compara la huella de los ajustes al abrir Ajustes con la de al cerrarlo.
-// No cuenta lo que la app escribe sola (el tamaño de la terminal y el gestor
-// de archivos detectado), igual que `customized_preferences` en el backend.
+// No cuenta lo que la app escribe sola (el tamaño de la terminal), igual que `customized_preferences` en el backend.
 
 import type { Preferences, ProfileEntry } from './types';
 
-export const SELF_WRITTEN_PREFERENCES = ['viewportCols', 'viewportRows', 'fileManagerId'] as const;
+export const SELF_WRITTEN_PREFERENCES = ['viewportCols', 'viewportRows'] as const;
 
 /** Huella estable de los ajustes que elige el usuario. */
 export function preferencesFingerprint(preferences: Partial<Preferences> | null | undefined): string {

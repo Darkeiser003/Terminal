@@ -3,11 +3,12 @@
 //! Cuando hace falta ser administrador WTerminal se relanza con UAC:
 //! «Reiniciar como administrador» en Ajustes, al arrancar si el usuario eligió
 //! «Iniciar siempre como administrador», o Windows lo eleva si el usuario puso
-//! la marca RUNASADMIN desde Ajustes. Para volver atrás, `run_unelevated`
-//! relanza con el token del Explorador, que no está elevado. NSudo, que exige un proceso
-//! padre elevado (sin él termina con -1), se abre a través de gsudo o del sudo
-//! de Windows en modo «en línea» si están disponibles: piden el UAC y la shell
-//! elevada queda dentro de la misma pestaña, sin elevar el resto de la app.
+//! la marca RUNASADMIN desde Ajustes. Para volver atrás, `run_unelevated` le
+//! pide al Explorador, que no está elevado, que abra la copia nueva. NSudo, que
+//! exige un proceso padre elevado (sin él termina con -1), se abre a través de
+//! gsudo o del sudo de Windows en modo «en línea» si están disponibles: piden el
+//! UAC y la shell elevada queda dentro de la misma pestaña, sin elevar el resto
+//! de la app.
 
 use std::path::{Path, PathBuf};
 
@@ -236,14 +237,9 @@ pub fn run_elevated_wait(executable: &Path, arguments: &[String]) -> Result<i32,
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-    let parameters = arguments
-        .iter()
-        .map(|argument| quote_windows_arg(argument))
-        .collect::<Vec<_>>()
-        .join(" ");
     let operation = wide("runas");
     let file = wide(&executable.to_string_lossy());
-    let parameters = wide(&parameters);
+    let parameters = wide(&join_arguments(arguments));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -276,14 +272,9 @@ pub fn run_elevated(
     arguments: &[String],
     directory: &Path,
 ) -> Result<(), String> {
-    let parameters = arguments
-        .iter()
-        .map(|argument| quote_windows_arg(argument))
-        .collect::<Vec<_>>()
-        .join(" ");
     let operation = wide("runas");
     let file = wide(&executable.to_string_lossy());
-    let parameters = wide(&parameters);
+    let parameters = wide(&join_arguments(arguments));
     let directory = wide(&directory.to_string_lossy());
     // SW_SHOWNORMAL. Un resultado mayor que 32 es éxito; 5 (acceso denegado)
     // es lo que devuelve Windows cuando el usuario rechaza el UAC.
@@ -306,212 +297,121 @@ pub fn run_elevated(
     }
 }
 
-type Handle = *mut core::ffi::c_void;
-
-#[link(name = "user32")]
-extern "system" {
-    fn GetShellWindow() -> Handle;
-    fn GetWindowThreadProcessId(window: Handle, process_id: *mut u32) -> u32;
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
-    fn CloseHandle(handle: Handle) -> i32;
-}
-
-#[link(name = "advapi32")]
-extern "system" {
-    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
-    fn DuplicateTokenEx(
-        existing: Handle,
-        access: u32,
-        attributes: *mut core::ffi::c_void,
-        impersonation_level: i32,
-        token_type: i32,
-        new_token: *mut Handle,
-    ) -> i32;
-    fn GetTokenInformation(
-        token: Handle,
-        class: i32,
-        information: *mut core::ffi::c_void,
-        length: u32,
-        returned: *mut u32,
-    ) -> i32;
-    fn CreateProcessWithTokenW(
-        token: Handle,
-        logon_flags: u32,
-        application: *const u16,
-        command_line: *mut u16,
-        creation_flags: u32,
-        environment: *mut core::ffi::c_void,
-        current_directory: *const u16,
-        startup_info: *const StartupInfoW,
-        process_information: *mut ProcessInformation,
-    ) -> i32;
-}
-
-#[repr(C)]
-struct StartupInfoW {
-    cb: u32,
-    reserved: *mut u16,
-    desktop: *mut u16,
-    title: *mut u16,
-    x: u32,
-    y: u32,
-    x_size: u32,
-    y_size: u32,
-    x_count_chars: u32,
-    y_count_chars: u32,
-    fill_attribute: u32,
-    flags: u32,
-    show_window: u16,
-    reserved2_size: u16,
-    reserved2: *mut u8,
-    std_input: Handle,
-    std_output: Handle,
-    std_error: Handle,
-}
-
-#[repr(C)]
-struct ProcessInformation {
-    process: Handle,
-    thread: Handle,
-    process_id: u32,
-    thread_id: u32,
-}
-
-const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
-const TOKEN_DUPLICATE: u32 = 0x0002;
-const TOKEN_QUERY: u32 = 0x0008;
-const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
-const TOKEN_ADJUST_SESSIONID: u32 = 0x0100;
-const SECURITY_IMPERSONATION: i32 = 2;
-const TOKEN_PRIMARY: i32 = 1;
-const TOKEN_ELEVATION_CLASS: i32 = 20;
-
-/// Un HANDLE de Windows que se cierra al salir del ámbito.
-struct OwnedHandle(Handle);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-}
-
-fn os_error(action: &str) -> String {
-    format!("No se pudo {action}: {}", std::io::Error::last_os_error())
-}
-
-fn token_is_elevated(token: Handle) -> bool {
-    let mut elevation = 0u32;
-    let mut returned = 0u32;
-    let ok = unsafe {
-        GetTokenInformation(
-            token,
-            TOKEN_ELEVATION_CLASS,
-            (&mut elevation as *mut u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-            &mut returned,
-        )
-    };
-    ok != 0 && elevation != 0
-}
-
-/// Línea de órdenes para `CreateProcess*`: el ejecutable y sus argumentos,
-/// cada uno citado como lo lee `CommandLineToArgvW`.
-pub fn command_line(executable: &Path, arguments: &[String]) -> String {
-    std::iter::once(quote_windows_arg(&executable.to_string_lossy()))
-        .chain(arguments.iter().map(|argument| quote_windows_arg(argument)))
+/// Los argumentos de una orden, cada uno citado como lo lee
+/// `CommandLineToArgvW`.
+fn join_arguments(arguments: &[String]) -> String {
+    arguments
+        .iter()
+        .map(|argument| quote_windows_arg(argument))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// Lanza `executable` SIN elevar aunque quien llama sea administrador. Un
-/// proceso elevado no puede soltar sus permisos y todo lo que lanza los
-/// hereda; la vía que da Windows es copiar el token de la shell del escritorio
-/// (el Explorador, que no está elevado) y crear el proceso con él. Si el
-/// Explorador también está elevado no hay sesión normal a la que volver.
+/// COM en este hilo, hasta que se suelta.
+struct Com;
+
+impl Com {
+    fn start() -> windows_core::Result<Com> {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        // SAFETY: cada inicio correcto se cierra en Drop, en el mismo hilo.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Com)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        // SAFETY: cierra el inicio de [`Com::start`].
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
+/// La automatización de la shell, dentro del Explorador que lleva el escritorio.
+fn desktop_shell() -> windows_core::Result<windows::Win32::UI::Shell::IShellDispatch2> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser, ShellWindows,
+        CSIDL_DESKTOP, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    };
+    use windows_core::Interface;
+    // SAFETY: COM iniciado en este hilo; los punteros viven en cada llamada.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let mut window = 0;
+        let desktop = windows.FindWindowSW(
+            &VARIANT::from(CSIDL_DESKTOP as i32),
+            &VARIANT::default(),
+            SWC_DESKTOP,
+            &mut window,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let browser: IShellBrowser = desktop
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        let background: IDispatch = browser
+            .QueryActiveShellView()?
+            .GetItemObject(SVGIO_BACKGROUND)?;
+        background
+            .cast::<IShellFolderViewDual>()?
+            .Application()?
+            .cast()
+    }
+}
+
+/// Si el Explorador del escritorio es administrador; nada si no hay escritorio.
+fn desktop_elevated() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    let mut process_id = 0u32;
+    // SAFETY: ventana del sistema y variable propia.
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut process_id)) };
+    super::handoff_server::process_elevated(process_id)
+}
+
+/// Abre `executable` SIN elevar aunque quien llama sea administrador. Un
+/// proceso elevado no puede soltar sus permisos y todo lo que lanza los hereda:
+/// se le pide al Explorador del escritorio, que no lo está, con la
+/// automatización de la shell (`IShellDispatch2::ShellExecute`). Si el Explorador
+/// también es administrador no hay sesión normal a la que volver.
 pub fn run_unelevated(
     executable: &Path,
     arguments: &[String],
     directory: &Path,
 ) -> Result<(), String> {
-    let shell = unsafe { GetShellWindow() };
-    if shell.is_null() {
-        return Err(
-            "No hay escritorio del Explorador del que tomar los permisos normales.".to_string(),
-        );
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_core::BSTR;
+    // El Explorador no avisa a quien se lo pide de que falta el archivo.
+    if !executable.is_file() {
+        return Err(format!("No existe {}.", executable.display()));
     }
-    let mut process_id = 0u32;
-    unsafe { GetWindowThreadProcessId(shell, &mut process_id) };
-    if process_id == 0 {
-        return Err(os_error("encontrar el proceso del Explorador"));
+    match desktop_elevated() {
+        None => {
+            return Err(
+                "No hay escritorio del Explorador que abra WTerminal con permisos normales."
+                    .to_string(),
+            )
+        }
+        Some(true) => return Err("El Explorador también se ejecuta como administrador: en esta sesión no hay permisos normales a los que volver.".to_string()),
+        Some(false) => {}
     }
-    let process =
-        OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) });
-    if process.0.is_null() {
-        return Err(os_error("abrir el proceso del Explorador"));
-    }
-    let mut shell_token = OwnedHandle(std::ptr::null_mut());
-    if unsafe { OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut shell_token.0) }
-        == 0
-    {
-        return Err(os_error("leer los permisos del Explorador"));
-    }
-    if token_is_elevated(shell_token.0) {
-        return Err("El Explorador también se ejecuta como administrador: en esta sesión no hay permisos normales a los que volver.".to_string());
-    }
-    let mut primary = OwnedHandle(std::ptr::null_mut());
-    let access = TOKEN_QUERY
-        | TOKEN_DUPLICATE
-        | TOKEN_ASSIGN_PRIMARY
-        | TOKEN_ADJUST_DEFAULT
-        | TOKEN_ADJUST_SESSIONID;
-    if unsafe {
-        DuplicateTokenEx(
-            shell_token.0,
-            access,
-            std::ptr::null_mut(),
-            SECURITY_IMPERSONATION,
-            TOKEN_PRIMARY,
-            &mut primary.0,
-        )
-    } == 0
-    {
-        return Err(os_error("copiar los permisos del Explorador"));
-    }
-    let application = wide(&executable.to_string_lossy());
-    let mut command = wide(&command_line(executable, arguments));
-    let directory = wide(&directory.to_string_lossy());
-    // Todo a cero salvo el tamaño: ventana normal, sin redirecciones.
-    let mut startup: StartupInfoW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<StartupInfoW>() as u32;
-    let mut information: ProcessInformation = unsafe { std::mem::zeroed() };
-    // Sin entorno propio: Windows crea el del usuario, no hereda el del
-    // proceso elevado.
-    let created = unsafe {
-        CreateProcessWithTokenW(
-            primary.0,
-            0,
-            application.as_ptr(),
-            command.as_mut_ptr(),
-            0,
-            std::ptr::null_mut(),
-            directory.as_ptr(),
-            &startup,
-            &mut information,
-        )
+    let ask = || -> windows_core::Result<()> {
+        let _com = Com::start()?;
+        let text = |text: &str| VARIANT::from(BSTR::from(text));
+        // SAFETY: COM iniciado en este hilo; los valores viven en la llamada.
+        unsafe {
+            desktop_shell()?.ShellExecute(
+                &BSTR::from(executable.to_string_lossy().as_ref()),
+                &text(&join_arguments(arguments)),
+                &text(&directory.to_string_lossy()),
+                &text("open"),
+                &VARIANT::from(SW_SHOWNORMAL.0),
+            )
+        }
     };
-    if created == 0 {
-        return Err(os_error("abrir WTerminal sin permisos de administrador"));
-    }
-    drop(OwnedHandle(information.thread));
-    drop(OwnedHandle(information.process));
-    Ok(())
+    ask().map_err(|error| format!("El Explorador no pudo abrir WTerminal: {error}"))
 }
 
 #[cfg(test)]
@@ -565,25 +465,58 @@ mod tests {
     }
 
     #[test]
-    fn la_linea_de_ordenes_cita_el_ejecutable_y_cada_argumento() {
+    fn cada_argumento_de_una_orden_se_cita_aparte() {
         assert_eq!(
-            command_line(
-                Path::new(r"C:\Program Files\WTerminal\wterminal.exe"),
-                &["--open-path".to_string(), r"C:\x y".to_string()],
-            ),
-            r#""C:\Program Files\WTerminal\wterminal.exe" --open-path "C:\x y""#
+            join_arguments(&["--open-path".to_string(), r"C:\x y".to_string()]),
+            r#"--open-path "C:\x y""#
         );
-        assert_eq!(command_line(Path::new(r"C:\w\w.exe"), &[]), r"C:\w\w.exe");
+        assert_eq!(join_arguments(&[]), "");
     }
 
     #[test]
     fn sin_elevar_un_ejecutable_que_no_existe_da_error_y_no_abre_nada() {
-        // Sin Explorador (servicio), sin el privilegio de suplantar (proceso
-        // sin elevar) o con el archivo inexistente: siempre un error claro.
         let missing = std::env::temp_dir().join("wterminal-no-existe-7f3a.exe");
         let error = run_unelevated(&missing, &[], &std::env::temp_dir())
             .expect_err("no puede abrir un ejecutable que no existe");
-        assert!(!error.is_empty());
+        assert!(error.contains("wterminal-no-existe-7f3a.exe"), "{error}");
+    }
+
+    #[test]
+    fn el_explorador_abre_sin_elevar_con_sus_argumentos_y_su_carpeta() {
+        // Sin escritorio (un servicio, la CI) o con un Explorador elevado no hay
+        // a quién pedírselo: el error lo dice.
+        let folder = tempfile::tempdir().unwrap();
+        let place = folder.path().join("carpeta con ñ");
+        std::fs::create_dir(&place).unwrap();
+        let system = std::env::var("SystemRoot").unwrap();
+        let shell = Path::new(&system).join(r"System32\cmd.exe");
+        let result = run_unelevated(
+            &shell,
+            &[
+                "/d".into(),
+                "/c".into(),
+                "whoami /groups > permisos.txt & ren permisos.txt listo.txt".into(),
+            ],
+            &place,
+        );
+        if desktop_elevated() != Some(false) {
+            assert!(result.unwrap_err().contains("Explorador"));
+            return;
+        }
+        result.unwrap();
+        let report = place.join("listo.txt");
+        let started = std::time::Instant::now();
+        while !report.is_file() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "el Explorador no abrió el programa en su carpeta"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // S-1-16-12288 es el nivel de integridad alto, el de administrador.
+        let groups = String::from_utf8_lossy(&std::fs::read(&report).unwrap()).into_owned();
+        assert!(groups.contains("S-1-16-"), "{groups}");
+        assert!(!groups.contains("S-1-16-12288"), "{groups}");
     }
 
     #[test]

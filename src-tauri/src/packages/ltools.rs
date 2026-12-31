@@ -915,14 +915,7 @@ pub fn ltools_action_run(
         format!("LTools · {}", action.label),
         &command,
     );
-    let decorated = crate::console_ui::decorate(
-        &command,
-        &notice,
-        environment.kind,
-        environment.transport,
-        false,
-        &t,
-    );
+    let decorated = crate::console_ui::decorate(&command, &notice, &environment, false, &t);
     if !state
         .tabs
         .write_command_shown(&target_tab, &decorated, &command)

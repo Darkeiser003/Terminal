@@ -7,11 +7,15 @@
     sobre la aplicación instalada (archivo `uninstall.request`) y desinstala.
     Si nadie lo pide antes del límite, desinstala igualmente: la prueba nunca
     debe dejar WTerminal instalado en el equipo.
+
+    Con -PagesDir hace después la pasada visible: recorre las páginas del
+    instalador y del desinstalador (scripts/capture-installer-pages.ps1).
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
     [Parameter(Mandatory = $true)][string]$WorkDir,
-    [int]$WaitMinutes = 60
+    [int]$WaitMinutes = 60,
+    [string]$PagesDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,6 +78,11 @@ try {
         installDirExists = Test-Path -LiteralPath $installDir
         executableExists = Test-Path -LiteralPath (Join-Path $installDir 'wterminal.exe')
         uninstallEntryExists = [bool](Get-UninstallEntry)
+    }
+    if ($PagesDir) {
+        $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\capture-installer-pages.ps1'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Installer $Installer -OutDir $PagesDir -Elevated
+        Write-State 'pages-done.json' @{ exitCode = $LASTEXITCODE }
     }
 } catch {
     Write-State 'elevated-error.json' @{ message = $_.Exception.Message }

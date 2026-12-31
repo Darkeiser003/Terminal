@@ -5,7 +5,7 @@
 ## Imágenes Sixel y símbolos
 
 ```mermaid
-flowchart LR
+flowchart TD
   APP["fastfetch, chafa, img2sixel"] --> Kind{"¿qué secuencia?"}
   Kind -->|"DCS Sixel"| CON["ConPTY (conpty.dll propio)<br/>pasa la secuencia sin tocarla"]
   Kind -->|"OSC 1337 (iTerm2)"| CON

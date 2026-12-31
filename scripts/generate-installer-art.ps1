@@ -4,7 +4,7 @@
     la aplicación (src-tauri/icons/128x128.png), con los colores del tema de
     fábrica «Negro y plata»:
 
-      src-tauri/windows/installer/sidebar.bmp   164x314  bienvenida y final
+      src-tauri/windows/installer/sidebar.bmp   232x444  bienvenida y final
       src-tauri/windows/installer/header.bmp    150x57   cabecera del instalador
       src-tauri/windows/installer/header-uninstall.bmp  cabecera del desinstalador
 
@@ -54,16 +54,16 @@ function Get-Font([float]$Size, [System.Drawing.FontStyle]$Style = [System.Drawi
 }
 
 # Barra lateral: degradado suave, icono, nombre y una línea de acento.
-$bitmap, $graphics = New-Canvas 164 314
+$bitmap, $graphics = New-Canvas 232 444
 $gradient = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-    (New-Object System.Drawing.Point(0, 0)), (New-Object System.Drawing.Point(0, 314)), $surface, $background)
-$graphics.FillRectangle($gradient, 0, 0, 164, 314)
-$graphics.DrawImage($icon, 34, 48, 96, 96)
+    (New-Object System.Drawing.Point(0, 0)), (New-Object System.Drawing.Point(0, 444)), $surface, $background)
+$graphics.FillRectangle($gradient, 0, 0, 232, 444)
+$graphics.DrawImage($icon, 56, 76, 120, 120)
 $center = New-Object System.Drawing.StringFormat
 $center.Alignment = [System.Drawing.StringAlignment]::Center
-$graphics.DrawString('WTerminal', (Get-Font 19 ([System.Drawing.FontStyle]::Bold)), (New-Object System.Drawing.SolidBrush($text)), (New-Object System.Drawing.RectangleF(0, 162, 164, 28)), $center)
-$graphics.FillRectangle((New-Object System.Drawing.SolidBrush($accent)), 52, 196, 60, 2)
-$graphics.DrawString("Terminal multipestaña`ny centro de herramientas", (Get-Font 10), (New-Object System.Drawing.SolidBrush($muted)), (New-Object System.Drawing.RectangleF(6, 208, 152, 40)), $center)
+$graphics.DrawString('WTerminal', (Get-Font 26 ([System.Drawing.FontStyle]::Bold)), (New-Object System.Drawing.SolidBrush($text)), (New-Object System.Drawing.RectangleF(0, 218, 232, 38)), $center)
+$graphics.FillRectangle((New-Object System.Drawing.SolidBrush($accent)), 76, 264, 80, 2)
+$graphics.DrawString("cmd · PowerShell · WSL`nDocker · GitHub · AI", (Get-Font 13), (New-Object System.Drawing.SolidBrush($muted)), (New-Object System.Drawing.RectangleF(8, 280, 216, 52)), $center)
 Save-Bmp $bitmap $graphics 'sidebar.bmp'
 
 # Cabeceras: icono pequeño y nombre sobre el fondo oscuro.

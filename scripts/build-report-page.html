@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,16 +16,15 @@
   --ok: #1d8a77; --bad: #c03b49; --warn: #9a6c12; --warn-soft: #fbf3df; --bar: #48525d;
   --font-text: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-  color-scheme: light;
+  --canvas: #ffffff; --canvas-filter: none; color-scheme: light;
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg: #0d0d0d; --surface: #161616; --surface-alt: #1e1e1e; --border: #333333;
-  --text: #d4d4d4; --muted: #8b8f94; --accent: #b8bec6; --accent-soft: #2a2d31;
-  --ok: #4ec9b0; --bad: #e06c75; --warn: #e5c07b; --warn-soft: #2b2416; --bar: #b8bec6; color-scheme: dark; } }
+/* Oscuro de fábrica (25-12): antes seguía el tema del navegador y el mismo
+   informe salía blanco o negro según con qué se abriera. El botón lo cambia. */
 :root[data-theme="dark"] {
   --bg: #0d0d0d; --surface: #161616; --surface-alt: #1e1e1e; --border: #333333;
   --text: #d4d4d4; --muted: #8b8f94; --accent: #b8bec6; --accent-soft: #2a2d31;
-  --ok: #4ec9b0; --bad: #e06c75; --warn: #e5c07b; --warn-soft: #2b2416; --bar: #b8bec6; color-scheme: dark; }
+  --ok: #4ec9b0; --bad: #e06c75; --warn: #e5c07b; --warn-soft: #2b2416; --bar: #b8bec6;
+  --canvas: #111111; --canvas-filter: invert(1) hue-rotate(180deg); color-scheme: dark; }
 * { box-sizing: border-box; }
 body { background: var(--bg); color: var(--text); font: 15px/1.6 var(--font-text); margin: 0;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
@@ -76,6 +75,8 @@ details.more[open] > summary { margin-bottom: 8px; }
 .grow .track { position: relative; height: 14px; background: var(--surface-alt); border-radius: 3px; }
 .grow .bar { position: absolute; top: 0; bottom: 0; background: var(--bar); border-radius: 3px; min-width: 2px; }
 .grow .bar.bad { background: var(--bad); }
+.grow.total { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; }
+.grow.total .name, .grow.total .dur { font-weight: 700; color: var(--text); }
 .grow .dur { font-family: var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .axis { display: grid; grid-template-columns: 150px 1fr 92px; gap: 10px; min-width: 560px; }
 .axis .ticks { position: relative; height: 16px; font: 11px var(--font-mono); color: var(--muted); }
@@ -89,7 +90,7 @@ details.more[open] > summary { margin-bottom: 8px; }
 .suite .explain { padding: 0 16px 14px; display: grid; gap: 8px; }
 .suite .explain p { font-size: 14.5px; }
 .pill { font: 600 12px var(--font-mono); padding: 2px 8px; border-radius: 3px; background: var(--accent-soft); font-variant-numeric: tabular-nums; }
-.pill.ok { color: var(--ok); } .pill.bad { color: var(--bad); } .pill.skip { color: var(--muted); }
+.pill.ok { color: var(--ok); } .pill.bad { color: var(--bad); } .pill.skip { color: var(--muted); } .pill.warn { color: var(--warn); }
 .tablewrap { overflow-x: auto; border-top: 1px solid var(--border); }
 .tablebox { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
@@ -103,6 +104,9 @@ td.st { width: 28px; }
 td .sum { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 details.caps { margin-top: 6px; }
 details.caps > summary { cursor: pointer; font-size: 12.5px; color: var(--accent); }
+.thumbs.shown { margin-top: 0; }
+.thumbs.shown:has(> :only-child) { grid-template-columns: minmax(0, 360px); }
+.thumbs.shown figcaption { font-family: inherit; font-size: 12.5px; }
 .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-top: 10px; }
 figure { margin: 0; display: grid; gap: 4px; min-width: 0; }
 .thumbs figure button.shot { padding: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-alt); cursor: zoom-in; display: block; overflow: hidden; }
@@ -124,25 +128,29 @@ button.ts { font: 13px var(--font-mono); color: var(--accent); background: none;
 .cell.bad { background: var(--bad); }
 .diagram { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 16px 18px; display: grid; gap: 10px; min-width: 0; }
 /* Entero, sin scroll interior (14-12: «ni siquiera se ven enteros»). */
-.diagram .canvas { overflow-x: auto; background: #fff; border-radius: 6px; padding: 10px; border: 1px solid var(--border); }
+.diagram .canvas { overflow-x: auto; background: var(--canvas); border-radius: 6px; padding: 10px; border: 1px solid var(--border); }
 .diagram .canvas img { display: block; max-width: 100%; height: auto; margin: 0 auto; cursor: zoom-in; }
 .diagram .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; align-items: baseline; }
 dialog { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 12px; max-width: min(96vw, 1400px); }
 dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
 #viewer-img { display: block; width: min(90vw, 1000px); height: auto; }
-#diagram-view .canvas { overflow: auto; max-height: 82vh; max-width: 92vw; background: #fff; border-radius: 4px; }
+#diagram-view .canvas { overflow: auto; max-height: 82vh; max-width: 92vw; background: var(--canvas); border-radius: 4px; }
 #diagram-view img { display: block; max-width: none; }
+.canvas img { filter: var(--canvas-filter); }
+#theme-toggle { position: absolute; top: 12px; right: 12px; z-index: 5; }
+@media print { #theme-toggle { display: none; } }
 #player video { display: block; width: min(90vw, 1200px); max-height: 78vh; background: #000; border-radius: 4px; }
 #player-msg { margin-top: 8px; max-width: 90ch; }
 #player-msg:empty { display: none; }
 dialog .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-top: 8px; font: 12px var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
 dialog button { font: 600 12px var(--font-mono); background: var(--accent-soft); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 10px; cursor: pointer; }
 .loading { color: var(--muted); font-family: var(--font-mono); }
-@media (max-width: 640px) { h1 { font-size: 24px; } .timeline { grid-template-columns: 58px 1fr 70px; } .cards { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { #theme-toggle { position: static; display: block; margin: 12px 12px 0 auto; } h1 { font-size: 24px; } .timeline { grid-template-columns: 58px 1fr 70px; } .cards { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
+<button type="button" class="link" id="theme-toggle">Tema claro</button>
 <div class="wrap" id="app">
   <header class="top">
     <span class="label">WTerminal</span>
@@ -169,16 +177,16 @@ dialog button { font: 600 12px var(--font-mono); background: var(--accent-soft);
 <script>
 const SUITE_NAMES = {
   focused: 'Enfocadas', video: 'Recorrido completo con vídeo', downloads: 'Descargas',
-  'dependency-audit': 'Auditoría de Entorno y dependencias', installer: 'Instalador', components: 'Componentes (Clink, PSReadLine)',
-  distribution: 'Formas de distribución', nuevas: 'Pruebas nuevas', 'admin-actions': 'Acciones de administrador de verdad (gsudo)',
+  'dependency-catalog': 'Catálogo de Entorno y dependencias', 'dependency-audit': 'Auditoría del catálogo, tarjeta a tarjeta (opcional)', installer: 'Instalador', components: 'Componentes (Clink, PSReadLine)',
+  distribution: 'Formas de distribución', nuevas: 'Pruebas en rodaje', 'admin-actions': 'Acciones de administrador de verdad (gsudo)',
   compilar: 'Recorrido completo dentro de «compilar»', intermitentes: 'Intermitentes',
   'entornos-opcionales': 'Entornos que el recorrido omite (opcional)', destructiva: 'Acciones destructivas (opcional)',
   'destructiva-tras-reinicio': 'Acciones destructivas tras el reinicio (opcional)',
 };
 const STAGE_NAMES = {
   desinstalar: 'desinstalar', comprobar: 'comprobar', compilar: 'compilar y firmar', focused: 'enfocadas', video: 'vídeo',
-  downloads: 'descargas', 'dependency-audit': 'dependencias', installer: 'instalador', components: 'componentes',
-  distribution: 'distribución', nuevas: 'nuevas', 'admin-actions': 'administrador', instalar: 'instalar', intermitentes: 'intermitentes',
+  downloads: 'descargas', 'dependency-catalog': 'dependencias', 'dependency-audit': 'auditoría', installer: 'instalador', components: 'componentes',
+  distribution: 'distribución', nuevas: 'en rodaje', 'admin-actions': 'administrador', instalar: 'instalar', intermitentes: 'intermitentes',
   'entornos-opcionales': 'entornos opcionales', destructiva: 'destructiva', 'destructiva-tras-reinicio': 'tras el reinicio',
 };
 const PENDING = 'RELLENAR';
@@ -226,7 +234,7 @@ function figures(captures, scenario) {
   return `<div class="thumbs">${captures.map((c) => {
     const src = c.thumb && THUMBS[c.thumb];
     const at = withVideo && c.videoMs != null ? `${videoButton(scenario, c.videoMs, mmss(c.videoMs))} · ` : '';
-    const img = src ? `<button type="button" class="shot" data-thumb="${esc(c.thumb)}" data-cap="${esc((withVideo && c.videoMs != null ? mmss(c.videoMs) + ' · ' : '') + (DATA.attachmentsFolder ? `${DATA.attachmentsFolder}/${scenario.folder}/capturas/${c.file}` : c.file))}"><img loading="lazy" src="${src}" alt="${esc(c.label)}"></button>` : '';
+    const img = src ? `<button type="button" class="shot" data-thumb="${esc(c.thumb)}"${DATA.attachmentsFolder ? ` data-full="${esc([DATA.attachmentsFolder, scenario.folder, 'capturas', c.file].join('/').split('/').map(encodeURIComponent).join('/'))}"` : ''} data-cap="${esc((withVideo && c.videoMs != null ? mmss(c.videoMs) + ' · ' : '') + (DATA.attachmentsFolder ? `${DATA.attachmentsFolder}/${scenario.folder}/capturas/${c.file}` : c.file))}"><img loading="lazy" src="${src}" alt="${esc(c.label)}"></button>` : '';
     return `<figure>${img}<figcaption>${at}${esc(c.label)}</figcaption></figure>`;
   }).join('')}</div>`;
 }
@@ -235,24 +243,31 @@ function gantt(stages) {
   const rows = stages.filter((s) => s.startedAt && s.durationMs != null && s.stage !== 'veredicto');
   if (!rows.length) return '';
   const t0 = Math.min(...rows.map((s) => Date.parse(s.startedAt)));
-  const t1 = Math.max(...rows.map((s) => Date.parse(s.startedAt) + s.durationMs));
+  const t1 = Math.max(...rows.map((s) => (s.endedAt ? Date.parse(s.endedAt) : Date.parse(s.startedAt) + s.durationMs)));
+  const work = rows.reduce((sum, s) => sum + s.durationMs, 0);
   const span = Math.max(1, t1 - t0);
   const step = span > 3 * 3600e3 ? 3600e3 / 2 : span > 3600e3 ? 15 * 60e3 : 10 * 60e3;
   let ticks = '';
   for (let t = 0; t <= span; t += step) ticks += `<span style="left:${(t / span) * 100}%">${t === 0 ? '0' : dur(t)}</span>`;
   return `<div class="gantt" role="img" aria-label="Duración de cada fase de la build">
     ${rows.map((s) => {
-      const left = ((Date.parse(s.startedAt) - t0) / span) * 100;
-      const width = (s.durationMs / span) * 100;
+      const bars = (s.bars ?? [{ ...s, failed: s.code !== 0 }]).map((b) => `<span class="bar ${b.failed ? 'bad' : ''}" style="left:${((Date.parse(b.startedAt) - t0) / span) * 100}%;width:${(b.durationMs / span) * 100}%"></span>`).join('');
       return `<div class="grow"><span class="name" title="${esc(s.stage)}">${esc(STAGE_NAMES[s.stage] ?? s.stage)}</span>
-        <span class="track"><span class="bar ${s.code === 0 ? '' : 'bad'}" style="left:${left}%;width:${width}%"></span></span>
+        <span class="track">${bars}</span>
         <span class="dur">${dur(s.durationMs)}</span></div>`;
     }).join('')}
     <div class="axis"><span></span><span class="ticks">${ticks}</span><span></span></div>
+    <div class="grow total"><span class="name">Tiempo total</span><span class="muted">${work > span * 1.02 ? `De principio a fin. Las etapas suman ${dur(work)}: hay pruebas que van de dos en dos.` : 'De principio a fin.'}</span><span class="dur">${dur(span)}</span></div>
   </div>`;
 }
 
 const steps = (items) => Array.isArray(items) && items.length ? `<ol class="steps">${items.map((s) => `<li>${md(s)}</li>`).join('')}</ol>` : '';
+/** Las elegidas para «Funciones» y «Ajustes» (scripts/lib/report-captures.mjs), a la vista. */
+const shownFigures = (section, id) => {
+  const list = DATA.shown?.[section]?.[id] ?? [];
+  return list.length ? `<div class="thumbs shown">${list.map((c) => figures([c], { folder: c.folder }).replace(/^<div class="thumbs">|<\/div>$/g, '')).join('')}</div>` : '';
+};
+
 const docLink = (doc) => {
   if (!doc) return '';
   const href = DATA.repository ? `${DATA.repository.replace(/\.git$/, '')}/blob/main/${doc}` : null;
@@ -268,6 +283,7 @@ function functionsSection(c) {
       ${f.what ? `<p class="what">${md(f.what)}</p>` : ''}
       <p>${md(f.purpose)}</p>
       ${Array.isArray(f.steps) && f.steps.length ? `<div><h4>Cómo se usa</h4>${steps(f.steps)}</div>` : ''}
+      ${shownFigures('functions', f.id)}
       ${f.includes?.length ? `<details class="more"><summary>Lo que abarca (${f.includes.length})</summary><ul class="incl">${f.includes.map((i) => `<li><b>${esc(i.title)}</b>${i.summary ? ` <span class="muted">· ${md(i.summary)}</span>` : ''}</li>`).join('')}</ul></details>` : ''}
     </article>`).join('');
   return `<section id="funciones"><header><h2>Funciones</h2><p class="muted">${c.first ? 'Es la primera versión: estas son todas las funciones de WTerminal, qué hace cada una y cómo se usa. Desde la siguiente, un apartado «Nuevas» contará lo que cambie.' : 'Todas las funciones de WTerminal, qué hace cada una y cómo se usa.'} Cada tarjeta enlaza a su página de la guía, con el detalle completo.</p>
@@ -285,7 +301,8 @@ function settingsSection(c) {
   if (!s) return '';
   const tabs = s.tabs.map((t) => `<article class="card" id="a-${esc(t.id)}"><h3>${esc(t.title)}</h3>
       <p class="what">${md(t.has)}</p><p>${md(t.explanation)}</p>
-      ${Array.isArray(t.steps) && t.steps.length ? `<div><h4>Ejemplo</h4>${steps(t.steps)}</div>` : ''}</article>`).join('');
+      ${Array.isArray(t.steps) && t.steps.length ? `<div><h4>Ejemplo</h4>${steps(t.steps)}</div>` : ''}
+      ${shownFigures('settings', t.id)}</article>`).join('');
   const all = s.all.length ? `<details class="more"><summary>Los ${s.all.length} ajustes, con qué admite cada uno y su valor de fábrica</summary>
       <div class="tablebox" style="max-height:70vh"><table><thead><tr><th>Ajuste</th><th>Qué admite</th><th>De fábrica</th></tr></thead><tbody>
       ${s.all.map((a) => `<tr><td class="mono">${esc(a.key)}</td><td>${esc(a.type)}</td><td class="mono">${esc(a.default)}</td></tr>`).join('')}
@@ -294,11 +311,32 @@ function settingsSection(c) {
     <div class="cards">${tabs}</div>${all}</section>`;
 }
 
+/** Las pruebas de la integración con Windows en el Explorador de verdad. */
+function windowsSection(c) {
+  const audit = c?.windowsAudit;
+  if (!audit) return '';
+  const failures = audit.failures?.length ? `<div class="box"><b>Con fallo</b><ul class="plain">${audit.failures.map((t) => `<li class="sum">${esc(t)}</li>`).join('')}</ul></div>` : '';
+  const rows = (audit.checks ?? []).map((m) => `<tr><td class="st"><span class="dot ${m.ok ? '' : 'bad'}"></span></td><td>${esc(m.text)}</td></tr>`).join('');
+  const table = rows ? `<div class="tablebox"><table><thead><tr><th></th><th>Comprobación</th></tr></thead><tbody>${rows}</tbody></table></div>` : '';
+  return `<section id="windows"><header><h2>Integración con Windows</h2><p class="muted">Pruebas en el Explorador de verdad, con su misma API (<code>npm run test:windows-shell</code>): <b>${audit.passed}</b> en verde y <b>${audit.failed}</b> con fallo${audit.generatedAt ? `, el ${time(audit.generatedAt)}` : ''}.</p>${failures}</header>${table}</section>`;
+}
+
 function pendingBanner(d) {
   const list = d.pending ?? [];
   if (!list.length) return '';
   return `<div class="banner" role="note"><b>Plantilla sin terminar: ${list.length} campos por rellenar</b>
-    <p>Este informe lo genera la build con lo que puede saber sola; lo que solo puede contar una persona está marcado «Por rellenar». Se rellena en <code>${esc(d.contentFile ?? '')}</code> y se rehace la página con <code>npm run report:build -- --label ${esc(d.label)} --solo-pagina</code>. Con campos por rellenar no va a la release.</p></div>`;
+    <p>Este informe lo genera la build con lo que puede saber sola; lo que solo puede contar una persona está marcado «Por rellenar». Se rellena con preguntas, campo a campo, con <code>npm run report:fill -- --label ${esc(d.label)}</code> (rehace la página al terminar), o a mano en <code>${esc(d.contentFile ?? '')}</code> y luego <code>npm run report:build -- --label ${esc(d.label)} --solo-pagina</code>. Con campos por rellenar no va a la release.</p></div>`;
+}
+
+/** Un escenario repetido en otra pasada sobre el mismo ejecutable lo dice. */
+const laterNote = (s) => !s?.laterRun ? '' : s.repeated ? '↻ Repetida. ' : `↻ Añadido en ${s.laterRun}. `;
+
+function repeatedBox(r) {
+  if (!r) return '';
+  const reasons = { test: 'fallo de la propia prueba', manual: 'intervención manual' };
+  return `<div class="box cover" id="repetidas"><h3>Pruebas repetidas</h3>
+    <ul class="plain">${r.tests.map((t) => `<li>${esc(t.title)}${reasons[t.reason] ? `: ${reasons[t.reason]}` : ''}</li>`).join('')}</ul>
+    <p>Se volvieron a pasar${r.sameBinary ? ' sobre el mismo binario' : ''} después de la build${r.passed ? ' y pasaron correctamente' : ''}.</p></div>`;
 }
 
 function suiteSection(suite, explained) {
@@ -306,8 +344,12 @@ function suiteSection(suite, explained) {
   const total = suite.counts.passed + suite.counts.failed + suite.counts.skipped;
   const head = `<summary><h3>${esc(SUITE_NAMES[suite.name] ?? suite.name)}</h3>
     <span class="pill ${ok ? 'ok' : 'bad'}">${suite.counts.passed}/${total} en verde</span>
+    ${(suite.warnings ?? []).length ? `<span class="pill warn">Avisos: ${suite.warnings.length}</span>` : ''}
     <span class="muted mono">${dur(suite.durationMs)}</span></summary>`;
-  const explain = explained ? `<div class="explain"><p><b>Qué garantiza.</b> ${md(explained.guarantees)}</p><p><b>Cómo.</b> ${md(explained.how)}</p></div>` : '';
+  // 23-12: avisos de la suite (por ejemplo, un escenario repetido en una
+  // pasada posterior sobre el mismo ejecutable, con lo que dio antes).
+  const notes = (suite.warnings ?? []).length ? `<div class="box" style="margin:0 16px 12px"><b>Avisos</b><ul class="plain">${suite.warnings.map((w) => `<li class="sum">${esc(typeof w === 'string' ? w : JSON.stringify(w))}</li>`).join('')}</ul></div>` : '';
+  const explain = (explained ? `<div class="explain">${explained.description ? `<p class="muted">${esc(explained.description)}</p>` : ''}<p><b>Qué garantiza.</b> ${md(explained.guarantees)}</p><p><b>Cómo.</b> ${md(explained.how)}</p></div>` : '') + notes;
   if (suite.name === 'intermitentes') {
     const byScenario = new Map();
     for (const s of suite.scenarios) {
@@ -323,7 +365,7 @@ function suiteSection(suite, explained) {
         <div class="grid5" style="--runs:${runs}"><div class="h">Prueba (cada columna, una repetición)</div>${cols.map((n) => `<div class="h c">${n + 1}</div>`).join('')}
         ${[...byScenario.entries()].map(([id, row]) => `<div title="${esc(id)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(row.title)}</span></div>${cols.map((i) => {
           const run = row.runs[i];
-          return `<div class="c"><span class="cell ${run && run.status !== 'passed' ? 'bad' : ''}" title="${esc(run ? `${dur(run.durationMs)} · ${run.summary}` : '')}"></span></div>`;
+          return `<div class="c"><span class="cell ${run && run.status !== 'passed' ? 'bad' : ''}" title="${esc(run ? `${dur(run.durationMs)} · ${laterNote(run)}${run.summary}` : '')}">${run?.laterRun ? '↻' : ''}</span></div>`;
         }).join('')}`).join('')}</div>
         ${failed.map((s) => `<div class="box"><b>${esc(s.title)}</b><span class="sum mono">${esc(s.summary)}</span>${s.captures.length ? figures(s.captures, s) : ''}</div>`).join('')}
       </div></details>`;
@@ -332,19 +374,63 @@ function suiteSection(suite, explained) {
     const caps = s.captures.length ? `<details class="caps"><summary>${s.captures.length} capturas${s.video ? ' con su instante en el vídeo' : ''}</summary>${figures(s.captures, s)}</details>` : '';
     const video = s.video ? `<div style="margin-top:6px">${videoButton(s, 0)}</div>` : '';
     return `<tr><td class="st"><span class="dot ${s.status === 'passed' ? '' : 'bad'}" title="${esc(s.status)}"></span></td>
-      <td><div>${esc(s.title)}</div><div class="sum">${esc(s.summary)}</div>${video}${caps}</td>
+      <td><div>${esc(s.title)}</div><div class="sum">${esc(laterNote(s))}${esc(s.summary)}</div>${video}${caps}</td>
       <td class="num">${dur(s.durationMs)}</td></tr>`;
   }).join('');
   return `<details class="suite" ${ok ? '' : 'open'}>${head}${explain}<div class="tablewrap"><table>
     <thead><tr><th></th><th>Prueba y lo que dijo</th><th style="text-align:right">Tiempo</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
+/** «1.456 Rust (cargo test) · 169 E2E · …». */
+const kindsText = (figures) => figures.kinds.filter((k) => k.passed).map((k) => `${k.passed.toLocaleString('es-ES', { useGrouping: 'always' })} ${k.type}`).join(' · ');
+
+/** Cuánto se ha probado: el total por tipo y las E2E suite a suite. */
+function figuresSection(d) {
+  const f = d.figures;
+  if (!f?.total.runs) return '';
+  const n = (value) => value.toLocaleString('es-ES', { useGrouping: 'always' });
+  const cells = (r) => `<td class="num">${n(r.tests)}</td><td class="num">${n(r.runs)}</td><td class="num">${n(r.passed)}</td><td class="num">${n(r.failed)}</td><td class="num">${n(r.skipped)}</td><td class="num">${r.checks ? n(r.checks) : '—'}</td><td class="num">${r.captures ? n(r.captures) : '—'}</td><td class="num">${r.videoMs ? dur(r.videoMs) : '—'}</td><td class="num">${dur(r.durationMs)}</td>`;
+  const suites = f.suites.map((r) => `<tr><td>${esc(SUITE_NAMES[r.name] ?? r.name)}</td>${cells(r)}</tr>`).join('');
+  const c = d.checks;
+  const kinds = f.kinds.map((k) => `<tr><td>${esc(k.type)}</td><td>${esc(k.what)}</td><td class="num">${n(k.passed)}</td><td class="num">${n(k.failed)}</td><td class="num">${n(k.skipped)}</td></tr>`).join('');
+  const said = c?.scripts.length ? `<details class="more"><summary>Lo que dijo cada una (${c.scripts.length})</summary><div class="tablebox" style="max-height:70vh"><table><thead><tr><th></th><th>Comprobación</th><th>Resultado</th><th style="text-align:right">Pruebas</th></tr></thead><tbody>
+    ${c.scripts.map((s) => `<tr><td class="st"><span class="dot ${s.skipped ? 'skip' : ''}" title="${s.skipped ? 'no se pasa en este sistema' : 'pasa'}"></span></td><td class="mono">${esc(s.name)}</td><td>${esc(s.said || 'Pasa.')}</td><td class="num">${s.skipped || !s.checks ? '—' : n(s.checks)}</td></tr>`).join('')}
+    </tbody></table></div></details>` : '';
+  return `<section id="cifras"><header><h2>En cifras</h2><p style="font-size:1.35rem;margin:.2em 0"><b>Se han pasado ${n(f.all.passed)} pruebas</b>${f.all.failed ? `, y <b>${n(f.all.failed)}</b> con fallo` : ', todas en verde'}.</p><p class="muted">${esc(kindsText(f))}.${c ? '' : ' Esta build no dejó registro de las pruebas del código: solo cuentan las E2E.'}</p></header>
+    <div class="tablebox"><table><thead><tr><th></th>${['Pasadas', 'Con fallo', 'Sin pasar', 'Total'].map((t) => `<th style="text-align:right">${t}</th>`).join('')}</tr></thead>
+      <tbody>${f.overview.map((r) => `<tr><td><b>${esc(r.type)}</b></td><td class="num">${n(r.passed)}</td><td class="num">${n(r.failed)}</td><td class="num">${n(r.left)}</td><td class="num"><b>${n(r.total)}</b></td></tr>`).join('')}</tbody></table></div>
+    <p class="muted">${f.notRun.length ? 'Las suites sin pasar, y por qué, están en <a href="#sin-pasar">Suites que no se han pasado</a>. Sus pruebas no están en el total: solo se cuentan al pasarlas. ' : ''}Las pruebas sin pasar necesitan permisos, otro sistema o un equipo preparado.</p>
+    <h3>Por tipo</h3>
+    <div class="tablebox"><table><thead><tr><th>Tipo</th><th>Qué prueba</th>${['Pasan', 'Con fallo', 'Omitidas'].map((t) => `<th style="text-align:right">${t}</th>`).join('')}</tr></thead>
+      <tbody>${kinds}</tbody><tfoot><tr><td><b>Total</b></td><td></td><td class="num"><b>${n(f.all.passed)}</b></td><td class="num">${n(f.all.failed)}</td><td class="num">${n(f.all.skipped)}</td></tr></tfoot></table></div>
+    <p class="muted">Cuenta como una lo que puede fallar por separado: una prueba de Rust, una comprobación de un recorrido, un enlace, un diagrama o un programa de WinGet.</p>${said}
+    <h3>Las E2E, suite a suite</h3>
+    <p class="muted">Sobre el ejecutable de esta versión: <b>${n(f.total.tests)}</b> recorridos distintos en <b>${n(f.total.suites)}</b> suites, <b>${n(f.total.runs)}</b> pasadas (algunos se repiten a propósito, y otros se pasan también sobre el portable y lo instalado), con <b>${n(f.total.checks)}</b> comprobaciones dentro.${d.binarySha256 ? ` SHA-256 del ejecutable: <code style="overflow-wrap:anywhere">${esc(d.binarySha256)}</code>.` : ''}</p>
+    <div class="tablebox"><table><thead><tr><th>Suite</th>${['Recorridos', 'Pasadas', 'En verde', 'Con fallo', 'Omitidas', 'Comprobaciones', 'Capturas', 'Vídeo', 'Tiempo'].map((t) => `<th style="text-align:right">${t}</th>`).join('')}</tr></thead>
+      <tbody>${suites}</tbody><tfoot><tr><td><b>Total</b></td>${cells(f.total)}</tr></tfoot></table></div>
+    <p class="muted">«Comprobaciones» son las que cada recorrido apunta en su informe al darlas por buenas. Son las que suma el total de arriba. Un recorrido que está en dos suites cuenta una vez en «Recorridos».</p>
+  </section>`;
+}
+
+const seconds = (ms) => `${(ms / 1000).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} s`;
+
+function speedSection(d) {
+  if (!d.speed?.length) return '';
+  return `<section id="velocidad"><header><h2>Velocidad medida</h2><p class="muted">Lo que tardó la aplicación mientras se probaba, apuntado por ella misma en su registro. Se probó con hasta dos ventanas a la vez.</p></header>
+    <div class="tablebox"><table><thead><tr><th>Qué</th><th></th>${['Lo normal', '95 de cada 100, en menos de', 'Veces medido'].map((t) => `<th style="text-align:right">${t}</th>`).join('')}</tr></thead><tbody>
+    ${d.speed.map((s) => `<tr><td><b>${esc(s.what)}</b></td><td>${esc(s.until)}</td><td class="num"><b>${seconds(s.medianMs)}</b></td><td class="num">${seconds(s.p95Ms)}</td><td class="num">${s.count}</td></tr>`).join('')}
+    </tbody></table></div></section>`;
+}
+
 function testsSection(d) {
   const explained = new Map((d.content?.tests ?? []).map((t) => [t.id, t]));
-  const notRun = (d.content?.tests ?? []).filter((t) => t.notRun);
+  const notRun = d.figures?.notRun ?? [];
   return `<section id="pruebas"><header><h2>Cómo se ha probado</h2><p class="muted">Cada suite prueba la build ya compilada y firmada, como la usaría una persona: abre WTerminal de verdad, pulsa y escribe, y comprueba lo que se ve y lo que queda en el registro. Pulsa una suite para ver cada prueba, lo que dijo, sus capturas y, si tiene, su vídeo.</p></header>
     ${d.suites.map((s) => suiteSection(s, explained.get(s.name))).join('')}
-    ${notRun.length ? `<div class="box"><h3>Suites que no han corrido en esta build</h3><ul class="plain">${notRun.map((t) => `<li><b>${esc(SUITE_NAMES[t.id] ?? t.id)}</b>: ${md(t.guarantees)}</li>`).join('')}</ul></div>` : ''}
+    ${notRun.length ? `<h3 id="sin-pasar">Suites que no se han pasado (${notRun.length})</h3>
+    <div class="tablebox"><table><thead><tr><th>Suite</th><th>Qué comprueba</th><th>Por qué no se pasa en cada build</th></tr></thead><tbody>
+    ${notRun.map((t) => `<tr><td><b>${esc(SUITE_NAMES[t.name] ?? t.title)}</b></td><td>${md(explained.get(t.name)?.guarantees ?? t.what)}</td><td>${md(t.why)}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}
   </section>`;
 }
 
@@ -386,7 +472,7 @@ function videoSection(scenario, title) {
   ].sort((a, b) => a.at - b.at);
   return `<div class="box"><div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline;justify-content:space-between"><h3>${esc(title)}</h3>${videoButton(scenario, 0)}</div>
     <div class="meta"><span>${esc(v.file)}</span><span>${dur(v.durationMs)}</span><span>${v.frames} fotogramas a ${Number(v.fps).toFixed(1)} fps</span><span>${v.size ? `${v.size.width}×${v.size.height}` : ''}</span><span>${v.bytes ? bytes(v.bytes) : ''}</span></div>
-    <div class="meta"><span>Tramos en negro: ${v.blackIntervals + v.blankIntervals}</span><span>Huecos de fotogramas: ${v.gaps}</span><span>Secuencia continua: ${v.contiguous ? 'sí' : 'no'}</span><span>Cobertura completa: ${v.coverageComplete ? 'sí' : 'no'}</span>${v.pauses.length ? `<span>Pausas: ${v.pauses.map((p) => esc(p.reason)).join('; ')}</span>` : ''}</div>
+    <div class="meta"><span>Tramos en negro: ${v.blackIntervals}</span><span>Huecos de fotogramas: ${v.gaps}</span><span>Secuencia continua: ${v.contiguous ? 'sí' : 'no'}</span><span>Cobertura completa: ${v.coverageComplete ? 'sí' : 'no'}</span>${v.pauses.length ? `<span>Pausas: ${v.pauses.map((p) => esc(p.reason)).join('; ')}</span>` : ''}</div>
     <details class="caps"><summary>${marks.length} marcas de tiempo (fases y capturas): pulsa una para ver el vídeo desde ahí</summary>
       <div class="timeline" style="margin-top:10px">${marks.map((m) => `<div>${videoButton(scenario, m.at, mmss(m.at))}</div><div>${m.text}</div><div class="d">${m.d}</div>`).join('')}</div>
     </details>
@@ -442,7 +528,7 @@ function releaseSection(d) {
 function render(d) {
   const c = d.content ?? null;
   const all = d.suites.flatMap((s) => s.scenarios);
-  const verdictOk = d.suites.every((s) => s.counts.failed === 0) && d.buildStages.filter((s) => s.stage === 'veredicto').at(-1)?.code === 0;
+  const verdictOk = d.green;
   const stages = [
     ...d.pipeline.filter((s) => s.stage === 'desinstalar'),
     ...d.buildStages,
@@ -459,25 +545,29 @@ function render(d) {
   const who = (person) => `<a href="${esc(person.url)}">@${esc(person.login)}</a>`;
   const authors = d.authors ?? { author: { login: 'Darkeiser003', url: 'https://github.com/Darkeiser003' }, coauthors: [] };
   const byline = `Por ${who(authors.author)}${authors.coauthors.length ? ` con ${authors.coauthors.map(who).join(', ')}` : ''}`;
-  const testsRun = `${all.filter((s) => s.status === 'passed').length} de ${all.length} pruebas E2E en verde en ${d.suites.length} suites${inter ? `, las intermitentes ${Math.max(...inter.scenarios.map((s) => s.repeat ?? 1))} veces cada una` : ''}`;
-  const toc = [['funciones', 'Funciones'], ...(c && !c.first && c.news?.length ? [['nuevas', 'Nuevas']] : []), ['ajustes', 'Ajustes'], ['pruebas', 'Cómo se ha probado'], ['fases', 'Fases'], ['video', 'Vídeos'], ['diagramas', 'Diagramas'], ['release', 'Archivos']];
+  const testsRun = `${all.filter((s) => s.status === 'passed').length} de ${all.length} recorridos E2E en verde en ${d.suites.length} suites${inter ? `, los intermitentes ${Math.max(...inter.scenarios.map((s) => s.repeat ?? 1))} veces cada uno` : ''}`;
+  const toc = [['funciones', 'Funciones'], ...(c && !c.first && c.news?.length ? [['nuevas', 'Nuevas']] : []), ['ajustes', 'Ajustes'], ...(d.figures?.total.runs ? [['cifras', 'En cifras']] : []), ...(d.speed?.length ? [['velocidad', 'Velocidad']] : []), ['pruebas', 'Cómo se ha probado'], ...(c?.windowsAudit ? [['windows', 'Windows']] : []), ['fases', 'Fases'], ['video', 'Vídeos'], ['diagramas', 'Diagramas'], ['release', 'Archivos']];
   document.getElementById('app').innerHTML = `
   <header class="top">
     <span class="label">${esc(p.product)} ${esc(d.version ?? '')} · ${esc(p.name)} · build ${esc(d.label)}</span>
     <h1>${esc(p.product)} ${esc(d.version ?? '')}${c?.first ? ' · primera versión' : ''}</h1>
     <p class="byline">${byline}</p>
     <span class="verdict ${verdictOk ? 'ok' : 'bad'}">${verdictOk ? 'VERDE: todas las suites pasan' : 'CON FALLOS'}</span>
-    <div class="meta"><span>${testsRun}</span><span>Build del ${time(start)} al ${time(end)} (${dur(total)})</span></div>
+    <div class="meta"><span>${testsRun}</span>${d.figures?.all.passed ? `<span><b>${d.figures.all.passed.toLocaleString('es-ES', { useGrouping: 'always' })} pruebas pasadas</b>: ${esc(kindsText(d.figures))}</span>` : ''}<span>Validación del ${time(start)} al ${time(end)} (${dur(total)})</span></div>
     ${pendingBanner(d)}
     ${c ? `<p class="lead">${md(c.summary)}</p>` : ''}
     ${c ? `<div class="box cover"><h3>Qué cubre este informe</h3><p>${md(c.coverage)}</p></div>` : ''}
+    ${repeatedBox(d.repeated)}
     <nav class="toc" aria-label="Apartados">${toc.map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</nav>
   </header>
   ${functionsSection(c)}
   ${newsSection(c)}
   ${settingsSection(c)}
   ${c?.notes?.length ? `<section id="notas"><header><h2>Notas del autor</h2></header><div class="box"><ul class="plain">${c.notes.map((t) => `<li>${md(t)}</li>`).join('')}</ul></div></section>` : ''}
+  ${figuresSection(d)}
+  ${speedSection(d)}
   ${testsSection(d)}
+  ${windowsSection(c)}
   ${adminSection(d.suites.find((s) => s.name === 'admin-actions')?.scenarios[0])}
   ${adminSection(d.suites.find((s) => s.name === 'destructiva')?.scenarios[0], true)}
   ${optionalSection(d.suites.find((s) => s.name === 'entornos-opcionales')?.scenarios[0])}
@@ -486,7 +576,7 @@ function render(d) {
     ${shells.map((s) => `<tr><td class="st"><span class="dot ${s.passed ? '' : 'bad'}"></span></td><td class="mono">${esc(s.id)}</td><td>${s.kind === 'repl' ? `REPL${s.language ? ` · ${esc(s.language)}` : ''}` : 'shell'}</td><td class="num">${s.readinessMs} ms</td><td class="num">${dur(s.durationMs)}</td></tr>`).join('')}
     ${(video?.skipped ?? []).map((s) => `<tr><td class="st"><span class="dot skip"></span></td><td class="mono">${esc(s.id)}</td><td colspan="3" class="sum">Omitido: ${esc(s.reason)}</td></tr>`).join('')}
     </tbody></table></div></section>` : ''}
-  <section id="fases"><header><h2>Fases y tiempos</h2><p class="muted">${d.pipeline.length ? 'Cada barra es una etapa de la validación, en orden y a escala. Antes de «comprobar» se desinstala la versión anterior; al terminar se instala la nueva y, con todo verde, se pasan las intermitentes.' : 'Cada barra es una etapa de la validación (<code>windows/build-stages.ps1</code>), en orden y a escala.'}</p></header>${gantt(stages)}</section>
+  <section id="fases"><header><h2>Fases y tiempos</h2><p class="muted">${d.pipeline.length ? 'Cada barra es una etapa de la validación, en orden y a escala. Antes de «comprobar» se desinstala la versión anterior; al terminar se instala la nueva y, con todo verde, se pasan las intermitentes.' : 'Cada barra es una etapa de la validación, en orden y a escala.'}</p></header>${gantt(stages)}</section>
   <section id="video"><header><h2>Vídeos y marcas de tiempo</h2><p class="muted">${d.attachmentsZip ? `Los vídeos van en la carpeta <code>${esc(d.attachmentsFolder)}/</code>, al lado de este informe, los dos dentro de <code>${esc(d.attachmentsZip)}</code>. Extrae el zip entero (en Windows: clic derecho › Extraer todo) y abre el informe desde la carpeta extraída: «Ver vídeo» lo abre y cada marca salta a su instante. Abierto desde dentro del zip sin extraer, los vídeos no se encuentran.` : 'Los vídeos están en la carpeta de la build.'}</p></header>
     <div style="display:grid;gap:14px">${d.suites.flatMap((s) => s.scenarios.filter((x) => x.video).map((x) => videoSection(x, `${SUITE_NAMES[s.name] ?? s.name} · ${x.title}`))).join('')}</div></section>
   ${diagramsSection(d.diagrams)}
@@ -495,6 +585,20 @@ function render(d) {
   <p class="muted" style="font-size:13px">Informe generado el ${time(d.generatedAt)}${d.contentFile ? ` · contenido explicado: <code>${esc(d.contentFile)}</code>` : ''}.</p>
   `;
 }
+
+/** El tema elegido se recuerda en este navegador; sin permiso para guardar
+ *  (algunos no dejan en archivos locales), vale solo para esta visita. */
+const themeToggle = document.getElementById('theme-toggle');
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeToggle.textContent = theme === 'dark' ? 'Tema claro' : 'Tema oscuro';
+}
+try { if (localStorage.getItem('informe-tema') === 'light') setTheme('light'); } catch { /* sin guardado */ }
+themeToggle.addEventListener('click', () => {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  setTheme(theme);
+  try { localStorage.setItem('informe-tema', theme); } catch { /* sin guardado */ }
+});
 
 const viewer = document.getElementById('viewer');
 const diagramView = document.getElementById('diagram-view');
@@ -522,7 +626,11 @@ playerVideo.addEventListener('error', () => {
 document.addEventListener('click', (event) => {
   const shot = event.target.closest('button[data-thumb]');
   if (shot) {
-    document.getElementById('viewer-img').src = THUMBS[shot.dataset.thumb] ?? '';
+    // Entera desde Adjuntos/; sin extraer el zip, la miniatura.
+    const image = document.getElementById('viewer-img');
+    const small = THUMBS[shot.dataset.thumb] ?? '';
+    image.onerror = () => { image.onerror = null; image.src = small; };
+    image.src = shot.dataset.full ?? small;
     document.getElementById('viewer-cap').textContent = shot.dataset.cap ?? '';
     viewer.showModal();
     return;

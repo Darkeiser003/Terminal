@@ -106,13 +106,13 @@
     const CHOICES_KEY = 'wterminal.agentChat.choices';
     const MIN_WIDTH = 300;
     const MAX_WIDTH = 900;
-    const MAX_ATTACHMENTS = 5;
+    const maxAttachments = $derived(app.preferences?.agentChatMaxAttachments ?? 5);
     /** El valor de «Otro…» en la lista de modelos: se escribe a mano. */
     const OTHER_MODEL = '__other__';
     /** Las IA que solo van en su pestaña, dentro del desplegable de agentes:
      *  elegir una la abre, sin cambiar el agente del chat. */
     const TAB_AGENT = '__tab__:';
-    /** Los motivos que algo puede quitar: «Dejar editar», «Omitir permisos» o
+    /** Los motivos que algo puede quitar: «Dejar editar», «Acceso completo» o
      *  la configuración del propio agente. */
     const UNLOCKABLE_REASONS = new Set(['needs-edit', 'needs-bypass', 'needs-config']);
     /** Los modos de permisos que cambian archivos (piden `agentChatCanEdit`). */
@@ -179,6 +179,10 @@
     const models = $derived(modelsByAgent[agentId] ?? null);
     const otherModels = $derived((models?.models ?? []).filter((item) => item !== models?.defaultModel));
     const modelValue = $derived(customModel ? OTHER_MODEL : model);
+    /** Lo que dice la primera opción: el modelo que ya usa el agente, o que lo elige él. */
+    const agentModelLabel = $derived(models?.defaultModel
+        ? app.t('agentChat.modelIsDefault', '{model} · el que usa').replace('{model}', models.defaultModel)
+        : app.t('agentChat.modelAgentDecides', 'El de {agent}').replace('{agent}', agentLabel));
     /** La intensidad que admite el modelo elegido (Codex la dice por modelo); si
      *  no, la del agente. */
     const effortLevels = $derived((model && models?.efforts?.[model]) || agent?.efforts || []);
@@ -441,11 +445,11 @@
 
     function modeHint(id: string): string {
         const hints: Record<string, string> = {
-            plan: 'Solo lee y propone: no cambia nada.',
-            manual: 'Lo que pida permiso se le niega (el chat no puede preguntarte): lee, pero no cambia nada.',
-            acceptEdits: 'Cambia archivos de la carpeta de la pestaña sin preguntarte.',
-            auto: 'El propio agente decide qué es seguro y lo hace; lo arriesgado lo frena.',
-            bypass: 'Hace todo sin preguntarte, también ejecutar órdenes y borrar archivos. Peligroso.',
+            plan: 'Lee los archivos y te propone un plan paso a paso. No cambia nada ni ejecuta órdenes que cambien algo.',
+            manual: 'Lee y contesta. Todo lo que necesite tu aprobación (cambiar un archivo, ejecutar una orden) se queda sin hacer: el chat no puede preguntarte a mitad de respuesta. Para aprobarlo paso a paso, abre el agente en su pestaña.',
+            acceptEdits: 'Crea y cambia archivos de la carpeta de la pestaña sin preguntarte. Lo demás que pida aprobación se queda sin hacer.',
+            auto: 'El agente aprueba solo lo que considera seguro, también órdenes, y frena lo arriesgado. Decide él, no tú: revisa lo que haya cambiado.',
+            bypass: 'Sin límites ni preguntas: ejecuta cualquier orden y cambia o borra cualquier archivo al que llegue tu usuario, también fuera de la carpeta. Peligroso: úsalo solo donde puedas perderlo todo.',
         };
         return app.t(`agentChat.modeHint.${id}`, hints[id] ?? '');
     }
@@ -493,7 +497,7 @@
             case 'needs-edit':
                 return app.t('agentChat.reasonNeedsEdit', 'Cambia archivos sin preguntar y no puede quedarse en solo leer: entra en el chat con «Dejar que los agentes del chat editen archivos» activado en Ajustes. Mientras, ábrelo en su pestaña.');
             case 'needs-bypass':
-                return app.t('agentChat.reasonNeedsBypass', 'Hace todo sin preguntar (órdenes y cambios de archivos) y no puede quedarse en solo leer: entra en el chat solo con «Omitir permisos» habilitado en Ajustes. Mientras, ábrelo en su pestaña.');
+                return app.t('agentChat.reasonNeedsBypass', 'Hace todo sin preguntar (órdenes y cambios de archivos) y no puede quedarse en solo leer: entra en el chat solo con «Acceso completo» habilitado en Ajustes. Mientras, ábrelo en su pestaña.');
             case 'needs-permissions':
                 return app.t('agentChat.reasonNeedsPermissions', 'Pide permiso para todas sus herramientas: úsalo en su pestaña.');
             case 'needs-cmd':
@@ -639,7 +643,7 @@
         if (error.includes('invalid-model')) return app.t('agentChat.invalidModel', 'Ese nombre de modelo no vale: solo letras, números y . _ : / @ -');
         if (error.includes('invalid-effort') || error.includes('unsupported-option') || error.includes('unsupported-mode')) return app.t('agentChat.unsupportedOption', 'Este agente no admite esa opción.');
         if (error.includes('mode-needs-edit')) return app.t('agentChat.modeNeedsEdit', 'Ese modo cambia archivos: actívalo en Ajustes, con «Dejar que los agentes del chat editen archivos».');
-        if (error.includes('mode-needs-bypass')) return app.t('agentChat.modeNeedsBypass', '«Omitir permisos» hay que habilitarlo antes en Ajustes, junto a los demás ajustes del chat.');
+        if (error.includes('mode-needs-bypass')) return app.t('agentChat.modeNeedsBypass', '«Acceso completo» hay que habilitarlo antes en Ajustes, junto a los demás ajustes del chat.');
         if (error.includes('too-long-for-agent')) return app.t('agentChat.tooLongForAgent', 'Para este agente la pregunta tiene que caber en una orden de Windows (unos 30 000 caracteres, con adjuntos y conversación). Quita algo o empieza una conversación nueva.');
         if (error.includes('too-long')) return app.t('agentChat.tooLong', 'La pregunta es demasiado larga (con los adjuntos y la conversación). Quita algo o empieza una conversación nueva.');
         if (error.includes('unsafe-launcher')) return app.t('agentChat.unsafeLauncher', 'No se pudo lanzar este agente sin pasar por cmd, así que no se le pregunta: úsalo en su pestaña.');
@@ -744,8 +748,8 @@
             return;
         }
         for (const path of paths) {
-            if (attachments.length >= MAX_ATTACHMENTS) {
-                notice = app.t('agentChat.tooManyFiles', 'Como mucho {count} archivos por pregunta.').replace('{count}', String(MAX_ATTACHMENTS));
+            if (attachments.length >= maxAttachments) {
+                notice = app.t('agentChat.tooManyFiles', 'Como mucho {count} archivos por pregunta.').replace('{count}', String(maxAttachments));
                 break;
             }
             try {
@@ -986,7 +990,7 @@
         ></div>
     {/if}
 
-    <header>
+    <header data-part={embedded ? 'chat-options' : undefined}>
         <!-- Dentro de AgentChats el título y el cierre los lleva el contenedor. -->
         {#if !embedded}
             <div class="bar">
@@ -1065,14 +1069,10 @@
                         data-testid="agent-chat-model"
                         value={modelValue}
                         disabled={pending !== null}
-                        title={models?.source && models.defaultModel ? app.t('agentChat.modelSource', 'El de fábrica sale de {source}').replace('{source}', models.source) : ''}
+                        title={[model || agentModelLabel, models?.source && models.defaultModel ? app.t('agentChat.modelSource', 'El de fábrica sale de {source}').replace('{source}', models.source) : ''].filter(Boolean).join('\n')}
                         onchange={(event) => chooseModel((event.currentTarget as HTMLSelectElement).value)}
                     >
-                        <option value="">
-                            {models?.defaultModel
-                                ? app.t('agentChat.modelIsDefault', '{model} · el que usa').replace('{model}', models.defaultModel)
-                                : app.t('agentChat.modelAgentDecides', 'El que decida {agent}').replace('{agent}', agentLabel)}
-                        </option>
+                        <option value="">{agentModelLabel}</option>
                         {#each otherModels as option (option)}
                             <option value={option}>{option}</option>
                         {/each}
@@ -1112,7 +1112,7 @@
                         onchange={(event) => chooseMode((event.currentTarget as HTMLSelectElement).value)}
                     >
                         {#each modes as id (id)}
-                            <option value={id} disabled={!modeAllowed(id)}>
+                            <option value={id} disabled={!modeAllowed(id)} title={modeHint(id)}>
                                 {modeAllowed(id) ? modeLabel(id) : app.t('agentChat.modeLocked', '{mode} · actívalo en Ajustes').replace('{mode}', modeLabel(id))}
                             </option>
                         {/each}
@@ -1170,7 +1170,7 @@
         {#each messages as message (message.id)}
             {#if message.role === 'user'}
                 <div class="turn user" data-testid="agent-chat-message" data-role="user" data-pending="false">
-                    <p class="question"><span class="prompt" aria-hidden="true">›</span><span>{message.text}</span></p>
+                    <p class="question" data-part="chat-question"><span class="prompt" aria-hidden="true">›</span><span>{message.text}</span></p>
                     {#if message.attachments?.length}
                         <p class="sent">
                             {#each message.attachments as file, fileIndex (`${file.name}-${fileIndex}`)}
@@ -1206,10 +1206,10 @@
                         {#if message.resumed && app.preferences?.agentChatShowResumed !== false}<span class="resumed" data-testid="agent-chat-resumed" title={app.t('agentChat.resumedHint', 'Se retomó la sesión propia del agente: solo se mandó lo nuevo.')}>{app.t('agentChat.resumed', 'sesión retomada')}</span>{/if}
                         <span class="elapsed" data-testid="agent-chat-elapsed">{elapsed(message)}</span>
                     </p>
-                    <div class="answer">
+                    <div class="answer" data-part="chat-answer">
                         {#each splitAgentAnswer(message.text) as part, index (index)}
                             {#if part.kind === 'code'}
-                                <div class="code">
+                                <div class="code" data-part="chat-code">
                                     <div class="code-bar">
                                         <span>{part.lang ?? ''}</span>
                                         <span class="code-actions">
@@ -1259,7 +1259,7 @@
                     {#if message.help}
                         <div class="help" data-testid="agent-chat-help">
                             {#if message.help.pythonModule}
-                                <p>{app.t('agentChat.helpPython', 'A {agent} le falta su módulo de Python: pip lo instaló en la carpeta propia y Python no la ve (falta PYTHONUSERBASE). Revisa la carpeta en Ajustes › Entornos y descargas.').replace('{agent}', message.agent)}</p>
+                                <p>{app.t('agentChat.helpPython', 'A {agent} le falta su módulo de Python: pip lo instaló en la carpeta propia y Python no la ve (falta PYTHONUSERBASE). Revisa la carpeta en Ajustes › Entornos.').replace('{agent}', message.agent)}</p>
                                 <button type="button" data-testid="agent-chat-open-settings" onclick={() => panels.show('settings')}>{app.t('agentChat.openSettings', 'Abrir Ajustes')}</button>
                             {/if}
                             {#if message.help.openTab && message.ask}
@@ -1316,7 +1316,7 @@
 
     {#if notice}<p class="notice" role="status" data-testid="agent-chat-notice">{notice}</p>{/if}
 
-    <footer>
+    <footer data-part="chat-footer">
         {#if attachments.length}
             <p class="attachments">
                 {#each attachments as file, index (`${file.name}-${index}`)}
@@ -1328,7 +1328,7 @@
                 {/each}
             </p>
         {/if}
-        <div class="composer" class:busy={pending !== null}>
+        <div class="composer" data-part="chat-field" class:busy={pending !== null}>
             <span class="prompt" aria-hidden="true">›</span>
             <textarea
                 data-testid="agent-chat-input"
@@ -1346,13 +1346,13 @@
             <button type="button" class="icon clip" data-testid="agent-chat-attach"
                 title={app.t('agentChat.attach', 'Adjuntar archivos de texto')}
                 aria-label={app.t('agentChat.attach', 'Adjuntar archivos de texto')}
-                disabled={chatAgents.length === 0 || attachments.length >= MAX_ATTACHMENTS}
+                disabled={chatAgents.length === 0 || attachments.length >= maxAttachments}
                 onclick={() => void attachFiles()}>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.6 4.6 5.9 9.3a1.4 1.4 0 0 0 2 2l4.9-4.9a2.9 2.9 0 0 0-4.1-4.1L3.8 7.2a4.3 4.3 0 0 0 6.1 6.1l3.4-3.4" /></svg>
             </button>
             <label class="toggle" title={app.t('agentChat.withContextHint', 'Manda también la última orden de la pestaña activa y su salida (sin claves ni contraseñas).')}>
                 <input type="checkbox" data-testid="agent-chat-context" bind:checked={withContext} />
-                {app.t('agentChat.contextShort', 'contexto')}
+                <span>{app.t('agentChat.contextShort', 'contexto de la última salida en consola')}</span>
             </label>
             {#if remember && messages.length > 0}
                 <span class="memory" title={app.t('agentChat.rememberOnHint', 'El agente ve lo hablado en esta conversación. «Nueva conversación» lo borra.')}>{app.t('agentChat.rememberShort', 'memoria')}</span>
@@ -1385,13 +1385,17 @@
         background: var(--terminal-bg);
         color: var(--terminal-fg);
         font-family: var(--terminal-font);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         line-height: 1.45;
         overflow: hidden;
+        /* Lo secundario de la conversación, a medio camino del texto: en gris
+           se leía mal (28-12, Romen), con cualquier tema. */
+        --chat-soft: color-mix(in srgb, var(--muted) 40%, currentColor);
+        --chat-tint: color-mix(in srgb, currentColor 12%, transparent);
     }
 
-    /* Dentro de AgentChats: ocupa su hueco; el borde y el ancho son del
-       contenedor. */
+    /* Dentro de AgentChats: ocupa su hueco; el borde, el ancho, el fondo y la
+       letra son del contenedor, que es la pieza «Panel del chat» de los temas. */
     .agent-chat.embedded {
         flex: 1 1 auto;
         min-height: 0;
@@ -1399,6 +1403,10 @@
         margin: 0;
         border: 0;
         border-radius: 0;
+        background: none;
+        color: inherit;
+        font: inherit;
+        line-height: 1.45;
     }
 
     .mode-line {
@@ -1430,7 +1438,6 @@
         padding: 6px 8px 8px 10px;
         border-bottom: 1px solid var(--border);
         background: var(--surface);
-        color: var(--text);
     }
 
     .bar {
@@ -1442,7 +1449,7 @@
 
     .name {
         color: var(--muted);
-        font-size: 10.5px;
+        font-size: calc(11px * var(--letters, 1));
         letter-spacing: 0.06em;
         text-transform: uppercase;
     }
@@ -1452,7 +1459,7 @@
         border: 1px solid var(--warning);
         border-radius: 2px;
         color: var(--warning);
-        font-size: 10.5px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .mode.danger,
@@ -1466,15 +1473,14 @@
         padding: 3px 6px;
         border: 1px solid var(--danger);
         border-radius: 2px;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .fast {
         display: flex;
         align-items: center;
         gap: 6px;
-        color: var(--terminal-fg);
-        font-size: 11.5px;
+        font-size: 0.96em;
         cursor: pointer;
     }
 
@@ -1484,8 +1490,8 @@
     }
 
     .fast small {
-        color: var(--muted);
-        font-size: 10.5px;
+        color: var(--chat-soft);
+        font-size: 0.96em;
     }
 
     .spacer {
@@ -1538,7 +1544,7 @@
         border: 1px solid var(--border);
         border-radius: 2px;
         background: var(--terminal-bg);
-        color: var(--terminal-fg);
+        color: inherit;
         font: inherit;
         font-weight: 600;
     }
@@ -1549,8 +1555,8 @@
     }
 
     .pickers {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+        display: flex;
+        flex-wrap: wrap;
         gap: 6px;
     }
 
@@ -1560,14 +1566,16 @@
 
     .picker {
         display: flex;
-        min-width: 0;
+        min-width: 84px;
+        max-width: 100%;
+        flex: 1 1 auto;
         flex-direction: column;
         gap: 2px;
     }
 
     .picker > span {
-        color: var(--muted);
-        font-size: 10.5px;
+        color: var(--chat-soft);
+        font-size: 0.92em;
     }
 
     .picker select,
@@ -1579,8 +1587,13 @@
         border: 1px solid var(--border);
         border-radius: 2px;
         background: var(--terminal-bg);
-        color: var(--terminal-fg);
+        color: inherit;
         font: inherit;
+    }
+
+    /* Mide lo que su valor: con tres columnas iguales los más largos se cortaban. */
+    .picker select {
+        field-sizing: content;
     }
 
     .picker select:focus-visible,
@@ -1594,12 +1607,14 @@
         min-height: 0;
         overflow-y: auto;
         padding: 10px 10px 4px 12px;
+        font-size: 1.0833em;
+        line-height: 1.55;
     }
 
     .empty,
     .start p {
         margin: 0 0 8px;
-        color: var(--muted);
+        color: var(--chat-soft);
     }
 
     .start ul {
@@ -1613,7 +1628,7 @@
         padding: 3px 0;
         border: 0;
         background: none;
-        color: var(--terminal-fg);
+        color: inherit;
         text-align: left;
         cursor: pointer;
     }
@@ -1628,13 +1643,16 @@
     }
 
     .turn {
-        margin-bottom: 12px;
+        margin-bottom: 14px;
     }
 
     .question {
         display: flex;
         gap: 6px;
         margin: 0;
+        padding: 6px 8px;
+        border-radius: 2px;
+        background: var(--chat-tint);
         white-space: pre-wrap;
         overflow-wrap: anywhere;
     }
@@ -1649,14 +1667,14 @@
         flex-wrap: wrap;
         gap: 2px 10px;
         margin: 2px 0 0 14px;
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--chat-soft);
+        font-size: 0.923em;
     }
 
     .sent-context {
         margin: 2px 0 0 14px;
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--chat-soft);
+        font-size: 0.923em;
     }
 
     .sent-context summary {
@@ -1674,7 +1692,7 @@
 
     .agent {
         padding-left: 10px;
-        border-left: 2px solid var(--border);
+        border-left: 2px solid var(--chat-soft);
     }
 
     .agent.failed {
@@ -1686,12 +1704,11 @@
         flex-wrap: wrap;
         gap: 0 8px;
         margin: 0 0 4px;
-        color: var(--muted);
-        font-size: 11px;
+        font-size: 0.923em;
     }
 
-    .meta .who {
-        color: var(--text);
+    .meta > :not(.who) {
+        color: var(--chat-soft);
     }
 
     .meta .elapsed {
@@ -1716,20 +1733,20 @@
     }
 
     .answer .heading {
-        color: var(--text);
         font-weight: 700;
     }
 
     .answer blockquote {
         padding-left: 8px;
         border-left: 2px solid var(--border);
-        color: var(--muted);
+        color: var(--chat-soft);
     }
 
     .answer code {
+        font-family: inherit;
         padding: 0 3px;
         border-radius: 2px;
-        background: var(--surface-alt);
+        background: var(--chat-tint);
     }
 
     .code {
@@ -1745,14 +1762,19 @@
         gap: 8px;
         padding: 2px 4px 2px 8px;
         border-bottom: 1px solid var(--border);
-        background: var(--surface);
-        color: var(--muted);
-        font-size: 10.5px;
+        background: var(--chat-tint);
+        color: var(--chat-soft);
+        font-size: 0.92em;
     }
 
     .code-actions {
         display: inline-flex;
         gap: 2px;
+    }
+
+    /* Su barra ya va atenuada. */
+    .code-actions button {
+        color: inherit;
     }
 
     .code-actions button,
@@ -1762,8 +1784,12 @@
         border: 0;
         border-radius: 2px;
         background: none;
-        color: var(--muted);
         cursor: pointer;
+    }
+
+    .actions button,
+    .footer-bar button:not(.primary) {
+        color: var(--chat-soft);
     }
 
     .code-actions button:hover:not(:disabled),
@@ -1795,8 +1821,8 @@
     /* Lo que dijo el agente al fallar, plegado bajo la línea que lo explica. */
     .error-detail {
         margin-top: 2px;
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--chat-soft);
+        font-size: 0.923em;
     }
 
     .error-detail summary {
@@ -1809,7 +1835,6 @@
         padding: 4px 6px;
         overflow: auto;
         border-left: 2px solid var(--danger);
-        color: var(--terminal-fg);
         font: inherit;
         white-space: pre-wrap;
         word-break: break-word;
@@ -1817,13 +1842,14 @@
 
     .code pre {
         margin: 0;
+        font: inherit;
         padding: 6px 8px;
         overflow-x: auto;
         white-space: pre;
     }
 
     .working {
-        color: var(--muted);
+        color: var(--chat-soft);
     }
 
     /* Un reintento por saturación: se ve que espera al servicio, no que piense. */
@@ -1839,7 +1865,6 @@
     /* «sesión retomada» (24-11): discreta, como el modelo por defecto. */
     .meta .resumed {
         font-style: italic;
-        opacity: 0.8;
     }
 
     .cursor {
@@ -1879,8 +1904,7 @@
         padding: 6px 8px;
         border: 1px solid var(--border);
         border-radius: 2px;
-        background: var(--surface);
-        color: var(--text);
+        background: var(--chat-tint);
     }
 
     .help p,
@@ -1924,7 +1948,7 @@
         border: 1px solid var(--border);
         border-radius: 2px;
         background: var(--terminal-bg);
-        color: var(--terminal-fg);
+        color: inherit;
         font: inherit;
     }
 
@@ -1936,7 +1960,7 @@
         display: flex;
         gap: 2px;
         margin: 2px 0 0 -6px;
-        font-size: 11px;
+        font-size: 0.923em;
     }
 
     .to-bottom {
@@ -1970,9 +1994,8 @@
         padding: 5px 10px 5px 8px;
         border-top: 1px solid var(--border);
         border-left: 3px solid var(--warning);
-        background: color-mix(in srgb, var(--warning) 12%, var(--surface));
-        color: var(--text);
-        font-size: 11.5px;
+        background: color-mix(in srgb, var(--warning) 12%, transparent);
+        font-size: 0.96em;
     }
 
     footer {
@@ -1986,8 +2009,8 @@
         gap: 2px 10px;
         margin: 0;
         padding: 6px 10px 0;
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--chat-soft);
+        font-size: 0.92em;
     }
 
     .file.warn {
@@ -2028,7 +2051,7 @@
         padding: 0;
         border: 0;
         background: transparent;
-        color: var(--terminal-fg);
+        color: inherit;
         font: inherit;
         line-height: 1.45;
         outline: none;
@@ -2049,19 +2072,36 @@
         align-items: center;
         gap: 4px;
         padding: 4px 8px 6px 4px;
-        color: var(--muted);
-        font-size: 11px;
+        font-size: 0.92em;
+    }
+
+    /* Lo que no cabe a lo ancho lo abrevia el texto de la casilla. */
+    .footer-bar > :not(.toggle) {
+        flex-shrink: 0;
+    }
+
+    .toggle,
+    .memory {
+        color: var(--chat-soft);
     }
 
     .toggle {
         display: inline-flex;
+        min-width: 0;
         align-items: center;
         gap: 4px;
         padding: 1px 6px;
         cursor: pointer;
     }
 
+    .toggle span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     .toggle input {
+        flex-shrink: 0;
         margin: 0;
         accent-color: var(--accent);
     }

@@ -110,7 +110,7 @@ fn freedesktop_trash(target: &Path) -> Result<(), String> {
     let entry = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         urlencode(&absolute),
-        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
+        jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S")
     );
     std::fs::write(info.join(format!("{final_name}.trashinfo")), entry)
         .map_err(|error| error.to_string())?;

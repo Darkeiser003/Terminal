@@ -4,66 +4,149 @@
 
 ## 6. Explorador, buscador y asociaciones
 
-`platform/windows_shell_extras.rs` y, para los menús de siempre,
-`platform/windows_integration.rs`:
+Todo se registra para el usuario (HKCU), sin administrador, y solo con lo que
+Windows documenta para las aplicaciones. WTerminal **nunca** cambia el tipo de
+archivo de otra aplicación, ni su icono, ni la elección que el usuario haya
+hecho en «Abrir con» (`UserChoice`).
 
-| Elemento | Dónde se registra | Orden |
+| Elemento | Dónde se registra (en `HKCU\Software\Classes` si no se dice otra cosa) | Orden |
 |---|---|---|
-| «Abrir con WTerminal» (carpeta, fondo, archivo) | `HKCU\Software\Classes\Directory\shell\WTerminal`, `…\Directory\Background\shell\WTerminal`, `…\*\shell\WTerminal` | `"wterminal.exe" "--open-path" "%V"` (`%1` en archivos) |
-| «Abrir WTerminal aquí como administrador» (`admin-menu`) | `…\Directory\shell\WTerminal.Admin`, `…\Directory\Background\shell\WTerminal.Admin`, con `HasLUAShield` | `"wterminal.exe" open --admin --cwd "%V"` |
-| «Ejecutar en WTerminal» (`assoc.<ext>.run`) | `HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\WTerminal.Run` | `"wterminal.exe" run "%1"` |
-| «Abrir con WTerminal» de un script (`assoc.<ext>.open`) | `…\SystemFileAssociations\.<ext>\shell\WTerminal.Open` | `"wterminal.exe" edit "%1"` |
-| «Doble clic ejecuta en WTerminal» (`assoc.<ext>.default`) | El verbo predeterminado del tipo de archivo que manda (`HKCU\Software\Classes\<ProgID>\shell` = `WTerminal.Run`); lo que había se guarda en `HKCU\Software\WTerminal\WindowsIntegration` (`PreviousDefaultVerb.<ext>`) y se devuelve al apagarlo. Sin tipo de archivo (`.mysh`), uno propio: `WTerminal.Script.<ext>` | `"wterminal.exe" run "%1"` |
-| «terminal» en el buscador (`search`) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WTerminal.lnk` (si la versión instalada no tiene ya su `WTerminal.lnk` para todos en `%ProgramData%`, para que no salga dos veces) y `HKCU\…\App Paths\terminal.exe` (Win+R) | Abre WTerminal |
+| «Abrir WTerminal aquí» en carpetas, su fondo y los discos (`menus`) | `Directory\shell\WTerminal`, `Directory\Background\shell\WTerminal` y `Drive\shell\WTerminal` | `"wterminal.exe" "--open-path" "%V"` |
+| «Abrir con WTerminal» en cualquier archivo (`any-file`, apagado de fábrica) | `*\shell\WTerminal`, con `AppliesTo` para que no salga en los programas ni en los accesos directos | `"wterminal.exe" "--open-path" "%1"` |
+| «Abrir WTerminal aquí como administrador» (`admin-menu`) | Los mismos sitios de carpetas, con `WTerminal.Admin` y `HasLUAShield` (el escudo) | `"wterminal.exe" open --admin --cwd "%V"` |
+| «Ejecutar en WTerminal» (`assoc.<ext>.run`) | `SystemFileAssociations\.<ext>\shell\WTerminal.Run` | `"wterminal.exe" run "%1"` |
+| «Abrir con WTerminal» de una extensión (`assoc.<ext>.open`, apagado de fábrica) | `SystemFileAssociations\.<ext>\shell\WTerminal.Open` | `"wterminal.exe" edit "%1"` |
+| WTerminal en «Abrir con» de Windows (va con `assoc.<ext>.run`) | `HKCU\Software\RegisteredApplications` y `HKCU\Software\WTerminal\Capabilities\FileAssociations`, con un tipo de archivo propio por extensión: `WTerminal.Script.<ext>` | `"wterminal.exe" run "%1" %*` |
+| Doble clic (`assoc.<ext>.default`) | `.<ext>` = `WTerminal.Script.<ext>`, solo si la extensión no es de ninguna aplicación | La misma |
+| WTerminal en el buscador (`search`) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WTerminal.lnk` (si la versión instalada no tiene ya el suyo para todos) y «terminal» en Win+R (`App Paths\terminal.exe`) | Abre WTerminal |
 
-- Los nombres son solo el del programa (13-12, Romen: «que salga WTerminal,
-  no Terminal, no paréntesis»): el menú dice «Abrir WTerminal aquí como
-  administrador» y el acceso del menú Inicio se llama «WTerminal». Al
-  actualizar, el acceso viejo «Terminal (WTerminal).lnk» se borra
-  (`LEGACY_SEARCH_SHORTCUTS`) y el verbo se reescribe con el nombre nuevo.
-  Escribir «terminal» en Win+R sigue abriendo WTerminal (`terminal.exe` en App
-  Paths); el buscador de Inicio lo encuentra por «WTerminal».
-- Las extensiones son `bat`, `cmd`, `ps1`, `py`, `sh` y `mysh`. De fábrica
-  (una vez por usuario, `ExtrasDefaults`, y solo si no se apagaron los menús)
-  se encienden «Abrir WTerminal aquí como administrador», el buscador y, en
-  **todas, también `.mysh`**, los dos verbos del menú **y el doble clic**
-  (13-12, Romen: «habilitar el doble clic para los scripts… ¿por qué no lo
-  ponemos de fábrica?»). `.mysh` es la extensión reservada para la shell propia:
-  su orden es `mysh {file}` (`scriptRunCommands`) y, mientras no exista el
-  intérprete, la pestaña lo dice. Quien ya tenía la versión 1 de lo de fábrica
-  (11-12) pasa a la 2 una sola vez: el doble clic se enciende solo en las
-  extensiones que siguen con «Ejecutar en WTerminal» y donde Windows lo deja
-  cambiar; lo que el usuario apagó se respeta.
-- **Sin elección en «Abrir con › Siempre» Windows pregunta** (15-12, Romen:
-  «si hago doble clic me pregunta qué quiero usar»): con otras apps en
-  `HKCR.<ext>OpenWithProgids` (VS Code, Cursor, Zed…) y sin
-  `FileExts.<ext>UserChoice`, Windows resuelve la extensión como `Unknown`
-  y saca «¿Cómo quieres abrir este archivo?» sin mirar el verbo
-  predeterminado (`.bat` no tiene esas apps y por eso funcionaba). Al
-  encender el doble clic, si no hay elección, WTerminal la escribe como
-  Windows: `ProgId` = el tipo de archivo de la extensión (`sh_auto_file`,
-  `Microsoft.PowerShellScript.1`…) y su `Hash`
-  (`platform/user_choice_hash.rs`: MD5 y el hash de Windows sobre la
-  extensión, el SID, el ProgID, el minuto de escritura de la clave y un texto
-  fijo de `shell32.dll`); lo apunta en `WrittenUserChoice.<ext>` y, al
-  apagarlo, quita solo la que escribió. Avisa al Explorador
-  (`SHChangeNotify(SHCNE_ASSOCCHANGED)`). La versión 3 de lo de fábrica la
-  escribe una vez donde el doble clic ya estaba encendido. Probado en la VM
-  (Windows 11 24H2): `.sh` y `.ps1` pasan de abrir el selector a
-  `wterminal.exe run "<archivo>"`.
-- Si el usuario eligió otra aplicación en «Abrir con › Siempre» para una
-  extensión (UserChoice con una aplicación suelta), Windows no deja cambiar su
-  doble clic por programa: Ajustes deja la casilla bloqueada y lo explica.
-- «Nueva pestaña en la ventana abierta» es lo de fábrica para todo lo de
-  fuera (`externalOpenTarget = "tab"`); con `window`, cada uno en su ventana.
-- Desinstalar quita todo esto y devuelve los doble clic
-  (`windows_shell_extras::uninstall_cleanup`, desde `uninstall_cleanup`),
-  salvo que lo registrara otra copia de WTerminal que sigue existiendo. En
-  ese caso se queda lo de la otra copia, pero se quita igual lo que apunta a
-  la que se desinstala (menús, verbos, doble clic, `terminal.exe` y
-  `wterminal://` cuya orden lanza ese ejecutable,
-  `uninstall_cleanup_pointing_to` y `command_points_to`): cada copia enciende
-  lo suyo, y antes quedaban verbos apuntando a un ejecutable borrado.
+Los elementos entre paréntesis son los de `wterminal integration set`. Un grupo
+entero de extensiones se enciende o se apaga con `assoc-group.<grupo>.<verbo>`.
+En Ajustes › Integración › Integración de Windows salen agrupadas, con un buscador y
+una casilla por grupo.
+
+### Las extensiones
+
+Salen de una sola tabla, la de lo que WTerminal sabe ejecutar
+(`FILE_RUNNERS`, `src-tauri/src/scripts/runners.rs`): una fila nueva aparece
+sola en el Explorador, en Ajustes, en [la Biblioteca](../../uso/biblioteca/que-tipos-de-script-reconoce.md)
+y en las pruebas. Son 117; en negrita, las que
+además se proponen para el doble clic:
+
+| Grupo | Extensiones |
+|---|---|
+| Shells (`shells`) | `.bat` `.cmd` **`.ps1`** **`.sh`** **`.bash`** **`.zsh`** **`.ksh`** **`.fish`** **`.nu`** **`.xsh`** **`.elv`** **`.mysh`** |
+| Windows (`windows`) | **`.vbs`** `.wsf` `.ahk` |
+| Lenguajes de scripts (`scripting`) | **`.py`** **`.pyw`** `.pyz` `.ipy` **`.js`** **`.mjs`** **`.cjs`** **`.ts`** **`.mts`** **`.cts`** `.jsx` `.tsx` **`.rb`** `.php` `.phar` **`.pl`** `.raku` `.lua` `.fnl` `.janet` `.tcl` `.scd` |
+| Java y la JVM (`jvm`) | `.java` `.jar` `.jsh` `.kts` `.scala` `.sc` `.groovy` `.clj` `.kt` |
+| Lenguajes que se compilan (`compiled`) | `.c` `.cpp` `.cc` `.cxx` `.rs` `.swift` `.f90` `.f95` `.go` `.zig` `.nim` `.nims` `.cr` `.v` `.vsh` `.dart` `.cs` `.csx` `.hx` `.hxml` |
+| Lenguajes funcionales y lógicos (`functional`) | `.hs` `.lhs` `.ml` `.sml` `.fsx` `.rkt` `.scm` `.lisp` `.exs` `.ex` `.erl` `.escript` `.lean` `.idr` `.prolog` `.pi` `.fth` |
+| Cálculo y estadística (`math`) | `.jl` `.r` `.m` `.mac` `.gp` `.wls` `.ipynb` |
+| Bases de datos (`databases`) | `.sql` `.sqlite` `.sqlite3` `.db` `.db3` `.duckdb` `.ddb` `.pgsql` `.psql` `.cypher` `.cql` |
+| Herramientas de construcción (`tools`) | `.just` `.mk` `.mak` `.cmake` `.ninja` `.rake` `.gguf` |
+| Máquinas virtuales y WSL (`machines`) | `.wsl` `.dockerfile` `.containerfile` `.apk` `.vbox` `.ova` `.ovf` `.qcow2` `.wsb` |
+
+- **De fábrica** se encienden las que se pueden ejecutar en el equipo o cuyo
+  programa instala WTerminal. [Las demás](#las-que-esperan-a-su-programa) esperan
+  a que aparezca el suyo: por eso Windows puede enseñar menos de 117.
+- **Si falta el programa**, al ejecutar el archivo WTerminal ofrece instalarlo con
+  su catálogo.
+- **Las que añade el usuario** en `scriptRunCommands` salen en su propio grupo y
+  se registran como las demás.
+- Los lenguajes que se compilan se compilan en la carpeta temporal y, si no hay
+  errores, se ejecutan.
+- `.exe`, `.msi`, `.lnk` y demás archivos que son de Windows no se asocian nunca.
+
+### Las que esperan a su programa
+
+El catálogo de WTerminal no tiene instalador para Windows de estos programas. Si
+ofreciera sus archivos sin el programa, «Ejecutar en WTerminal» y el doble clic
+acabarían en un error que no podría arreglar. Por eso **no se registran hasta que
+el programa está en el equipo**:
+
+| Extensiones | Programa que esperan |
+|---|---|
+| `.mysh` | `mysh` (mysh) |
+| `.wsf` | `cscript` (Windows Script Host, viene con Windows) |
+| `.fnl` | `fennel` (Fennel) |
+| `.tcl` | `tclsh` (Tcl) |
+| `.clj` | `clojure` o `clj` (Clojure) |
+| `.v` `.vsh` | `v` (V) |
+| `.csx` | `csi` (C# interactivo) |
+| `.idr` | `idris2` (Idris 2) |
+| `.pi` | `picat` (Picat) |
+| `.fth` | `gforth` (Gforth; está en WinGet, pero la descarga que anuncia ya no existe) |
+| `.gp` | `gp` (PARI/GP) |
+| `.wls` | `wolframscript` (Wolfram Language) |
+| `.duckdb` `.ddb` | `duckdb` (DuckDB) |
+| `.cypher` | `cypher-shell` (Neo4j) |
+| `.cql` | `cqlsh` (Cassandra) |
+| `.mk` `.mak` | `make`, `gmake` o `mingw32-make` (Make) |
+
+- **Cuándo se encienden.** WTerminal lo mira al arrancar: tras instalar el
+  programa, con su orden en el PATH, basta con volver a abrirla. No hay que
+  activar nada.
+- **Mientras tanto** salen en Ajustes › Integración › Integración de Windows con el
+  programa que les falta, y se pueden encender a mano.
+- Las demás extensiones salen aunque falte su programa, porque WTerminal lo
+  instala.
+
+### Quién abre un archivo con doble clic
+
+| Caso | Qué pasa |
+|---|---|
+| Ninguna aplicación abre esa extensión | La abre WTerminal, sin preguntar |
+| Ya la abre otra y WTerminal también se ofrece | Windows pregunta **una vez** «¿Cómo quieres abrir este archivo?», con las dos. Lo que se elija con «Siempre» queda |
+| El usuario ya había elegido otra | Se queda la que eligió. WTerminal sale en «Abrir con» |
+| `.bat` y `.cmd` | Los abre siempre Windows en una consola: con WTerminal como [terminal predeterminada](terminal-predeterminada-el-traspaso-de-consolas.md), esa consola es una pestaña |
+
+- La pregunta la hace Windows cuando una extensión tiene varias aplicaciones
+  que la abren y el usuario no ha elegido ninguna. Ninguna aplicación puede
+  contestarla por él, y WTerminal no lo intenta.
+- «Elegirlas en Windows» (Ajustes) abre la página de WTerminal en Configuración ›
+  Aplicaciones › Aplicaciones predeterminadas
+  (`ms-settings:defaultapps?registeredAppUser=WTerminal`), donde se pueden poner
+  todas de una vez.
+- Apagar una extensión la deja como estaba, también si Windows ya preguntaba
+  antes por las aplicaciones que tenía.
+- **Si falta el ejecutable de WTerminal** (se borró a mano o se lo llevó un
+  antivirus), las demás aplicaciones siguen abriendo lo suyo. En las extensiones
+  sin una elección hecha, Windows puede seguir preguntando hasta que se elija
+  una con «Siempre».
+
+### Varias copias, actualizar y desinstalar
+
+- **Una copia que ya no existe.** Si los menús, las extensiones o «terminal»
+  apuntan a un ejecutable de WTerminal que ya no está (se movió o se borró el
+  portable), la copia que arranca los pone a su nombre. Lo de otra copia que
+  sigue existiendo no se toca.
+- **Actualizar.** Lo de fábrica se enciende una vez por versión
+  (`ExtrasDefaults`, ahora 8): quien tenía una anterior recibe solo lo nuevo, y
+  lo que apagó sigue apagado. La 8 quita «Abrir con WTerminal» de cualquier
+  archivo, que pasa a tener su casilla, y enciende la terminal predeterminada si
+  no se había elegido otra.
+- **Lo que hacían las versiones 1 a 6 de lo de fábrica.** Cambiaban el verbo
+  predeterminado, el «Abrir» y el icono de los tipos de archivo de otras
+  aplicaciones, y escribían la elección de «Abrir con». Al arrancar, WTerminal lo
+  devuelve todo a como estaba (`platform/windows_shell_legacy.rs`) y registra de
+  nuevo, con lo de esta página, lo que el usuario tenía encendido. Una elección
+  que el usuario haya hecho después no se toca.
+- **Desinstalar** lo quita todo, salvo lo que registró otra copia que sigue
+  existiendo.
+- «Nueva pestaña en la ventana abierta» es lo de fábrica para todo lo que llega
+  de fuera (`externalOpenTarget = "tab"`); con `window`, cada uno en su ventana.
+- Los accesos y los menús llevan solo el nombre del programa: «WTerminal».
+
+### Dónde está en el código
+
+| Archivo (`src-tauri/src/platform/`) | Qué lleva |
+|---|---|
+| `explorer_menus.rs` | Los menús de carpetas, discos y archivos, `wterminal://` y Win+R |
+| `script_associations.rs` | Las extensiones: sus verbos, «Abrir con» y el doble clic |
+| `windows_shell_extras.rs` | El acceso del buscador, lo de fábrica y su versión |
+| `windows_shell_legacy.rs`, `shell_startup_legacy.rs` | Deshacer lo que escribían las versiones anteriores |
+| `registry_hive.rs` | Leer y escribir el registro; las pruebas usan una rama aparte |
+| `shell_probe/` | Las pruebas en el [Explorador de verdad](../../desarrollo/pruebas/la-integracion-con-windows.md) |
 
 ---
 

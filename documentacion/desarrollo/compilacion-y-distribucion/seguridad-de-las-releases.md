@@ -36,6 +36,14 @@ actualizador. Los builders locales aceptan
 `~/.ssh/lterminal-release-signing` y, por compatibilidad con `Tools`,
 `~/.ssh/ltools-release-signing`.
 
+Ese job corre en el entorno `release` de GitHub, donde se puede exigir una
+aprobación y donde van las dos claves privadas. Las claves públicas y la
+identidad van en variables del repositorio. Al terminar certifica de qué commit
+y de qué ejecución salió cada archivo; cualquiera lo comprueba con
+`gh attestation verify <archivo> --repo Darkeiser003/Terminal`. Solo vale para
+lo compilado en GitHub, no para una release subida desde el PC. La lista de
+nombres está en [La suite GitHub](../pruebas/la-suite-github.md).
+
 En Windows las claves de una build local están en **una sola carpeta**, que
 se indica en cada build: `windows/build.ps1 -KeysDir <carpeta>` o, sin él,
 la pregunta del principio (Enter acepta la última usada, guardada en

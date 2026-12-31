@@ -10,7 +10,7 @@
 > versión Electron tenía en `#toolbar`. Los paneles de scripts, explorador,
 > proyectos y ajustes se añaden en las fases siguientes de la migración.
 
-*Svelte 5 · 904 líneas*
+*Svelte 5 · 994 líneas*
 
 ## Propiedades del componente
 
@@ -24,16 +24,16 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Relaciones
 
-**Usa:** [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/command-palette.ts`](../lib/command-palette.ts.md), [`src/lib/localization.ts`](../lib/localization.ts.md), [`src/lib/panels.svelte.ts`](../lib/panels.svelte.ts.md), [`src/lib/types.ts`](../lib/types.ts.md)
+**Usa:** [`src/components/BarItems.svelte`](BarItems.svelte.md), [`src/components/ControlFace.svelte`](ControlFace.svelte.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/command-palette.ts`](../lib/command-palette.ts.md), [`src/lib/keep-inside.ts`](../lib/keep-inside.ts.md), [`src/lib/localization.ts`](../lib/localization.ts.md), [`src/lib/panels.svelte.ts`](../lib/panels.svelte.ts.md), [`src/lib/skin-parts.ts`](../lib/skin-parts.ts.md), [`src/lib/types.ts`](../lib/types.ts.md)
 
 **Lo usan:** [`src/App.svelte`](../App.svelte.md), [`tests/ui/toolbar.js`](../../tests/ui/toolbar.js.md)
 
 ## Textos traducidos
 
-Usa 13 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 14 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`env.detecting` · `env.favorite` · `env.refresh` · `env.search` · `settings.languageAuto` · `toolbar.adminBadge` · `toolbar.adminBadgeHint` · `toolbar.deps` · `toolbar.environment` · `toolbar.language` · `toolbar.projects` · `toolbar.scripts` · `toolbar.settings`
+`env.detecting` · `env.favorite` · `env.refresh` · `env.search` · `palette.action.openRepl` · `settings.languageAuto` · `toolbar.adminBadge` · `toolbar.adminBadgeHint` · `toolbar.deps` · `toolbar.environment` · `toolbar.language` · `toolbar.projects` · `toolbar.scripts` · `toolbar.settings`
 
 </details>

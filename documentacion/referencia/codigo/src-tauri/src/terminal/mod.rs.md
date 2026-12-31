@@ -8,4 +8,4 @@
 
 > Dominio de terminales, PTY, sesiones y rutas de shells.
 
-*Rust · 20 líneas*
+*Rust · 21 líneas*

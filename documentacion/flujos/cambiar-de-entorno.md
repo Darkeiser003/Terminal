@@ -35,7 +35,7 @@
 ## Qué lo prueba
 
 - Rust: `spawn_cwd.rs` (la carpeta de arranque en cada combinación) y `tabs.rs` (la generación descarta salida vieja).
-- E2E: `full` (el recorrido de cada entorno detectado, uno tras otro, en la misma pestaña, en la etapa de compilar y en las suites `video` e `installer`) y `distribution-shells`.
+- E2E: `full` (el recorrido de cada entorno detectado, uno tras otro, en la misma pestaña, al compilar) y `distribution-shells` (sobre lo instalado, en la suite `installer`).
 
 ## Para profundizar
 

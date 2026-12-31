@@ -27,7 +27,9 @@
 
 use std::fs::File;
 
-use crate::app::open_contract::{AdoptRequest, PipeEndpoint};
+use crate::app::open_contract::AdoptRequest;
+#[cfg(windows)]
+use crate::app::open_contract::PipeEndpoint;
 use crate::environments::{Environment, ShellKind, Transport};
 
 /// `PTY_SIGNAL_RESIZE_WINDOW` de conpty: el código y luego ancho y alto,
@@ -174,6 +176,37 @@ pub fn wait_for_process(pid: u32) -> Option<i32> {
 
 #[cfg(not(windows))]
 pub fn wait_for_process(_pid: u32) -> Option<i32> {
+    None
+}
+
+/// La ruta del ejecutable de un proceso vivo.
+#[cfg(windows)]
+pub fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut buffer = vec![0u16; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: acceso mínimo, búfer propio con su tamaño y handle cerrado.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+    }
+    Some(String::from_utf16_lossy(&buffer[..size as usize]).into())
+}
+
+#[cfg(not(windows))]
+pub fn process_exe(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 

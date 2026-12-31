@@ -6,15 +6,15 @@
 
 `windows/build.ps1` termina con **Resumen de la build** (`Write-BuildSummary`):
 los archivos de `release/` con su tamaño, la carpeta desempaquetada, cada
-prueba ejecutada con su resultado y su duración (comprobaciones, smoke, E2E del
-desempaquetado y del portable y cada escenario de las suites) y las evidencias:
+prueba ejecutada con su resultado y su duración (comprobaciones, paquetes recién
+descargados, smoke, E2E y cada escenario de las suites) y las evidencias:
 informes E2E, vídeos, carpetas de capturas y logs. Las evidencias de la build
 quedan en `artifacts/builds/WTerminal-<versión>-<fecha>/` (`e2e-desempaquetado`,
-`e2e-portable` y `wterminal-main.log`, que antes se borraba con el temporal de
+`e2e-portable` si se pidió, `comprobaciones.log` y `wterminal-main.log`, que antes se borraba con el temporal de
 la build) y las de las suites en `artifacts/release-validation/…`, cada
-escenario con su carpeta `<id>-captures`. Con `-VideoTest` las tres formas de
-distribución dejan vídeo: el desempaquetado en la suite `video`, el portable en
-su E2E y lo instalado en la suite `installer`.
+escenario con su carpeta `<id>-captures`. Con `-VideoTest` cada forma de
+distribución deja vídeo: el desempaquetado en su recorrido completo, lo instalado en la prueba de shells de la
+suite `installer` y, si se pidió, el `.exe` único en su E2E.
 
 Si la compilación falla («La compilacion del binario fallo»), la build escribe
 antes las últimas 80 líneas de lo que dijo Tauri o Cargo

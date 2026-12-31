@@ -10,10 +10,9 @@
 > «cuando cambias algún ajuste, no ofrece guardarlo»).
 >
 > Se compara la huella de los ajustes al abrir Ajustes con la de al cerrarlo.
-> No cuenta lo que la app escribe sola (el tamaño de la terminal y el gestor
-> de archivos detectado), igual que `customized_preferences` en el backend.
+> No cuenta lo que la app escribe sola (el tamaño de la terminal), igual que `customized_preferences` en el backend.
 
-*TypeScript · 63 líneas*
+*TypeScript · 62 líneas*
 
 ## Lo que expone
 
@@ -30,7 +29,7 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`fileManagerId`, `viewportCols`, `viewportRows`
+`viewportCols`, `viewportRows`
 
 ## Relaciones
 

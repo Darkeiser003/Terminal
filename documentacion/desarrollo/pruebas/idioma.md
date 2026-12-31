@@ -23,4 +23,4 @@ presenta en la ventana mediante la ruta de recuperación `frontend_reveal`.
 
 ---
 
-[← La IA en las pruebas](la-ia-en-las-pruebas.md)
+[← La IA en las pruebas](la-ia-en-las-pruebas.md) · [La integración con Windows →](la-integracion-con-windows.md)

@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+use crate::app::profile_parts;
 use crate::environments::Environment;
 use crate::preferences::{
     self, FontFamily, Preferences, ThemePreset, FONT_FAMILIES, THEME_PRESETS,
@@ -76,6 +77,7 @@ pub fn tabs_create(
     state: State<'_, Arc<AppState>>,
     env_id: Option<String>,
     pane_count: Option<i64>,
+    cwd: Option<String>,
 ) -> Option<TabSummary> {
     let env = match env_id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => state.environment_by_id(id)?,
@@ -83,7 +85,10 @@ pub fn tabs_create(
     };
     // La pestaña nueva hereda el directorio de la que estaba en uso: abrir WSL
     // desde un cmd situado en C:\proyecto empieza en /mnt/c/proyecto.
-    let inherited = state.tabs.active_cwd();
+    // Una que se recupera (`saved_tabs`) trae la suya.
+    let inherited = cwd
+        .map(std::path::PathBuf::from)
+        .or_else(|| state.tabs.active_cwd());
     let pane_count = pane_count
         .and_then(|value| usize::try_from(value).ok())
         .filter(|value| (2..=4).contains(value))
@@ -93,6 +98,54 @@ pub fn tabs_create(
             .tabs
             .create_tab_with_panes(&app, &env, inherited.as_deref(), pane_count),
     )
+}
+
+/// La interfaz dice qué pestañas hay, para recuperarlas al volver a abrir.
+#[tauri::command(async)]
+pub fn tabs_remember(
+    state: State<'_, Arc<AppState>>,
+    tabs: Vec<crate::terminal::saved_tabs::ShownTab>,
+) {
+    crate::terminal::saved_tabs::remember(tabs, |id| state.tabs.saved_tab(id));
+}
+
+/// Las de la última vez que faltan por abrir. Solo la primera llamada las trae.
+#[tauri::command]
+pub fn tabs_restoring() -> Option<crate::terminal::saved_tabs::Restoring> {
+    crate::terminal::saved_tabs::take()
+}
+
+/// Empieza o termina una orden en la pestaña.
+#[tauri::command]
+pub fn tabs_running(state: State<'_, Arc<AppState>>, tab_id: String, running: bool) {
+    state.tabs.set_running(&tab_id, running);
+}
+
+/// Si Windows dice que hay un lector de pantalla en marcha.
+#[tauri::command]
+pub fn screen_reader_active() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETSCREENREADER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let mut active = windows::core::BOOL(0);
+        // SAFETY: SPI_GETSCREENREADER escribe un BOOL en el puntero que se le da.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETSCREENREADER,
+                0,
+                Some((&raw mut active).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .is_ok()
+            && active.as_bool()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// `tabs:close`
@@ -130,13 +183,14 @@ pub fn frontend_ready(
 ) -> Result<bool, String> {
     let smoke_token = std::env::var("LTERMINAL_SMOKE_TOKEN").ok();
     if !state.tabs.exists(&tab_id) {
-        // La creación del PTY es asíncrona: que todavía no haya una sesión no
-        // es un error, pero una pestaña inexistente sí indica una carrera o un
-        // frontend desincronizado.
-        log_error!(
-            "Frontend preparado para una pestaña inexistente",
-            serde_json::json!({ "tabId": tab_id, "smokeToken": smoke_token })
-        );
+        let details = serde_json::json!({ "tabId": tab_id, "smokeToken": smoke_token });
+        // Cerrar una pestaña recién abierta se cruza con su aviso: es normal.
+        // Que nunca existiera indica un frontend desincronizado.
+        if state.tabs.was_opened(&tab_id) {
+            log_debug!("Frontend preparado para una pestaña ya cerrada", details);
+        } else {
+            log_error!("Frontend preparado para una pestaña inexistente", details);
+        }
         return Err("La pestaña ya no existe".into());
     }
     let session_ready = state.tabs.has_session(&tab_id);
@@ -156,6 +210,7 @@ pub fn frontend_ready(
             .show()
             .map_err(|error| format!("No se pudo mostrar la ventana inicial: {error}"))?;
         apply_initial_window_state(&window);
+        crate::app::startup::window_shown();
     } else {
         // Wine puede devolver BadWindow al hacer show/unmap de una ventana Tao
         // creada inicialmente oculta. El WebView ya se ha inicializado; la
@@ -206,6 +261,7 @@ pub fn frontend_reveal(app: AppHandle) -> Result<(), String> {
         .show()
         .map_err(|error| format!("No se pudo mostrar la ventana de recuperación: {error}"))?;
     apply_initial_window_state(&window);
+    crate::app::startup::window_shown();
     Ok(())
 }
 
@@ -215,6 +271,9 @@ pub fn frontend_reveal(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn pty_input(state: State<'_, Arc<AppState>>, tab_id: String, data: String) {
     if data.len() > MAX_PTY_INPUT_CHARS {
+        return;
+    }
+    if !state.tabs.accepts_input(&tab_id, &data) {
         return;
     }
     state.tabs.note_user_input(&tab_id, &data);
@@ -279,7 +338,7 @@ pub struct EnvironmentList {
 /// pintar, y su resultado llega después por `envs-updated`.
 #[tauri::command(async)]
 pub fn env_list(state: State<'_, Arc<AppState>>, tab_id: Option<String>) -> EnvironmentList {
-    let envs = state.environments();
+    let envs = state.inventory().envs;
     EnvironmentList {
         active_env_id: active_env_id(&state, tab_id.as_deref()),
         envs,
@@ -362,6 +421,7 @@ pub struct PreferencesPayload {
     pub preferences: Preferences,
     pub defaults: Preferences,
     pub themes: &'static Vec<ThemePreset>,
+    pub skins: Vec<crate::config::skins::SkinEntry>,
     pub fonts: &'static Vec<FontFamily>,
     pub languages: &'static Vec<i18n::Language>,
     pub catalog: i18n::CatalogPayload,
@@ -374,6 +434,7 @@ fn payload_for(prefs: Preferences) -> PreferencesPayload {
         preferences: prefs,
         defaults: Preferences::default(),
         themes: &THEME_PRESETS,
+        skins: crate::config::skins::list(),
         fonts: &FONT_FAMILIES,
         languages: &i18n::LANGUAGES,
     }
@@ -404,7 +465,7 @@ pub fn settings_save(
     log_debug!("Preferencias escritas; regenerando banners y ayuda");
     state.tabs.refresh_all_banner_files();
     state.tabs.refresh_all_help_files();
-    schedule_auto_profile();
+    schedule_auto_profile(Some(state.inner().clone()));
     log_debug!("Preferencias guardadas");
     Ok(payload_for(preferences::sanitize_preferences(
         &Value::Object(saved),
@@ -447,6 +508,7 @@ pub fn settings_reset(
     let saved = settings::save_settings(&patch).ok_or_else(|| {
         "No se pudieron restablecer las preferencias en settings.json".to_string()
     })?;
+    state.forget_install_actions();
     state.tabs.refresh_all_banner_files();
     state.tabs.refresh_all_help_files();
     log_info!(
@@ -458,12 +520,46 @@ pub fn settings_reset(
     )))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileTransferResult {
     pub ok: bool,
     pub error: Option<String>,
     pub preferences: Option<PreferencesPayload>,
+    /// Lo que no se pudo guardar o restaurar entero (20-12), sin que falle
+    /// todo: por ejemplo, los programas sin la comprobación de Dependencias.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Al importar: qué partes se restauraron.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub programs: Option<ProgramsOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<profile_parts::ProjectsRestore>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<profile_parts::LibraryRestore>,
+}
+
+impl ProfileTransferResult {
+    fn failed(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(error.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// Los programas de un perfil al importarlo: los que trae y, si ya se sabe
+/// (la comprobación de Dependencias), cuáles faltan aquí para instalarlos.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramsOutcome {
+    pub ids: Vec<String>,
+    /// `None`: sin la comprobación de Dependencias aún no se sabe.
+    pub missing: Option<Vec<crate::store_adopt::MissingAction>>,
+    pub unknown: Vec<String>,
 }
 
 fn valid_profile_path(path: &Path) -> bool {
@@ -484,6 +580,10 @@ fn valid_profile_path(path: &Path) -> bool {
 
 const PROFILE_BEGIN: &str = "WINSLIM_PROFILE_JSON_BEGIN";
 const PROFILE_END: &str = "WINSLIM_PROFILE_JSON_END";
+/// Con la Biblioteca dentro (hasta 8 MiB de scripts) un perfil pasa de 1 MiB.
+const PROFILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const PROFILE_EXTENSIONS_ERROR: &str =
+    "El perfil debe terminar en .wterminal-profile, .winslim-profile, .lterminal-profile, .sh o .ps1";
 
 fn profile_script(path: &Path, document: &str) -> Option<String> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -521,18 +621,20 @@ fn embedded_profile(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 
 fn read_profile_document(path: &Path) -> Result<Value, String> {
     if !valid_profile_path(path) {
-        return Err(
-            "El perfil debe terminar en .wterminal-profile, .winslim-profile, .lterminal-profile, .sh o .ps1".into(),
-        );
+        return Err(PROFILE_EXTENSIONS_ERROR.into());
+    }
+    let size = std::fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .len();
+    if size > PROFILE_MAX_BYTES {
+        return Err("El perfil supera 16 MiB".into());
     }
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    if bytes.len() > 1_048_576 {
-        return Err("El perfil supera 1 MiB".into());
-    }
     let bytes = embedded_profile(path, bytes)?;
     let document: Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("Perfil JSON inválido: {error}"))?;
-    if document.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+    let version = document.get("schemaVersion").and_then(Value::as_u64);
+    if !matches!(version, Some(1) | Some(profile_parts::SCHEMA_VERSION))
         || !matches!(
             document.get("application").and_then(Value::as_str),
             Some("wterminal") | Some("winslim-terminal")
@@ -543,28 +645,286 @@ fn read_profile_document(path: &Path) -> Result<Value, String> {
     Ok(document)
 }
 
+/// Lo que se restauró de un perfil.
+pub struct ProfileApplied {
+    pub preferences: Preferences,
+    pub parts: Vec<String>,
+    pub warnings: Vec<String>,
+    pub programs: Option<ProgramsOutcome>,
+    pub projects: Option<profile_parts::ProjectsRestore>,
+    pub library: Option<profile_parts::LibraryRestore>,
+}
+
+/// Los repositorios que hay aquí (descargados e importados), por nombre.
+fn local_repository_names() -> Vec<String> {
+    let mut names: Vec<String> =
+        crate::github::list_local_repositories(&crate::github::projects_folder())
+            .into_iter()
+            .map(|repository| repository.full_name)
+            .collect();
+    for imported in crate::github::list_imported_repositories() {
+        if !names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&imported.full_name))
+        {
+            names.push(imported.full_name);
+        }
+    }
+    names
+}
+
+fn settings_strings(settings: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
+    settings
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Lo instalado del catálogo, si se sabe: la lista completa de Dependencias,
+/// esperando como mucho `wait` a la comprobación de fondo.
+fn installed_programs(state: &AppState, wait: std::time::Duration) -> Option<Vec<String>> {
+    state.wait_for_install_prefetch(wait)?;
+    let actions = crate::commands_install::current_install_actions(state)?;
+    let probed = crate::commands_install::probed_install_ids(state.inventory().pkg_manager);
+    Some(profile_parts::clean_action_ids(
+        crate::store_adopt::installed_catalog_ids(&actions, &probed),
+    ))
+}
+
+/// Qué falta aquí de `ids`, si ya se sabe.
+fn programs_outcome(state: Option<&AppState>, ids: Vec<String>) -> ProgramsOutcome {
+    let Some(state) = state else {
+        return ProgramsOutcome {
+            ids,
+            missing: None,
+            unknown: Vec::new(),
+        };
+    };
+    let Some(actions) = state
+        .wait_for_install_prefetch(std::time::Duration::from_secs(30))
+        .and_then(|_| crate::commands_install::current_install_actions(state))
+    else {
+        return ProgramsOutcome {
+            ids,
+            missing: None,
+            unknown: Vec::new(),
+        };
+    };
+    let probed = crate::commands_install::probed_install_ids(state.inventory().pkg_manager);
+    let (missing, unknown) = crate::store_adopt::missing_actions(&ids, &actions, &probed);
+    ProgramsOutcome {
+        ids,
+        missing: Some(missing),
+        unknown,
+    }
+}
+
+/// Restaura de `document` las partes de `wanted` que trae (todas si no se
+/// dice). Los programas no se instalan aquí: se dice cuáles faltan y la
+/// interfaz ofrece instalarlos, a la vista.
+pub fn apply_profile(
+    document: &Value,
+    wanted: Option<&[String]>,
+    state: Option<&AppState>,
+) -> Result<ProfileApplied, String> {
+    let available = profile_parts::parts_in(document);
+    let parts: Vec<String> = available
+        .into_iter()
+        .filter(|part| match wanted {
+            Some(wanted) => wanted.iter().any(|item| item == part),
+            None => true,
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err("El perfil no trae ninguna de las partes elegidas.".into());
+    }
+    let has = |part: &str| parts.iter().any(|item| item == part);
+    let mut warnings = Vec::new();
+    // Los plugins primero: si fallan, no se ha cambiado nada más.
+    if has("plugins") {
+        if let Some(raw_plugins) = document.get("plugins") {
+            let bundle: Vec<crate::config::plugins::PluginTransfer> =
+                serde_json::from_value(raw_plugins.clone())
+                    .map_err(|error| format!("Plugins del perfil inválidos: {error}"))?;
+            crate::config::plugins::import_bundle(&bundle)?;
+        }
+    }
+    // El ajuste solo nombra el tema instalable: sin su archivo, en el otro
+    // equipo no se vería.
+    if has("settings") {
+        if let Some(skins) = document.get("skins").and_then(Value::as_array) {
+            crate::config::skins::import_bundle(skins)?;
+        }
+    }
+    let mut patch = serde_json::Map::new();
+    if has("settings") {
+        let current = settings::load_settings();
+        patch = profile_parts::settings_patch(
+            &current,
+            document.get("preferences").unwrap_or(&Value::Null),
+            &[],
+            |value| {
+                serde_json::to_value(preferences::sanitize_preferences(value))
+                    .unwrap_or(Value::Null)
+            },
+        );
+    }
+    let mut projects = None;
+    if has("projects") {
+        let part: profile_parts::ProjectsPart = document
+            .get("projects")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let current = settings::load_settings();
+        let (owners, repos, restore) = profile_parts::merge_projects(
+            &settings_strings(&current, "githubPinnedOwners"),
+            &settings_strings(&current, "githubPinnedRepos"),
+            &part,
+            &local_repository_names(),
+            crate::github::is_github_owner,
+            |repo| crate::github::parse_full_name(repo).map(|parsed| parsed.full_name),
+        );
+        patch.insert("githubPinnedOwners".into(), serde_json::json!(owners));
+        patch.insert("githubPinnedRepos".into(), serde_json::json!(repos));
+        projects = Some(restore);
+    }
+    if !patch.is_empty() && settings::save_settings(&patch).is_none() {
+        return Err("No se pudo guardar el perfil importado".into());
+    }
+    let mut library = None;
+    if has("library") {
+        let part: profile_parts::LibraryPart = document
+            .get("library")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let restore = profile_parts::restore_library(&crate::paths::default_scripts_dir(), &part);
+        if !restore.rejected.is_empty() {
+            warnings.push(format!(
+                "Scripts del perfil que no se pudieron guardar: {}",
+                restore.rejected.join(", ")
+            ));
+        }
+        library = Some(restore);
+    }
+    let programs = has("programs").then(|| {
+        let part: profile_parts::ProgramsPart = document
+            .get("programs")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        programs_outcome(state, profile_parts::clean_action_ids(part.installed))
+    });
+    log_info!(
+        "Perfil portable restaurado",
+        serde_json::json!({ "partes": parts, "avisos": warnings })
+    );
+    Ok(ProfileApplied {
+        preferences: preferences::current(),
+        parts,
+        warnings,
+        programs,
+        projects,
+        library,
+    })
+}
+
 /// Importa un perfil antes de crear la ventana. Lo usa tanto el comando de la
 /// interfaz como el script portable, de modo que ambos caminos tienen
 /// exactamente la misma validación y no hay una segunda lógica de instalación.
+/// Restaura todas las partes que trae; los programas que falten se ofrecen
+/// al abrir Ajustes › Perfiles portables e importar de nuevo.
 pub fn import_profile_file(path: &Path) -> Result<Preferences, String> {
     let document = read_profile_document(path)?;
-    let sanitized =
-        preferences::sanitize_preferences(document.get("preferences").unwrap_or(&Value::Null));
-    let Value::Object(patch) = serde_json::to_value(&sanitized)
-        .map_err(|error| format!("No se pudo serializar el perfil: {error}"))?
-    else {
-        return Err("El perfil saneado no es un objeto".into());
+    let applied = apply_profile(&document, None, None)?;
+    // Sin ventana aún no se puede ofrecer instalar los programas que falten:
+    // quedan apuntados y la app abre Ajustes › Perfiles portables al arrancar
+    // con la lista (`profile_pending`).
+    if let Some(programs) = applied.programs.filter(|programs| !programs.ids.is_empty()) {
+        save_pending_programs(&path.to_string_lossy(), programs.ids);
+    }
+    Ok(applied.preferences)
+}
+
+/// Apunta los programas que la ventana tiene que ofrecer (los de un perfil) o
+/// instalar (los marcados en el instalador, sin perfil). Nada si no hay.
+pub fn save_pending_programs(profile: &str, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let pending = PendingPrograms {
+        profile: profile.to_string(),
+        ids,
     };
-    if let Some(raw_plugins) = document.get("plugins") {
-        let bundle: Vec<crate::config::plugins::PluginTransfer> =
-            serde_json::from_value(raw_plugins.clone())
-                .map_err(|error| format!("Plugins del perfil inválidos: {error}"))?;
-        crate::config::plugins::import_bundle(&bundle)?;
+    let target = pending_programs_path();
+    if let (Some(parent), Ok(json)) = (target.parent(), serde_json::to_string_pretty(&pending)) {
+        let _ = std::fs::create_dir_all(parent);
+        let _ = std::fs::write(&target, json);
     }
-    if settings::save_settings(&patch).is_none() {
-        return Err("No se pudo guardar el perfil importado".into());
+}
+
+/// Los programas de un perfil importado con `--import-profile` (el script
+/// portable), para ofrecerlos al abrir la ventana, o los marcados en el
+/// instalador (`profile` vacío), que se instalan solos.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPrograms {
+    pub profile: String,
+    pub ids: Vec<String>,
+}
+
+fn pending_programs_path() -> PathBuf {
+    crate::paths::USER_DATA_DIR.join("perfil-programas-pendientes.json")
+}
+
+/// Los programas pendientes de un perfil importado por el script, con lo que
+/// falta aquí si ya se sabe. Leerlos no los borra: eso lo hace
+/// `profile_pending_clear` cuando el usuario cierra la lista.
+#[tauri::command(async)]
+pub fn profile_pending(state: State<'_, Arc<AppState>>) -> Option<(String, ProgramsOutcome)> {
+    let text = std::fs::read_to_string(pending_programs_path()).ok()?;
+    let pending: PendingPrograms = serde_json::from_str(&text).ok()?;
+    let ids = profile_parts::clean_action_ids(pending.ids);
+    if ids.is_empty() {
+        return None;
     }
-    Ok(sanitized)
+    // Los del instalador se instalan solos: los lleva una sola ventana, y sin
+    // esperar a la detección (la cola mira cada uno justo antes de lanzarlo).
+    if pending.profile.is_empty() {
+        if !crate::app::startup::claim_installs() {
+            log_info!("Otra ventana está instalando lo elegido en el instalador");
+            return None;
+        }
+        let missing = Some(crate::packages::install_queue::queue_plan(&ids));
+        let outcome = ProgramsOutcome {
+            ids,
+            missing,
+            unknown: Vec::new(),
+        };
+        return Some((pending.profile, outcome));
+    }
+    Some((pending.profile, programs_outcome(Some(state.inner()), ids)))
+}
+
+#[tauri::command]
+pub fn profile_pending_clear() {
+    let _ = std::fs::remove_file(pending_programs_path());
+}
+
+/// Lo que le queda a la cola del instalador. Se apunta a cada paso: si
+/// WTerminal se cierra a medias, la próxima vez sigue por ahí.
+#[tauri::command]
+pub fn profile_pending_keep(ids: Vec<String>) {
+    let ids = profile_parts::clean_action_ids(ids);
+    if ids.is_empty() {
+        profile_pending_clear();
+    } else {
+        save_pending_programs("", ids);
+    }
 }
 
 /// Busca la opción usada por los scripts portables. Se mantiene aquí, junto a
@@ -580,28 +940,101 @@ pub fn profile_import_argument() -> Option<PathBuf> {
     None
 }
 
-/// Exporta preferencias saneadas como perfil JSON o como script reproducible.
-/// Los scripts informan explícitamente de lo que incluyen y excluyen: no se
-/// convierten en instaladores silenciosos ni transportan credenciales.
-#[tauri::command(async)]
-pub fn profile_export(path: String) -> ProfileTransferResult {
-    let target = Path::new(&path);
-    if !valid_profile_path(target) {
-        return ProfileTransferResult {
-            ok: false,
-            error: Some(
-                "El perfil debe terminar en .wterminal-profile, .winslim-profile, .lterminal-profile, .sh o .ps1"
+/// El documento de un perfil con las partes de `parts` (20-12). Los
+/// programas, si no se saben ahora, los del perfil que se reescribe.
+fn profile_document(
+    target: &Path,
+    parts: &[String],
+    state: Option<&AppState>,
+    wait: std::time::Duration,
+) -> (Value, Vec<String>) {
+    let current = preferences::current();
+    let mut warnings = Vec::new();
+    let mut written: Vec<String> = Vec::new();
+    let mut document = serde_json::json!({
+        "schemaVersion": profile_parts::SCHEMA_VERSION,
+        "application": "wterminal",
+    });
+    let has = |part: &str| parts.iter().any(|item| item == part);
+    if has("settings") {
+        let keys: Vec<String> = current
+            .profile_settings_keys
+            .split(',')
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+            .collect();
+        let all = serde_json::to_value(&current).unwrap_or(Value::Null);
+        document["preferences"] = profile_parts::settings_subset(all, &keys);
+        document["skins"] = serde_json::json!(crate::config::skins::export_bundle());
+        written.push("settings".into());
+    }
+    if has("plugins") {
+        document["plugins"] = serde_json::json!(crate::config::plugins::export_bundle());
+        written.push("plugins".into());
+    }
+    if has("programs") {
+        let installed = state
+            .and_then(|state| installed_programs(state, wait))
+            .or_else(|| {
+                read_profile_document(target)
+                    .ok()
+                    .and_then(|previous| previous.pointer("/programs/installed").cloned())
+                    .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+            });
+        match installed {
+            Some(installed) => {
+                document["programs"] =
+                    serde_json::json!(profile_parts::ProgramsPart { installed });
+                written.push("programs".into());
+            }
+            None => warnings.push(
+                "Programas: abre «Entorno y dependencias» y espera a que termine la comprobación; sin ella no se sabe qué tienes instalado. El resto del perfil se guardó."
                     .into(),
             ),
-            preferences: None,
-        };
+        }
     }
-    let document = serde_json::json!({
-        "schemaVersion": 1,
-        "application": "wterminal",
-        "preferences": preferences::current(),
-        "plugins": crate::config::plugins::export_bundle(),
-    });
+    if has("projects") {
+        let stored = settings::load_settings();
+        let part = profile_parts::ProjectsPart {
+            pinned_owners: settings_strings(&stored, "githubPinnedOwners"),
+            pinned_repos: settings_strings(&stored, "githubPinnedRepos"),
+            repositories: local_repository_names(),
+        };
+        document["projects"] = serde_json::json!(part);
+        written.push("projects".into());
+    }
+    if has("library") {
+        let part = profile_parts::collect_library(&crate::paths::default_scripts_dir());
+        if !part.skipped.is_empty() {
+            warnings.push(format!(
+                "Biblioteca: {} archivos no caben en el perfil (binarios, de más de 512 KiB o por encima de 8 MiB en total).",
+                part.skipped.len()
+            ));
+        }
+        document["library"] = serde_json::json!(part);
+        written.push("library".into());
+    }
+    document["parts"] = serde_json::json!(written);
+    (document, warnings)
+}
+
+/// Escribe el perfil en `target` con las partes elegidas (o las de
+/// `profileParts`). Lo usan «Exportar», «Guardar ahora», «Guardar en el
+/// perfil actual» y el perfil automático.
+pub fn export_profile_to(
+    target: &Path,
+    parts: Option<Vec<String>>,
+    state: Option<&AppState>,
+    wait: std::time::Duration,
+) -> ProfileTransferResult {
+    if !valid_profile_path(target) {
+        return ProfileTransferResult::failed(PROFILE_EXTENSIONS_ERROR);
+    }
+    let parts = profile_parts::parts_list(&parts.map_or_else(
+        || preferences::current().profile_parts,
+        |parts| parts.join(","),
+    ));
+    let (document, warnings) = profile_document(target, &parts, state, wait);
     let result = serde_json::to_string_pretty(&document)
         .map_err(|error| error.to_string())
         .and_then(|json| {
@@ -611,15 +1044,45 @@ pub fn profile_export(path: String) -> ProfileTransferResult {
     match result {
         Ok(()) => ProfileTransferResult {
             ok: true,
-            error: None,
-            preferences: None,
+            parts: profile_parts::parts_in(&document),
+            warnings,
+            ..ProfileTransferResult::default()
         },
-        Err(error) => ProfileTransferResult {
-            ok: false,
-            error: Some(error),
-            preferences: None,
-        },
+        Err(error) => ProfileTransferResult::failed(error),
     }
+}
+
+/// Exporta un perfil JSON o un script reproducible con las partes elegidas.
+/// Los scripts informan explícitamente de lo que incluyen y excluyen: no se
+/// convierten en instaladores silenciosos ni transportan credenciales.
+#[tauri::command(async)]
+pub fn profile_export(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    parts: Option<Vec<String>>,
+) -> ProfileTransferResult {
+    export_profile_to(
+        Path::new(&path),
+        parts,
+        Some(state.inner()),
+        std::time::Duration::from_secs(30),
+    )
+}
+
+/// Qué trae un perfil, sin restaurar nada: para elegir qué partes importar.
+#[tauri::command(async)]
+pub fn profile_inspect(path: String) -> Result<profile_parts::ProfileSummary, String> {
+    read_profile_document(Path::new(&path)).map(|document| profile_parts::summarize(&document))
+}
+
+/// Qué falta aquí de una lista de programas de un perfil (otra vez, tras
+/// abrir Dependencias si al importar aún no se sabía).
+#[tauri::command(async)]
+pub fn profile_missing_programs(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+) -> ProgramsOutcome {
+    programs_outcome(Some(state.inner()), profile_parts::clean_action_ids(ids))
 }
 
 /// La carpeta de los perfiles portables (17-11, Romen: «adecuar y centralizar
@@ -691,7 +1154,7 @@ pub struct ProfileStatus {
 /// Lo que la app escribe sola (documentacion/uso/configuracion/
 /// ajustes-que-no-se-editan-desde-la-interfaz.md): no cuenta como un ajuste
 /// propio que merezca un perfil.
-const SELF_WRITTEN_PREFERENCES: [&str; 3] = ["viewportCols", "viewportRows", "fileManagerId"];
+const SELF_WRITTEN_PREFERENCES: [&str; 2] = ["viewportCols", "viewportRows"];
 
 /// Si hay algún ajuste distinto del de fábrica, sin contar los que escribe
 /// la app sola.
@@ -746,19 +1209,20 @@ fn profile_file_name(dir: &Path, app_name: &str, extension: &str, date: &str) ->
 /// Ajustes): lo mismo que «Exportar perfil», en la carpeta de los perfiles y
 /// sin preguntar dónde.
 #[tauri::command(async)]
-pub fn profile_save_now() -> ProfileTransferResult {
+pub fn profile_save_now(state: State<'_, Arc<AppState>>) -> ProfileTransferResult {
     let dir = profiles_dir();
     if let Err(error) = std::fs::create_dir_all(&dir) {
-        return ProfileTransferResult {
-            ok: false,
-            error: Some(format!("{}: {error}", dir.display())),
-            preferences: None,
-        };
+        return ProfileTransferResult::failed(format!("{}: {error}", dir.display()));
     }
     let extension = if cfg!(windows) { "ps1" } else { "sh" };
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let date = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
     let target = profile_file_name(&dir, crate::identity::current().name, extension, &date);
-    let result = profile_export(target.to_string_lossy().into_owned());
+    let result = export_profile_to(
+        &target,
+        None,
+        Some(state.inner()),
+        std::time::Duration::from_secs(30),
+    );
     if result.ok {
         log_info!(
             "Perfil portable guardado en su carpeta",
@@ -787,8 +1251,10 @@ pub fn auto_profile_name() -> String {
 static AUTO_PROFILE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Tras guardar ajustes: si `profileAutoSave` está encendido y hay algo
-/// propio que guardar, reescribe el perfil automático (en segundo plano).
-pub fn schedule_auto_profile() {
+/// propio que guardar, reescribe el perfil automático (en segundo plano), con
+/// las partes de `profileParts`. Los programas, si la comprobación de
+/// Dependencias ya terminó; si no, los que ya tenía (no se espera a ella).
+pub fn schedule_auto_profile(state: Option<Arc<AppState>>) {
     use std::sync::atomic::Ordering;
     if cfg!(test) || !preferences::current().profile_auto_save {
         return;
@@ -813,11 +1279,12 @@ pub fn schedule_auto_profile() {
                 return;
             }
             let target = dir.join(auto_profile_name());
-            let result = profile_export(target.to_string_lossy().into_owned());
+            let result =
+                export_profile_to(&target, None, state.as_deref(), std::time::Duration::ZERO);
             if result.ok {
                 log_debug!(
                     "Perfil automático al día",
-                    serde_json::json!({ "path": target.to_string_lossy() })
+                    serde_json::json!({ "path": target.to_string_lossy(), "partes": result.parts })
                 );
             } else {
                 log_warn!(
@@ -833,17 +1300,21 @@ pub fn schedule_auto_profile() {
 /// acepta uno de esa carpeta: el frontend no puede hacer escribir en
 /// cualquier ruta.
 #[tauri::command(async)]
-pub fn profile_update(path: String) -> ProfileTransferResult {
+pub fn profile_update(state: State<'_, Arc<AppState>>, path: String) -> ProfileTransferResult {
     let dir = profiles_dir();
     let target = Path::new(&path);
     if !profile_inside(&dir, target) {
-        return ProfileTransferResult {
-            ok: false,
-            error: Some(format!("{path}: no es un perfil de {}", dir.display())),
-            preferences: None,
-        };
+        return ProfileTransferResult::failed(format!(
+            "{path}: no es un perfil de {}",
+            dir.display()
+        ));
     }
-    let result = profile_export(path.clone());
+    let result = export_profile_to(
+        target,
+        None,
+        Some(state.inner()),
+        std::time::Duration::from_secs(30),
+    );
     if result.ok {
         log_info!(
             "Perfil portable actualizado",
@@ -861,20 +1332,28 @@ fn profile_inside(dir: &Path, target: &Path) -> bool {
     target.is_file() && target.parent() == Some(dir.as_path())
 }
 
+/// Importa las partes elegidas de un perfil (todas las que trae si no se
+/// dice). Dice qué programas faltan para que la interfaz ofrezca instalarlos.
 #[tauri::command(async)]
-pub fn profile_import(path: String) -> ProfileTransferResult {
-    let target = Path::new(&path);
-    match import_profile_file(target) {
-        Ok(sanitized) => ProfileTransferResult {
+pub fn profile_import(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    parts: Option<Vec<String>>,
+) -> ProfileTransferResult {
+    let applied = read_profile_document(Path::new(&path))
+        .and_then(|document| apply_profile(&document, parts.as_deref(), Some(state.inner())));
+    match applied {
+        Ok(applied) => ProfileTransferResult {
             ok: true,
-            error: None,
-            preferences: Some(payload_for(sanitized)),
+            preferences: Some(payload_for(applied.preferences)),
+            warnings: applied.warnings,
+            parts: applied.parts,
+            programs: applied.programs,
+            projects: applied.projects,
+            library: applied.library,
+            ..ProfileTransferResult::default()
         },
-        Err(error) => ProfileTransferResult {
-            ok: false,
-            error: Some(error),
-            preferences: None,
-        },
+        Err(error) => ProfileTransferResult::failed(error),
     }
 }
 
@@ -906,6 +1385,9 @@ pub struct AppInfo {
     pub process_elevated: bool,
     /// Hilos de CPU y memoria total: deciden si se sugiere el modo de bajo consumo.
     pub cpu_threads: usize,
+    /// Gestores de archivos de este equipo que WTerminal conoce, para elegir
+    /// con cuál abrir carpetas (`fileManagerId`). En Windows y macOS, uno.
+    pub file_managers: Vec<crate::file_viewers::InstalledManager>,
     pub memory_gb: Option<f32>,
     /// NSudo está instalado y esta copia no puede abrirlo: se ofrece instalar
     /// gsudo (`environments::offer_gsudo`, `offerGsudo`).
@@ -917,6 +1399,9 @@ pub struct AppInfo {
     /// guía de primeros pasos sale sola como en un primer arranque real, que
     /// en las demás E2E no sale.
     pub e2e_first_steps: bool,
+    /// Una copia sin instalar que aún no ha preguntado qué hacer con Windows:
+    /// la guía del primer arranque lo ofrece (`first_run::choices`).
+    pub windows_choices: Option<crate::platform::first_run::WindowsChoices>,
     /// Solo en E2E (`LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS`, hasta 5 s): cada
     /// guardado de preferencias espera eso antes de mandarse, para probar lo
     /// que pasa con uno en vuelo al cerrar y volver a abrir Ajustes (build
@@ -976,6 +1461,10 @@ pub fn app_info(app: AppHandle) -> AppInfo {
                 .map(usize::from)
                 .unwrap_or(1)
         }),
+        file_managers: crate::file_viewers::file_manager_choices(std::env::consts::OS, &|cmd| {
+            crate::path_env::which(cmd).is_some()
+        })
+        .installed,
         memory_gb: crate::environments::ai::total_memory_gb(),
         nsudo_needs_gsudo: crate::environments::offer_gsudo(
             crate::platform::nsudo_path().is_some(),
@@ -985,7 +1474,8 @@ pub fn app_info(app: AppHandle) -> AppInfo {
         e2e_testing: std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
         e2e_first_steps: std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1")
             && std::env::var("LTERMINAL_E2E_FIRST_STEPS").as_deref() == Ok("1"),
-        e2e_settings_save_delay_ms: e2e_settings_save_delay_ms(
+        windows_choices: crate::platform::first_run::choices(),
+        e2e_settings_save_delay_ms: e2e_delay_ms(
             std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
             std::env::var("LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS")
                 .ok()
@@ -995,8 +1485,9 @@ pub fn app_info(app: AppHandle) -> AppInfo {
     }
 }
 
-/// El retraso de los guardados de preferencias que solo existe en E2E.
-fn e2e_settings_save_delay_ms(testing: bool, value: Option<&str>) -> u64 {
+/// Un retraso que solo existe en E2E: el de los guardados de preferencias y el
+/// del estado de la integración con Windows.
+pub(crate) fn e2e_delay_ms(testing: bool, value: Option<&str>) -> u64 {
     if !testing {
         return 0;
     }
@@ -1151,11 +1642,11 @@ mod tests {
     /// E2E, y con tope.
     #[test]
     fn el_retraso_de_guardar_ajustes_solo_existe_en_e2e() {
-        assert_eq!(e2e_settings_save_delay_ms(false, Some("1200")), 0);
-        assert_eq!(e2e_settings_save_delay_ms(true, Some("1200")), 1200);
-        assert_eq!(e2e_settings_save_delay_ms(true, Some(" 90000 ")), 5000);
-        assert_eq!(e2e_settings_save_delay_ms(true, Some("rápido")), 0);
-        assert_eq!(e2e_settings_save_delay_ms(true, None), 0);
+        assert_eq!(e2e_delay_ms(false, Some("1200")), 0);
+        assert_eq!(e2e_delay_ms(true, Some("1200")), 1200);
+        assert_eq!(e2e_delay_ms(true, Some(" 90000 ")), 5000);
+        assert_eq!(e2e_delay_ms(true, Some("rápido")), 0);
+        assert_eq!(e2e_delay_ms(true, None), 0);
     }
 
     #[test]

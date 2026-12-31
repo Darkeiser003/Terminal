@@ -11,13 +11,14 @@
 > Cuando hace falta ser administrador WTerminal se relanza con UAC:
 > «Reiniciar como administrador» en Ajustes, al arrancar si el usuario eligió
 > «Iniciar siempre como administrador», o Windows lo eleva si el usuario puso
-> la marca RUNASADMIN desde Ajustes. Para volver atrás, `run_unelevated`
-> relanza con el token del Explorador, que no está elevado. NSudo, que exige un proceso
-> padre elevado (sin él termina con -1), se abre a través de gsudo o del sudo
-> de Windows en modo «en línea» si están disponibles: piden el UAC y la shell
-> elevada queda dentro de la misma pestaña, sin elevar el resto de la app.
+> la marca RUNASADMIN desde Ajustes. Para volver atrás, `run_unelevated` le
+> pide al Explorador, que no está elevado, que abra la copia nueva. NSudo, que
+> exige un proceso padre elevado (sin él termina con -1), se abre a través de
+> gsudo o del sudo de Windows en modo «en línea» si están disponibles: piden el
+> UAC y la shell elevada queda dentro de la misma pestaña, sin elevar el resto
+> de la app.
 
-*Rust · 661 líneas*
+*Rust · 594 líneas*
 
 ## Lo que expone
 
@@ -34,8 +35,7 @@
 | `quote_windows_arg` | función | Un argumento de línea de órdenes de Windows con las reglas de `CommandLineToArgvW`: comillas si hace falta, y las barras invertidas que preceden a una comilla (o al cierre) se duplican. |
 | `run_elevated_wait` | función | Como [`run_elevated`], pero espera a que termine y devuelve su código: lo usa lo que tiene que saber el resultado (las consolas de administrador de la terminal predeterminada escriben en HKLM desde una copia elevada). |
 | `run_elevated` | función | Lanza `executable` con UAC («runas»). Vuelve en cuanto Windows lo arranca o el usuario cancela el aviso; un error en ese caso deja todo como estaba. |
-| `command_line` | función | Línea de órdenes para `CreateProcess*`: el ejecutable y sus argumentos, cada uno citado como lo lee `CommandLineToArgvW`. |
-| `run_unelevated` | función | Lanza `executable` SIN elevar aunque quien llama sea administrador. Un proceso elevado no puede soltar sus permisos y todo lo que lanza los hereda; la vía que da Windows es copiar el token de la shell del escritorio (el Explorador, que no está elevado) y crear el proceso con él. Si el Explorador también está elevado no hay sesión normal a la que volver. |
+| `run_unelevated` | función | Abre `executable` SIN elevar aunque quien llama sea administrador. Un proceso elevado no puede soltar sus permisos y todo lo que lanza los hereda: se le pide al Explorador del escritorio, que no lo está, con la automatización de la shell (`IShellDispatch2::ShellExecute`). Si el Explorador también es administrador no hay sesión normal a la que volver. |
 
 ## Relaciones
 
@@ -43,11 +43,12 @@
 
 ## Lo que garantizan sus pruebas
 
-6 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+7 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - El modo de sudo sale del registro y de que exista sudo exe
 - Los argumentos se citan como los lee windows
-- La linea de ordenes cita el ejecutable y cada argumento
+- Cada argumento de una orden se cita aparte
 - Sin elevar un ejecutable que no existe da error y no abre nada
+- El explorador abre sin elevar con sus argumentos y su carpeta
 - Gsudo fuera del path se busca donde lo deja cada instalacion
 - Sin la union current vale la version mas alta de su carpeta

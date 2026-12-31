@@ -10,7 +10,7 @@
 > bash: cada caso es un fallo real (build 22: Ubuntu sin contestar; Fedora 44
 > sin `awk`, donde ble.sh se quedaba en bucle).
 
-*JavaScript (Node) · 102 líneas · lo ejecuta `npm run test:e2e-shell-tools`*
+*JavaScript (Node) · 110 líneas · lo ejecuta `npm run test:e2e-shell-tools`*
 
 ## Funciones
 

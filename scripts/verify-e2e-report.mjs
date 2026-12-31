@@ -402,7 +402,7 @@ if (report.focusedScenario === 'maximized-tab-persistence') {
 if (report.focusedScenario === 'internal-configuration-commands') {
     const phases = new Set((report.phases ?? []).map((phase) => phase?.name));
     const commands = reportEvents.find((event) => event?.type === 'internal-configuration-commands');
-    const expected = [':shell current', ':panel list', ':theme list', ':font list', ':language list', ':terminal list', ':panes list'];
+    const expected = [':shell current', ':panel list', ':style list', ':theme list', ':font list', ':language list', ':terminal list', ':panes list'];
     if (phases.has('arranque de interfaz') && phases.has('comandos internos y shell')
         && commands?.skipped === true && commands.passed === false
         && JSON.stringify(commands.commands) === JSON.stringify(expected)
@@ -437,6 +437,7 @@ if (report.focusedScenario === 'external-open') {
     const contract = reportEvents.find((event) => event?.type === 'external-open');
     if (!phases.has('contrato público: abrir desde fuera y traspaso de consola')
         || !contract || contract.passed !== true || contract.ping !== 1 || !contract.openTab
+        || contract.together?.joined !== 2
         || !['contrato-open', 'contrato-traspaso', 'contrato-ajustes'].every((name) => captureNames.has(name))) {
         throw new Error('El E2E enfocado no verificó el contrato público (ping, open, URL y traspaso de consola).');
     }

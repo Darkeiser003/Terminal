@@ -25,11 +25,23 @@ Las métricas de rendimiento no significan lo mismo:
 | `terminal.resize` | ajuste de una terminal | layout/PTY resize |
 | `ipc.*` | llamada individual | contrato y backend |
 | `ui.panel.visible` | panel abierto y visible | estado/render |
+| `panel.load` | traer el código del panel, pintarlo y pedir sus datos | chunk/render/IPC |
 
 `sinceStartMs` responde “cuánto desde que empezó la interfaz” y `durationMs`
 responde “cuánto duró esta operación”; mezclarlos hace parecer lento un panel
 que solo se abrió después de un arranque largo. Para comparar pestañas hay que
 agrupar por `tabId` y no por el orden de líneas del log.
+
+### Lo que no entra en el arranque
+
+- **Los paneles.** `App.svelte::loadPanel` trae el código de Proyectos,
+  Biblioteca, Entorno y dependencias, Carpeta propia y Ajustes la primera vez
+  que se abren, y los conserva montados. Un `import` normal de uno de ellos lo
+  devolvería entero al arranque: lo impide `test-frontend-logic.mjs`.
+- **Los idiomas.** Los 15 catálogos van en el ejecutable, pero
+  `config/i18n.rs::catalog` solo lee el que se usa.
+- **Los textos sin uso.** `verify-i18n.mjs` falla si una clave no la nombra
+  nadie, ni entera ni por un prefijo que se completa en marcha.
 
 ---
 

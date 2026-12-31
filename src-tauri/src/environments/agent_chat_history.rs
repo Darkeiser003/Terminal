@@ -65,8 +65,11 @@ fn chat_path(dir: &Path, id: &str) -> PathBuf {
 }
 
 /// Escribe en un temporal y lo renombra: un cierre a mitad deja el archivo
-/// anterior entero.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// anterior entero. De uno en uno: dos hilos que guardan el mismo archivo
+/// comparten el temporal, y uno se quedaba sin él.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static WRITING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _writing = WRITING.lock();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -452,6 +455,26 @@ mod tests {
 
     fn chat(id: &str, updated: f64) -> Value {
         json!({ "id": id, "title": format!("Chat {id}"), "agentLabel": "Codex CLI", "createdAt": 1.0, "updatedAt": updated, "messages": [{ "role": "user", "text": "hola" }] })
+    }
+
+    #[test]
+    fn dos_guardados_a_la_vez_no_se_pisan_el_temporal() {
+        let dir = temp_dir("a-la-vez");
+        let path = dir.join("pestanas.json");
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    for round in 0..50 {
+                        let bytes = serde_json::to_vec(&vec![writer; 200 + round]).unwrap();
+                        write_atomic(path, &bytes).unwrap();
+                    }
+                });
+            }
+        });
+        serde_json::from_slice::<Vec<i32>>(&fs::read(&path).unwrap()).unwrap();
+        assert!(!dir.join("pestanas.json.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -11,7 +11,7 @@
 > el perfil `fast` de Cargo sigue siendo release sin LTO y la firma, con claves
 > de usar y tirar.
 
-*JavaScript (Node) · 149 líneas · lo ejecuta `npm run test:dev-test`*
+*JavaScript (Node) · 151 líneas · lo ejecuta `npm run test:dev-test`*
 
 ## Relaciones
 

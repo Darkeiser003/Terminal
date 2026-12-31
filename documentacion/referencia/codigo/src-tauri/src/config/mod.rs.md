@@ -8,4 +8,4 @@
 
 > Identidad, preferencias, rutas, migración e internacionalización.
 
-*Rust · 17 líneas*
+*Rust · 19 líneas*

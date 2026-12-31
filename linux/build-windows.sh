@@ -367,7 +367,8 @@ load_local_signing_material() {
         export LTERMINAL_SSH_UPDATE_IDENTITY="$LTERMINAL_SSH_SIGNING_IDENTITY"
     fi
     if [ -z "${LTERMINAL_SSH_UPDATE_PUBLIC_KEY:-}" ] && [ -r "$ssh_public_path" ]; then
-        export LTERMINAL_SSH_UPDATE_PUBLIC_KEY="$(tr -d '\r\n' < "$ssh_public_path")"
+        LTERMINAL_SSH_UPDATE_PUBLIC_KEY="$(tr -d '\r\n' < "$ssh_public_path")"
+        export LTERMINAL_SSH_UPDATE_PUBLIC_KEY
     fi
 }
 
@@ -389,7 +390,7 @@ ensure_mingw() {
 }
 
 ensure_target() {
-    if ! rustup target list --installed 2>/dev/null | grep -Fxq "$TARGET"; then
+    if ! grep -Fxq "$TARGET" < <(rustup target list --installed 2>/dev/null); then
         command -v rustup >/dev/null 2>&1 || fail "Falta rustup para instalar el target $TARGET."
         [ "$AUTO_INSTALL" -eq 1 ] || fail "Falta el target $TARGET; reintenta sin --no-install."
         rustup target add "$TARGET"
@@ -925,7 +926,7 @@ while IFS=$'\t' read -r source destination; do
     cp "$resource_source" "$RELEASE_DIR/$destination"
 done < <(node -e 'const fs=require("fs"); const resources=require("./src-tauri/tauri.conf.json").bundle?.resources ?? {}; for (const [source,destination] of Object.entries(resources)) process.stdout.write(`${source}\t${destination}\n`);')
 if command -v file >/dev/null 2>&1; then
-    file "$EXE" | grep -Eq 'PE32\+.*x86-64' || fail "$EXE no parece un ejecutable Windows x64."
+    grep -Eq 'PE32\+.*x86-64' < <(file "$EXE") || fail "$EXE no parece un ejecutable Windows x64."
 fi
 ok "Ejecutable Windows y recursos runtime verificados en $RELEASE_DIR"
 node "$PROJECT_ROOT/scripts/verify-release-artifacts.mjs" \

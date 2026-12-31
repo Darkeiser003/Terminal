@@ -27,4 +27,4 @@
 
 ---
 
-[← Complementos de shell (2 herramientas, 4 acciones)](complementos-de-shell-2-herramientas-4-acciones.md) · [Lenguajes (50 herramientas, 148 acciones) →](lenguajes-50-herramientas-148-acciones.md)
+[← Complementos de shell (2 herramientas, 4 acciones)](complementos-de-shell-2-herramientas-4-acciones.md) · [Lenguajes (56 herramientas, 166 acciones) →](lenguajes-56-herramientas-166-acciones.md)

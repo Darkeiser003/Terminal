@@ -1,30 +1,30 @@
 <script lang="ts">
-    // Integración con Windows (11-12, Romen): WTerminal como terminal del
-    // sistema. Abrir desde otros programas (`wterminal open`), abrir aquí como
-    // administrador, «terminal» en el buscador, las asociaciones de scripts
-    // (ejecutar no es editar: cada verbo por separado) y el sudo de Windows.
-    // La terminal predeterminada (13-12, Romen: «no podemos incluir funciones
-    // que funcionaran en una pequeña parte de los equipos solo»): solo sale
-    // cuando la parte del sistema (WinSlim) registró su servidor de traspaso
-    // (`wterminalReceives`); si no, Windows no deja elegir WTerminal y el
-    // bloque solo confundiría. Siempre está la orden `:default-terminal`. Lo del registro se aplica al momento y se lee
-    // de vuelta (`platform/windows_shell_extras.rs`); lo demás son
-    // preferencias del borrador de Ajustes. Las casillas que tocan el
-    // registro llevan «integration» en su data-testid: la prueba de «todas
-    // las casillas» no las toca.
+    // Integración con Windows: WTerminal como terminal del sistema. Abrir desde
+    // otros programas (`wterminal open`), abrir aquí como administrador,
+    // «terminal» en el buscador, las extensiones que ejecuta (cada verbo por
+    // separado y por grupos), la terminal predeterminada y el sudo de Windows.
+    // Lo del registro se aplica al momento y se lee de vuelta; lo demás son
+    // preferencias del borrador de Ajustes. Las casillas que tocan el registro
+    // llevan «integration» en su data-testid: la prueba de «todas las casillas»
+    // no las toca.
     import { app } from "../lib/appState.svelte";
     import * as api from "../lib/api";
     import type { DefaultTerminalHandoff, Preferences, WindowsIntegrationStatus, WindowsSudoStatus } from "../lib/types";
     import {
         ASSOCIATION_VERBS,
         associationChecked,
+        associationGroupItem,
+        associationGroupLabel,
         associationItem,
         associationLocked,
+        associationOpener,
         defaultTerminalLabel,
+        groupAssociations,
         parseRunCommands,
         templatePreview,
         type AssociationVerb,
     } from "../lib/windows-integration";
+    import type { ScriptAssociation } from "../lib/types";
 
     let {
         status,
@@ -45,17 +45,51 @@
     const runCommands = $derived(parseRunCommands(draft.scriptRunCommands ?? ""));
     const editorPreview = $derived(templatePreview(draft.associationEditor ?? "", "C:\\scripts\\ejemplo.py"));
 
-    async function setItem(item: string, enabled: boolean): Promise<void> {
+    /** Aplica una casilla. Si Windows no lo admite, vuelve a como estaba. */
+    async function setItem(item: string, box: HTMLInputElement): Promise<void> {
         if (busy) return;
         busy = item;
         message = "";
+        const enabled = box.checked;
         try {
             onstatus(await api.setWindowsIntegrationItem(item, enabled));
             message = app.t("settings.windowsIntegrationUpdated", "Integración de Windows actualizada para el usuario actual.");
         } catch (error) {
+            box.checked = !enabled;
             message = String(error);
         } finally {
             busy = null;
+        }
+    }
+
+    // Las extensiones, por grupos plegados; al buscar se abren los que casan.
+    let query = $state("");
+    let opened = $state<Record<string, boolean>>({});
+    let onlyActive = $state(false);
+    // Con la lista recortada no se ve el grupo entero.
+    const searching = $derived(query.trim() !== "" || onlyActive);
+    const groups = $derived(groupAssociations(
+        onlyActive ? extras.associations.filter((row) => ASSOCIATION_VERBS.some((verb) => associationChecked(row, verb))) : extras.associations,
+        query,
+        groupName,
+    ));
+
+    function groupName(group: string): string {
+        const [key, text] = associationGroupLabel(group);
+        return app.t(key, text);
+    }
+
+    function openerText(row: ScriptAssociation): string {
+        const opener = associationOpener(row);
+        return app.t("settings.assocOpener", "Doble clic: {opener}")
+            .replace("{opener}", typeof opener === "string" ? opener : app.t(opener[0], opener[1]));
+    }
+
+    async function openDefaultApps(): Promise<void> {
+        try {
+            await api.openDefaultAppsSettings();
+        } catch (error) {
+            message = String(error);
         }
     }
 
@@ -91,6 +125,8 @@
     // el registro y se lee de vuelta. «default-terminal-admin» pide el UAC.
     let handoff = $state<DefaultTerminalHandoff | null>(null);
     $effect(() => {
+        // Otra vez con cada cambio: el doble clic de .bat también la cambia.
+        void status;
         void api.defaultTerminalStatus().then((value) => (handoff = value)).catch(() => (handoff = null));
     });
 
@@ -108,22 +144,6 @@
         } catch (error) {
             message = String(error);
             handoff = await api.defaultTerminalStatus().catch(() => handoff);
-        } finally {
-            busy = null;
-        }
-    }
-
-    // El banner es una preferencia (se guarda con Ajustes) y además pone o
-    // quita al momento su paso en las shells, si el traspaso está encendido.
-    async function setHandoffBanner(enabled: boolean): Promise<void> {
-        draft.handoffBanner = enabled;
-        if (!handoff?.enabled || busy) return;
-        busy = "default-terminal-banner";
-        try {
-            onstatus(await api.setWindowsIntegrationItem("default-terminal-banner", enabled));
-            handoff = await api.defaultTerminalStatus();
-        } catch (error) {
-            message = String(error);
         } finally {
             busy = null;
         }
@@ -193,55 +213,125 @@
         <strong>{app.t("settings.explorerExtras", "Explorador y buscador")}</strong>
     </div>
     <label class="check">
-        <input type="checkbox" data-testid="settings-integration-admin-menu" checked={extras.adminMenu} disabled={busy !== null} onchange={(event) => setItem("admin-menu", event.currentTarget.checked)} />
+        <input type="checkbox" data-testid="settings-integration-menus" checked={status.contextMenuRegistered} disabled={busy !== null} onchange={(event) => setItem("menus", event.currentTarget)} />
+        <span><strong>{app.t("settings.windowsContext", "Menú «Abrir WTerminal aquí» en las carpetas, App Paths y protocolo wterminal://")}</strong></span>
+    </label>
+    <label class="check">
+        <input type="checkbox" data-testid="settings-integration-any-file" checked={extras.anyFile} disabled={busy !== null} onchange={(event) => setItem("any-file", event.currentTarget)} />
+        <span>
+            <strong>{app.t("integration.verbOpen", "Abrir con WTerminal")}</strong>
+            <small>{app.t("settings.anyFileHint", "En el menú de cualquier archivo, menos los programas, los accesos directos y las extensiones de abajo.")}</small>
+        </span>
+    </label>
+    <label class="check">
+        <input type="checkbox" data-testid="settings-integration-admin-menu" checked={extras.adminMenu} disabled={busy !== null} onchange={(event) => setItem("admin-menu", event.currentTarget)} />
         <span>
             <strong>{app.t("integration.verbAdmin", "Abrir WTerminal aquí como administrador")}</strong>
             <small>{app.t("settings.adminMenuHint", "En el menú de las carpetas, con el escudo: pide el UAC cada vez.")}</small>
         </span>
     </label>
     <label class="check">
-        <input type="checkbox" data-testid="settings-integration-search" checked={extras.search} disabled={busy !== null} onchange={(event) => setItem("search", event.currentTarget.checked)} />
+        <input type="checkbox" data-testid="settings-integration-search" checked={extras.search} disabled={busy !== null} onchange={(event) => setItem("search", event.currentTarget)} />
         <span>
-            <strong>{app.t("settings.searchIntegration", "Escribir «terminal» en el buscador abre WTerminal")}</strong>
+            <strong>{app.t("settings.searchIntegration", "«WTerminal» en el menú Inicio y «terminal» en Win+R")}</strong>
             <small>{app.t("settings.searchIntegrationHint", "Un acceso directo «WTerminal» en el menú Inicio (si la versión instalada no tiene ya el suyo) y terminal.exe en Win+R. Solo tu usuario.")}</small>
         </span>
     </label>
 
     <div class="heading">
-        <strong>{app.t("settings.scriptAssociations", "Asociaciones de scripts")}</strong>
-        <span>{app.t("settings.scriptAssociationsHint", "Ejecutar un script no es lo mismo que editarlo: cada verbo se enciende por separado. «Doble clic» hace que abrirlo lo ejecute en WTerminal.")}</span>
+        <strong>{app.t("settings.scriptAssociations", "Extensiones de la terminal")}</strong>
+        <span>{app.t("settings.scriptAssociationsHint", "Con «Ejecutar en WTerminal» sale en el menú del archivo y en «Abrir con». «Doble clic» lo propone para abrirlo: si el archivo ya tiene otra aplicación, Windows pregunta una vez y «Siempre» la cambia.")}</span>
     </div>
-    <table class="associations" data-testid="settings-integration-associations">
-        <thead>
-            <tr>
-                <th></th>
-                {#each ASSOCIATION_VERBS as verb (verb)}
-                    <th>{verbLabel(verb)}</th>
-                {/each}
-            </tr>
-        </thead>
-        <tbody>
-            {#each extras.associations as row (row.ext)}
-                <tr data-ext={row.ext}>
-                    <th scope="row"><code>.{row.ext}</code></th>
-                    {#each ASSOCIATION_VERBS as verb (verb)}
-                        {@const locked = associationLocked(row, verb)}
-                        <td>
-                            <input
-                                type="checkbox"
-                                data-testid={`settings-integration-assoc-${row.ext}-${verb}`}
-                                aria-label={`.${row.ext} · ${verbLabel(verb)}`}
-                                title={locked ? app.t("settings.assocLocked", "Elegiste otra aplicación en «Abrir con › Siempre»: Windows no deja cambiarla por programa.") : ""}
-                                checked={associationChecked(row, verb)}
-                                disabled={busy !== null || locked}
-                                onchange={(event) => setItem(associationItem(row.ext, verb), event.currentTarget.checked)}
-                            />
-                        </td>
-                    {/each}
-                </tr>
-            {/each}
-        </tbody>
-    </table>
+    <div class="association-tools">
+        <input
+            type="search"
+            spellcheck="false"
+            data-testid="settings-integration-assoc-search"
+            placeholder={app.t("settings.assocSearch", "Buscar una extensión o un lenguaje")}
+            aria-label={app.t("settings.assocSearch", "Buscar una extensión o un lenguaje")}
+            bind:value={query}
+        />
+        <label class="only-active">
+            <input type="checkbox" data-testid="settings-integration-assoc-active" bind:checked={onlyActive} />
+            {app.t("settings.assocOnlyActive", "Solo las activadas")}
+        </label>
+        <button
+            type="button"
+            class="secondary"
+            data-testid="settings-integration-default-apps"
+            title={app.t("settings.assocDefaultAppsHint", "Abre la ficha de WTerminal en Aplicaciones predeterminadas.")}
+            onclick={openDefaultApps}
+        >{app.t("settings.assocDefaultApps", "Elegirlas en Windows")}</button>
+    </div>
+    <div class="association-groups" data-testid="settings-integration-associations">
+        {#each groups as group (group.id)}
+            <details
+                data-testid={`settings-integration-assoc-group-${group.id}`}
+                bind:open={() => searching || (opened[group.id] ?? false), (open) => { if (!searching) opened[group.id] = open; }}
+            >
+                <summary>
+                    <span class="name">{app.t(group.label[0], group.label[1])}</span>
+                    <span class="count">{group.active}/{group.rows.length}</span>
+                    <span class="chevron" aria-hidden="true">›</span>
+                </summary>
+                <table class="associations">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            {#each ASSOCIATION_VERBS as verb (verb)}
+                                <th>{verbLabel(verb)}</th>
+                            {/each}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Al buscar no se ve el grupo entero: no se ofrece cambiarlo. -->
+                        {#if !searching}
+                            <tr class="whole">
+                                <th scope="row">{app.t("settings.assocGroupAll", "Todo el grupo")}</th>
+                                {#each ASSOCIATION_VERBS as verb (verb)}
+                                    <td>
+                                        <input
+                                            type="checkbox"
+                                            data-testid={`settings-integration-assoc-group-${group.id}-${verb}`}
+                                            aria-label={`${app.t(group.label[0], group.label[1])} · ${verbLabel(verb)}`}
+                                            checked={group.state[verb] === "all"}
+                                            indeterminate={group.state[verb] === "some"}
+                                            disabled={busy !== null}
+                                            onchange={(event) => setItem(associationGroupItem(group.id, verb), event.currentTarget)}
+                                        />
+                                    </td>
+                                {/each}
+                            </tr>
+                        {/if}
+                        {#each group.rows as row (row.ext)}
+                            <tr data-ext={row.ext} data-opener={row.opener}>
+                                <th scope="row">
+                                    <span><code>.{row.ext}</code> {row.name}</span>
+                                    <small>{openerText(row)}{#if row.missing}{" · "}<span class="missing">{app.t("settings.assocMissing", "falta {program}").replace("{program}", row.missing)}</span>{/if}</small>
+                                    {#if row.console}<small>{app.t("settings.assocLocked", "Los abre Windows en una consola: su doble clic es el de la terminal predeterminada.")}</small>{/if}
+                                </th>
+                                {#each ASSOCIATION_VERBS as verb (verb)}
+                                    {@const locked = associationLocked(row, verb)}
+                                    <td>
+                                        <input
+                                            type="checkbox"
+                                            data-testid={`settings-integration-assoc-${row.ext}-${verb}`}
+                                            aria-label={`.${row.ext} · ${verbLabel(verb)}`}
+                                            checked={associationChecked(row, verb)}
+                                            disabled={busy !== null || locked}
+                                            onchange={(event) => setItem(associationItem(row.ext, verb), event.currentTarget)}
+                                        />
+                                    </td>
+                                {/each}
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </details>
+        {:else}
+            <div class="field-hint">{app.t("settings.assocNone", "Ninguna extensión coincide.")}</div>
+        {/each}
+    </div>
     <label class="field">
         <span>{app.t("settings.associationEditor", "Orden de «Abrir con WTerminal» ({file} es la ruta; vacía: solo una pestaña en su carpeta)")}</span>
         <input type="text" data-testid="settings-association-editor" spellcheck="false" placeholder="edit {"{file}"}" bind:value={draft.associationEditor} />
@@ -284,13 +374,10 @@
                 </span>
             </label>
             <label class="check">
-                <input type="checkbox" data-testid="settings-integration-default-terminal-banner" checked={draft.handoffBanner} disabled={busy !== null || !draft.showSystemBanner} onchange={(event) => setHandoffBanner(event.currentTarget.checked)} />
+                <input type="checkbox" data-testid="settings-integration-default-terminal-banner" bind:checked={draft.handoffBanner} disabled={!draft.showSystemBanner} />
                 <span>
                     <strong>{app.t("settings.defaultTerminalBanner", "Banner de WTerminal en las shells traspasadas")}</strong>
-                    <small>{app.t("settings.defaultTerminalBannerHint", "cmd, PowerShell, bash, zsh, fish, WSL, Nushell…: lo imprime la shell al arrancar, como en una pestaña normal.")}</small>
-                    {#if handoff.enabled && handoff.bannerShells.length > 0}
-                        <small data-testid="settings-integration-default-terminal-banner-shells">{app.t("settings.defaultTerminalBannerShells", "Ahora en: {shells}.").replace("{shells}", handoff.bannerShells.join(", "))}</small>
-                    {/if}
+                    <small>{app.t("settings.defaultTerminalBannerHint", "Se escribe antes de que empiece la shell: cmd, PowerShell, Git Bash, Nushell, WSL…")}</small>
                 </span>
             </label>
         {/if}
@@ -348,13 +435,13 @@
     }
 
     .heading strong {
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .heading span,
     .field-hint {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .field-hint.warning {
@@ -374,12 +461,12 @@
     }
 
     .check strong {
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .check small {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .sub {
@@ -390,12 +477,12 @@
     }
 
     .sub strong {
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .sub small {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .field {
@@ -404,7 +491,7 @@
         flex-direction: column;
         gap: 5px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .field input,
@@ -419,7 +506,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .field input:focus,
@@ -430,26 +517,117 @@
         box-shadow: 0 0 0 2px var(--accent-soft);
     }
 
+    .association-tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .association-tools input {
+        flex: 1 1 200px;
+        box-sizing: border-box;
+        min-height: 30px;
+        padding: 5px 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface-alt);
+        color: var(--text);
+        font: inherit;
+        font-size: calc(11px * var(--letters, 1));
+    }
+
+    .association-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    details {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface-alt);
+        overflow: hidden;
+    }
+
+    summary {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 10px;
+        cursor: pointer;
+        list-style: none;
+        user-select: none;
+        font-size: calc(11px * var(--letters, 1));
+    }
+
+    summary::-webkit-details-marker {
+        display: none;
+    }
+
+    summary:hover {
+        background: var(--surface-hover);
+    }
+
+    summary .name {
+        flex: 1;
+        font-weight: 600;
+    }
+
+    .count,
+    .chevron,
+    .associations small {
+        color: var(--muted);
+        font-size: calc(11px * var(--letters, 1));
+    }
+
+    .chevron {
+        transition: transform 0.15s ease;
+    }
+
+    details[open] .chevron {
+        transform: rotate(90deg);
+    }
+
     .associations {
+        width: 100%;
         border-collapse: collapse;
-        font-size: 11px;
+        border-top: 1px solid var(--border);
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .associations th,
     .associations td {
-        padding: 3px 8px;
+        padding: 4px 8px;
         border-bottom: 1px solid var(--border);
         text-align: center;
     }
 
+    .associations tr:last-child > * {
+        border-bottom: 0;
+    }
+
     .associations thead th {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 600;
     }
 
     .associations tbody th {
+        width: 100%;
         text-align: left;
+        font-weight: 400;
+    }
+
+    .associations tbody th small {
+        display: block;
+    }
+
+    .associations .missing {
+        color: var(--warning);
+    }
+
+    .associations .whole {
+        background: var(--surface);
     }
 
     .update-row {
@@ -458,6 +636,15 @@
         gap: 8px;
     }
 
+    .only-active {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: calc(11px * var(--letters, 1));
+        cursor: pointer;
+    }
+
+    .association-tools button,
     .update-row button {
         padding: 5px 14px;
         border: 1px solid var(--border);
@@ -465,7 +652,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 </style>

@@ -6,6 +6,7 @@
 
 ```text
 proceso Tauri
+  ├─ take_turn: si otra WTerminal está abriendo su ventana, espera a que se vea
   ├─ configuración, rutas y estado compartido del backend
   ├─ App.svelte:onMount
   │   ├─ registra una sola vez los listeners Tauri

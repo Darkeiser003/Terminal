@@ -46,7 +46,7 @@
 
 **Usa:** [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/platform/linux/mod.rs`](../platform/linux/mod.rs.md)
+**Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/platform/linux/mod.rs`](../platform/linux/mod.rs.md)
 
 ## Lo que garantizan sus pruebas
 

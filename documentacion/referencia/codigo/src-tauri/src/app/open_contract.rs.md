@@ -25,7 +25,7 @@
 > - lo que se ejecuta se escribe en la pestaña, a la vista, como si lo
 >   tecleara el usuario.
 
-*Rust · 1593 líneas*
+*Rust · 1652 líneas*
 
 ## Lo que expone
 
@@ -45,6 +45,7 @@
 | `WindowTarget::resolve` | función | `Auto` resuelto con la preferencia (`tab` o `window`). |
 | `OpenRequest` | estructura | Una pestaña pedida desde fuera. Todos los campos son opcionales: sin ninguno se abre una pestaña con el entorno de fábrica. |
 | `OpenRequest::runs_something` | función | Lo que se va a ejecutar en la pestaña, si algo. |
+| `OpenRequest::resolve_paths` | función | Las rutas escritas en una terminal son de su carpeta, y la ventana que atiende la petición está en otra. |
 | `OpenRequest::validate` | función | Las reglas de una petición bien formada. |
 | `OpenRequest::to_cli_args` | función | La misma petición como argumentos de `wterminal`, para abrirla en otro proceso (ventana nueva o copia elevada). |
 | `PipeEndpoint` | enumeración | Un extremo de la consola traspasada: una tubería con nombre que WTerminal abre, o un handle que el sistema ya duplicó dentro del proceso de WTerminal (`DuplicateHandle`). |
@@ -63,6 +64,7 @@
 | `ControlResponse::exit_code` | función | El código de salida de la orden que la recibió. |
 | `IntegrationCli` | enumeración | Lo que se puede pedir sobre la integración desde la línea de órdenes. |
 | `Cli` | enumeración | Una orden de `wterminal` que no abre la ventana por sí misma (o que la abre con una petición). |
+| `absolute_path` | función | Una ruta como se ve desde `base`, sin `.` ni `..`. |
 | `parse_cli` | función | La orden de `wterminal`, si la línea lleva una (`None` es el arranque de siempre, con o sin los argumentos de prueba). |
 | `parse_url` | función | `wterminal://open?cwd=…&shell=…&title=…&window=…`. Una URL puede venir de una página web: nunca ejecuta nada ni eleva, así que `command`, `run`, `edit` y `admin` se ignoran (y lo dice el log de quien la atiende). |
 | `ignored_url_keys` | función | Los parámetros de una URL que se ignoran a propósito (para el log). |
@@ -80,11 +82,11 @@
 
 **Usa:** [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/platform/windows_integration.rs`](../platform/windows_integration.rs.md)
 
-**Lo usan:** [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/platform/windows/control_pipe.rs`](../platform/windows/control_pipe.rs.md), [`src-tauri/src/platform/windows_shell_extras.rs`](../platform/windows_shell_extras.rs.md), [`src-tauri/src/terminal/handoff.rs`](../terminal/handoff.rs.md)
+**Lo usan:** [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/platform/explorer_menus.rs`](../platform/explorer_menus.rs.md), [`src-tauri/src/platform/script_associations.rs`](../platform/script_associations.rs.md), [`src-tauri/src/platform/shell_probe/tests.rs`](../platform/shell_probe/tests.rs.md), [`src-tauri/src/platform/windows/control_pipe.rs`](../platform/windows/control_pipe.rs.md), [`src-tauri/src/terminal/handoff.rs`](../terminal/handoff.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-16 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+18 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - El arranque de siempre no es una orden
 - Open lee todas las opciones en las dos formas
@@ -92,6 +94,8 @@
 - Run y edit toman el archivo y los argumentos del script
 - Una peticion mal formada se rechaza con su motivo
 - Open path de los menus antiguos sigue valiendo
+- La raiz de un disco llega entera
+- Las rutas relativas son de la carpeta desde la que se escriben
 - Una url abre pestanas pero nunca ejecuta ni eleva
 - La peticion vuelve entera por la linea de ordenes
 - Las lineas json de la tuberia van y vuelven

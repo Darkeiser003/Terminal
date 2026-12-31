@@ -4,10 +4,25 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Claves y catálogos traducidos, textos que siguen en español y textos copiados del inglés.
 
-*JavaScript (Node) · 291 líneas · lo ejecuta `npm run check:i18n`*
+*JavaScript (Node) · 480 líneas · lo ejecuta `npm run check:i18n`*
 
 ## Funciones
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
+| `collectFallbacks` | función | — |
 | `walkRust` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/installer-strings.mjs`](installer-strings.mjs.md), [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)
+
+## Textos traducidos
+
+Usa 1 claves del catálogo (`src-tauri/locales/*.json`).
+
+<details><summary>Ver las claves</summary>
+
+`([^`
+
+</details>

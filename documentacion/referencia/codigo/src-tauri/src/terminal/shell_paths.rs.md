@@ -26,7 +26,7 @@
 
 **Usa:** [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md)
 
-**Lo usan:** [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/scripts/launch.rs`](../scripts/launch.rs.md), [`src-tauri/src/terminal/aliases.rs`](aliases.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md)
+**Lo usan:** [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/scripts/launch.rs`](../scripts/launch.rs.md), [`src-tauri/src/scripts/runners.rs`](../scripts/runners.rs.md), [`src-tauri/src/terminal/aliases.rs`](aliases.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md), [`src-tauri/src/terminal/spawn_cwd.rs`](spawn_cwd.rs.md)
 
 ## Lo que garantizan sus pruebas
 

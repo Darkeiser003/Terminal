@@ -13,17 +13,21 @@
     El script se relanza elevado si hace falta: Windows no deja que un proceso
     sin elevar pulse botones de una ventana elevada (UIPI). Avanza con «Intro»,
     que en cada página de NSIS es «Siguiente», «Instalar», «Desinstalar» o
-    «Terminar». No marca «Borrar los datos de la aplicación» al desinstalar.
+    «Terminar». No marca nada al desinstalar.
 
-    Entre las dos pasadas comprueba la página de componentes de punta a punta:
-    que la instalación deja `first-run.json` junto al ejecutable, que el primer
-    arranque lo aplica (la línea «Primer arranque: componentes del instalador
-    aplicados» en `%APPDATA%\wterminal\logs\main.log`; antes quita la marca
-    `first-run-applied.txt` de una instalación anterior), que el desinstalador
-    enseña sus casillas con los tamaños del informe
-    (`--wterminal-uninstall-report`; la de la carpeta propia, solo si es
-    borrable) y que al desinstalar se va `first-run.json`. Lo que falle queda
-    en `pages.json` y el script termina con error.
+    Entre las dos pasadas comprueba las páginas propias de punta a punta: que en
+    la de integración cada casilla se explica, que sin terminal predeterminada no
+    se ofrecen las consolas de administrador y que la que se quita no se aplica;
+    que en las de ajustes y programas salen todos (una captura por grupo), que la
+    fila señalada dice qué hace y cuántos programas van, que de un desplegable solo queda una opción y que lo marcado llega a
+    `first-run.json`, junto al ejecutable, y a los ajustes; que el primer
+    arranque lo aplica (la línea «Primer arranque: lo elegido,
+    aplicado» en su registro; se abre con sus datos en `-OutDir\datos`, no con
+    los del usuario), que el desinstalador
+    enseña cada apartado y cada programa del informe
+    (`--wterminal-uninstall-report`), sin marcar, y que al desinstalar se va
+    `first-run.json` y se queda la carpeta propia. Lo que falle queda en
+    `pages.json` y el script termina con error.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
@@ -63,29 +67,69 @@ public static class InstallerWindows {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
-    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hwnd, int index);
 
-    // Las casillas visibles de una página (botones con estilo BS_CHECKBOX o
-    // BS_AUTOCHECKBOX), con su texto entero: la del desinstalador lleva el
-    // tamaño y la ruta, más largos que los 256 caracteres de Title.
-    public static string[] CheckBoxes(IntPtr window) {
-        var found = new System.Collections.Generic.List<string>();
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+    public static IntPtr VisibleChild(IntPtr window, int id) {
+        IntPtr found = IntPtr.Zero;
         EnumChildWindows(window, (hwnd, l) => {
-            var cls = new StringBuilder(64); GetClassName(hwnd, cls, 64);
-            int kind = GetWindowLong(hwnd, -16) & 0xF;
-            if (IsWindowVisible(hwnd) && cls.ToString() == "Button" && (kind == 2 || kind == 3)) {
-                var b = new StringBuilder(2048); GetWindowText(hwnd, b, 2048); found.Add(b.ToString());
-            }
+            if (IsWindowVisible(hwnd) && GetDlgCtrlID(hwnd) == id) { found = hwnd; return false; }
             return true;
         }, IntPtr.Zero);
-        return found.ToArray();
+        return found;
+    }
+
+    // El árbol de componentes de NSIS de la página que se ve, si la hay.
+    public static IntPtr ComponentTree(IntPtr window) {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(window, (hwnd, l) => {
+            var cls = new StringBuilder(64); GetClassName(hwnd, cls, 64);
+            if (IsWindowVisible(hwnd) && cls.ToString() == "SysTreeView32") { found = hwnd; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    // Las filas del árbol, preguntadas al propio control: la automatización de
+    // interfaz ve el árbol de NSIS (un proceso de 32 bits) como un panel vacío.
+    // El texto se escribe en la memoria del asistente, con su TVITEMW de 32 bits.
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, UIntPtr size, uint type, uint protect);
+    [DllImport("kernel32.dll")] static extern bool VirtualFreeEx(IntPtr process, IntPtr address, UIntPtr size, uint type);
+    [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr process, IntPtr address, byte[] data, UIntPtr size, IntPtr written);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] data, UIntPtr size, IntPtr read);
+    public class TreeRow { public IntPtr Handle; public string Text; public int Check; public int Depth; }
+    public static TreeRow[] TreeRows(IntPtr tree) {
+        var rows = new System.Collections.Generic.List<TreeRow>();
+        uint pid; GetWindowThreadProcessId(tree, out pid);
+        IntPtr process = OpenProcess(0x38, false, pid);
+        if (process == IntPtr.Zero) return rows.ToArray();
+        IntPtr memory = VirtualAllocEx(process, IntPtr.Zero, (UIntPtr)1064, 0x3000, 4);
+        try { if (memory != IntPtr.Zero) Walk(tree, process, memory, SendMessage(tree, 0x110A, IntPtr.Zero, IntPtr.Zero), rows, 0); }
+        finally { VirtualFreeEx(process, memory, UIntPtr.Zero, 0x8000); CloseHandle(process); }
+        return rows.ToArray();
+    }
+    static void Walk(IntPtr tree, IntPtr process, IntPtr memory, IntPtr item, System.Collections.Generic.List<TreeRow> rows, int depth) {
+        for (; item != IntPtr.Zero; item = SendMessage(tree, 0x110A, (IntPtr)1, item)) {
+            var data = new byte[1064];
+            BitConverter.GetBytes(9).CopyTo(data, 0);                    // TVIF_TEXT | TVIF_STATE
+            BitConverter.GetBytes(item.ToInt32()).CopyTo(data, 4);
+            BitConverter.GetBytes(0xF000).CopyTo(data, 12);              // TVIS_STATEIMAGEMASK
+            BitConverter.GetBytes(memory.ToInt32() + 40).CopyTo(data, 16);
+            BitConverter.GetBytes(512).CopyTo(data, 20);
+            WriteProcessMemory(process, memory, data, (UIntPtr)1064, IntPtr.Zero);
+            SendMessage(tree, 0x113E, IntPtr.Zero, memory);
+            ReadProcessMemory(process, memory, data, (UIntPtr)1064, IntPtr.Zero);
+            string text = Encoding.Unicode.GetString(data, 40, 1024);
+            rows.Add(new TreeRow { Handle = item, Text = text.Substring(0, Math.Max(0, text.IndexOf('\0'))), Check = (BitConverter.ToInt32(data, 8) >> 12) & 15, Depth = depth });
+            Walk(tree, process, memory, SendMessage(tree, 0x110A, (IntPtr)4, item), rows, depth + 1);
+        }
     }
 
     public static IntPtr TopWindowOf(uint[] pids) {
@@ -97,7 +141,10 @@ public static class InstallerWindows {
         }, IntPtr.Zero);
         return found;
     }
-    public static string Title(IntPtr hwnd) { var b = new StringBuilder(256); GetWindowText(hwnd, b, 256); return b.ToString(); }
+    // WM_GETTEXT: GetWindowText no lee los controles de otro proceso.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] static extern IntPtr GetText(IntPtr hwnd, uint msg, IntPtr max, StringBuilder text);
+    public static string Title(IntPtr hwnd) { var b = new StringBuilder(1100); GetText(hwnd, 0x000D, (IntPtr)1100, b); return b.ToString(); }
+    public static string ClassName(IntPtr hwnd) { var b = new StringBuilder(64); GetClassName(hwnd, b, 64); return b.ToString(); }
 }
 '@
 
@@ -128,6 +175,17 @@ function Save-WindowCapture([IntPtr]$Window, [string]$Path) {
     $bitmap.Dispose()
 }
 
+# Un control de la página, que NSIS mete en un diálogo dentro del asistente.
+function Get-WizardControl([IntPtr]$Window, [int]$Id) {
+    return [InstallerWindows]::VisibleChild($Window, $Id)
+}
+
+# Marca o desmarca una fila: elegirla y la barra espaciadora, como a mano.
+function Switch-Component([IntPtr]$Tree, $Item) {
+    [void][InstallerWindows]::SendMessage($Tree, 0x110B, [IntPtr]9, $Item.Handle)
+    [void][InstallerWindows]::SendMessage($Tree, 0x0102, [IntPtr]32, [IntPtr]0)
+}
+
 # Pulsa el botón por defecto de la página (id 1 en NSIS: Siguiente, Instalar,
 # Desinstalar, Terminar) en cuanto está activo.
 function Push-NextButton([IntPtr]$Window) {
@@ -154,7 +212,10 @@ function Invoke-WizardCapture([string]$Exe, [string]$Arguments, [string]$Prefix,
     $lastSignature = ''
     $lastClick = Get-Date
     $deadline = (Get-Date).AddSeconds($PageTimeoutSeconds)
-    while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
+    # Trabajando tampoco puede estar para siempre: un asistente colgado con el
+    # botón apagado se da por fallo.
+    $limit = (Get-Date).AddSeconds(10 * $PageTimeoutSeconds)
+    while (-not $process.HasExited -and (Get-Date) -lt $deadline -and (Get-Date) -lt $limit) {
         Start-Sleep -Milliseconds 700
         $window = [InstallerWindows]::TopWindowOf((Get-ProcessTreeIds $process.Id))
         if ($window -eq [IntPtr]::Zero) { continue }
@@ -188,13 +249,64 @@ function Invoke-WizardCapture([string]$Exe, [string]$Arguments, [string]$Prefix,
         Start-Sleep -Milliseconds 400
         Save-WindowCapture $window $file
         Write-Host "Captura: $file"
-        foreach ($box in [InstallerWindows]::CheckBoxes($window)) {
-            Write-Host "Casilla: $box"
-            [void]$script:checkBoxes.Add([pscustomobject]@{ wizard = $Prefix; page = $page; text = $box })
+        $tree = [InstallerWindows]::ComponentTree($window)
+        if ($tree -ne [IntPtr]::Zero) {
+            $items = [InstallerWindows]::TreeRows($tree)
+            foreach ($item in $items) { [void]$script:components.Add([pscustomobject]@{ wizard = $Prefix; page = $page; text = $item.Text }) }
+            Write-Host "Componentes: $(($items | ForEach-Object { $_.Text }) -join ' | ')"
+            $picks = @($items | Where-Object { $Prefix -eq 'instalador' -and $_.Text -in $script:pickedProgram, $script:pickedOption })
+            foreach ($pick in $picks) { Switch-Component $tree $pick }
+            if ($picks) {
+                # 1043 es la explicación de la fila señalada; 1042, el título del
+                # recuadro, con la cuenta en la página de programas.
+                Start-Sleep -Milliseconds 300
+                $about = [InstallerWindows]::Title((Get-WizardControl $window 1043))
+                $count = [InstallerWindows]::Title((Get-WizardControl $window 1042))
+                Write-Host "Explicación de «$($picks[-1].Text)»: $about ($count)"
+                [void]$script:explained.Add([pscustomobject]@{ item = $picks[-1].Text; about = $about; count = $count })
+                if ($picks.Text -contains $script:pickedOption) { $script:afterPick = [InstallerWindows]::TreeRows($tree) }
+            }
+            if ($Prefix -eq 'instalador') {
+                # Una captura de cada grupo, abierto y con los demás cerrados.
+                $groups = @($items | Where-Object { $_.Depth -eq 0 })
+                for ($i = 0; $i -lt $groups.Count; $i++) {
+                    foreach ($group in $groups) { [void][InstallerWindows]::SendMessage($tree, 0x1102, [IntPtr]1, $group.Handle) }
+                    [void][InstallerWindows]::SendMessage($tree, 0x1102, [IntPtr]2, $groups[$i].Handle)
+                    [void][InstallerWindows]::SendMessage($tree, 0x110B, [IntPtr]5, $groups[$i].Handle)
+                    Start-Sleep -Milliseconds 150
+                    Save-WindowCapture $window ($file -replace '\.png$', ('-grupo-{0:00}.png' -f ($i + 1)))
+                }
+            }
+        }
+        # La integración: cuatro casillas con su texto (1200 a 1207). Se quita la
+        # del Explorador, y sin la terminal predeterminada no hay consolas de
+        # administrador.
+        $admin = Get-WizardControl $window 1206
+        $integration = $Prefix -eq 'instalador' -and $admin -ne [IntPtr]::Zero -and [InstallerWindows]::ClassName($admin) -eq 'Button'
+        if ($integration) {
+            $script:integration = @(1200..1207 | ForEach-Object { [InstallerWindows]::Title((Get-WizardControl $window $_)) })
+            $press = { param($id) [void][InstallerWindows]::SendMessage((Get-WizardControl $window $id), 0x00F5, [IntPtr]0, [IntPtr]0); Start-Sleep -Milliseconds 200 }
+            & $press 1204
+            $script:adminWithoutDefault = [InstallerWindows]::IsWindowEnabled($admin)
+            Save-WindowCapture $window ($file -replace '\.png$', '-sin-predeterminada.png')
+            & $press 1204
+            & $press 1202
+        }
+        # La página final (1203 es «Ejecutar WTerminal»): se desmarca, que además
+        # enseña el aviso, y la app la abre después este script con sus datos
+        # aparte.
+        $run = Get-WizardControl $window 1203
+        if ($Prefix -eq 'instalador' -and -not $integration -and $run -ne [IntPtr]::Zero) {
+            [void][InstallerWindows]::SendMessage($run, 0x00F5, [IntPtr]0, [IntPtr]0)
+            Start-Sleep -Milliseconds 300
+            Save-WindowCapture $window ($file -replace '\.png$', '-sin-abrir.png')
         }
         $deadline = (Get-Date).AddSeconds($PageTimeoutSeconds)
         if ($enabled) {
             [void](Push-NextButton $window)
+            # Un segundo Intro mientras el desinstalador mide las carpetas no
+            # puede saltarse «Qué se borra» ni dejarlo colgado.
+            if ($Prefix -eq 'desinstalador' -and $page -eq 1) { Start-Sleep -Milliseconds 100; [void](Push-NextButton $window) }
             $lastClick = Get-Date
         }
     }
@@ -202,7 +314,7 @@ function Invoke-WizardCapture([string]$Exe, [string]$Arguments, [string]$Prefix,
         # La última página («Terminar») no siempre acepta el clic simulado. Si el
         # trabajo ya está hecho (instalado o desinstalado), se captura como está
         # y se cierra el asistente; si no, es un fallo de verdad.
-        $finished = $Done -and (& $Done)
+        $finished = $enabled -and $Done -and (& $Done)
         if ($finished) {
             $window = [InstallerWindows]::TopWindowOf((Get-ProcessTreeIds $process.Id))
             if ($window -ne [IntPtr]::Zero) {
@@ -233,19 +345,25 @@ function Read-UninstallReport([string]$Path) {
     return $report
 }
 
-$script:checkBoxes = New-Object System.Collections.ArrayList
+$script:components = New-Object System.Collections.ArrayList
+# Se marca un programa que ya está en este equipo: WTerminal ve que no falta y
+# no instala nada. Sin ninguno de estos no se marca, y se dice.
+$candidates = [ordered]@{ 'winget-git' = @('Git Bash', 'git'); 'winget-python' = @('Python', 'python'); 'winget-go' = @('Go', 'go') }
+$pickedId = $candidates.Keys | Where-Object { Get-Command $candidates[$_][1] -CommandType Application -ErrorAction SilentlyContinue } | Select-Object -First 1
+$script:pickedProgram = if ($pickedId) { $candidates[$pickedId][0] } else { '' }
+# Y una letra de las del desplegable: su nombre es igual en todos los idiomas.
+$script:pickedOption = 'JetBrains Mono'
+$script:afterPick = @()
+$script:integration = @()
+$script:adminWithoutDefault = $true
+$script:explained = New-Object System.Collections.ArrayList
 $failures = New-Object System.Collections.Generic.List[string]
 
-# El primer arranque aplica first-run.json una vez por usuario: con la marca
-# de una instalación anterior (y las mismas casillas) no lo haría ni dejaría
-# su línea en el registro. Se quita para ver la página nueva aplicada.
-$appliedMarker = Join-Path $env:APPDATA 'wterminal\first-run-applied.txt'
-if (Test-Path -LiteralPath $appliedMarker) {
-    Remove-Item -LiteralPath $appliedMarker -Force
-    Write-Host "Marca anterior del primer arranque quitada: $appliedMarker"
-}
-$mainLog = Join-Path $env:APPDATA 'wterminal\logs\main.log'
-$logStart = if (Test-Path -LiteralPath $mainLog) { (Get-Item -LiteralPath $mainLog).Length } else { 0 }
+# La app se abre con sus datos en una carpeta aparte: ni usa los ajustes de quien
+# la prueba ni depende de si su primer arranque ya se aplicó.
+$dataDir = Join-Path $OutDir 'datos'
+Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue
+$mainLog = Join-Path $dataDir 'wterminal\logs\main.log'
 
 $installPages = Invoke-WizardCapture $Installer '' 'instalador' {
     $entry = Get-UninstallEntry
@@ -265,8 +383,17 @@ if (Test-Path -LiteralPath $firstRunFile) {
     try {
         $firstRun = Get-Content -LiteralPath $firstRunFile -Raw | ConvertFrom-Json
         Write-Host "first-run.json: version=$($firstRun.version) path=$($firstRun.path) explorer=$($firstRun.explorer)"
-        if ($firstRun.version -ne 1 -or $firstRun.path -isnot [bool] -or $firstRun.explorer -isnot [bool]) {
-            $failures.Add("first-run.json no tiene version 1 y las dos casillas: $(Get-Content -LiteralPath $firstRunFile -Raw)")
+        if ($firstRun.version -ne 1 -or $firstRun.path -isnot [bool] -or $firstRun.explorer -isnot [bool] -or $firstRun.settings.agentChat -isnot [bool]) {
+            $failures.Add("first-run.json no tiene version 1, la integración y los ajustes: $(Get-Content -LiteralPath $firstRunFile -Raw)")
+        }
+        if (-not $firstRun.path -or $firstRun.explorer -or -not $firstRun.defaultTerminal) {
+            $failures.Add("Se quitó solo la casilla del Explorador y first-run.json dice: $(Get-Content -LiteralPath $firstRunFile -Raw)")
+        }
+        if ((@($firstRun.install) -join ',') -ne "$pickedId") {
+            $failures.Add("Se marcó «$($script:pickedProgram)» y first-run.json dice «$(@($firstRun.install) -join ',')» y no «$pickedId».")
+        }
+        if ($firstRun.settings.terminalFontFamily -ne 'jetbrains' -or $firstRun.settings.themeId -ne 'silver') {
+            $failures.Add("Se eligió «$($script:pickedOption)» y first-run.json dice letra «$($firstRun.settings.terminalFontFamily)» y tema «$($firstRun.settings.themeId)».")
         }
     } catch {
         $failures.Add("first-run.json no es JSON: $($_.Exception.Message)")
@@ -275,34 +402,30 @@ if (Test-Path -LiteralPath $firstRunFile) {
     $failures.Add("No está $firstRunFile tras instalar con la interfaz.")
 }
 
-# El primer arranque (la página final abre la app) aplica lo elegido y lo
-# apunta en el registro. Si la app no se abrió, se abre aquí.
-$firstRunLine = 'Primer arranque: componentes del instalador aplicados'
+# El primer arranque aplica lo elegido y lo apunta en el registro.
+$firstRunLine = 'Primer arranque: lo elegido, aplicado'
 $firstRunSeen = $false
+$env:LTERMINAL_E2E_TESTING = '1'
+$env:LTERMINAL_E2E_APP_DATA_DIR = $dataDir
+# Sin esto cambiaba el PATH y CARGO_HOME del usuario por los de `datos` (27-12).
+$env:LTERMINAL_E2E_DISABLE_PATH_AUTO = '1'
+$app = Start-Process -FilePath $exe -PassThru
+Remove-Item Env:LTERMINAL_E2E_TESTING, Env:LTERMINAL_E2E_APP_DATA_DIR, Env:LTERMINAL_E2E_DISABLE_PATH_AUTO
 $deadline = (Get-Date).AddSeconds(90)
-$launched = $false
-while ((Get-Date) -lt $deadline) {
-    if (Test-Path -LiteralPath $mainLog) {
-        $stream = [System.IO.File]::Open($mainLog, 'Open', 'Read', 'ReadWrite')
-        try {
-            $from = if ($stream.Length -ge $logStart) { $logStart } else { 0 }
-            [void]$stream.Seek($from, 'Begin')
-            $text = (New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)).ReadToEnd()
-        } finally { $stream.Dispose() }
-        if ($text.Contains($firstRunLine)) { $firstRunSeen = $true; break }
-    }
-    if (-not $launched -and ((Get-Date) -gt $deadline.AddSeconds(-75)) -and -not (Get-Process wterminal -ErrorAction SilentlyContinue)) {
-        Write-Host "La app no se abrió al terminar: se abre $exe"
-        Start-Process -FilePath $exe | Out-Null
-        $launched = $true
-    }
+while (-not $firstRunSeen -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 500
+    if (-not (Test-Path -LiteralPath $mainLog)) { continue }
+    $stream = [System.IO.File]::Open($mainLog, 'Open', 'Read', 'ReadWrite')
+    try { $text = (New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+    $firstRunSeen = $text.Contains($firstRunLine)
 }
 if ($firstRunSeen) { Write-Host "Registro: «$firstRunLine»." }
 else { $failures.Add("En 90 s no apareció «$firstRunLine» en $mainLog.") }
+$savedFont = try { (Get-Content -LiteralPath (Join-Path $dataDir 'wterminal\settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json).terminalFontFamily } catch { "$_" }
+if ($savedFont -ne 'jetbrains') { $failures.Add("La letra elegida en el instalador no llegó a los ajustes: «$savedFont».") }
 
 # Cerrar la app antes de desinstalar.
-Get-Process wterminal -ErrorAction SilentlyContinue | Stop-Process -Force
+foreach ($id in (Get-ProcessTreeIds $app.Id)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
 
 # Lo que el desinstalador va a enseñar: el mismo informe que pide él.
@@ -312,7 +435,7 @@ $reportRun = Start-Process -FilePath $exe -ArgumentList @('--wterminal-uninstall
 $report = $null
 if ($reportRun.ExitCode -eq 0 -and (Test-Path -LiteralPath $reportFile)) {
     $report = Read-UninstallReport $reportFile
-    Write-Host "Informe: datos=$($report.data.label) carpeta propia=$($report.store.path) borrable=$($report.store.deletable) ($($report.store.label))"
+    Write-Host "Informe: datos=$($report.data.label) carpeta propia=$($report.store.path) borrable=$($report.store.deletable) programas=$($report.programs.count)"
 } else {
     $failures.Add("--wterminal-uninstall-report terminó con $($reportRun.ExitCode) y sin informe.")
 }
@@ -323,28 +446,71 @@ $uninstallPages = Invoke-WizardCapture $uninstaller "_?=$installDir" 'desinstala
     -not (Test-Path -LiteralPath (Join-Path $installDir 'wterminal.exe'))
 }
 
-# Las dos casillas del desinstalador, con sus tamaños: «Borrar los datos»
-# siempre, y «Borrar la carpeta propia» si el informe la da por borrable.
-$boxes = @($script:checkBoxes | Where-Object { $_.wizard -eq 'desinstalador' } | ForEach-Object { $_.text })
-$sized = '\(\d+(\.\d)? (B|KB|MB|GB|TB)\)'
+# Lo que ofrece cada asistente: en el instalador, los grupos y sus programas; en
+# el desinstalador, los datos con su tamaño y lo que diga el informe.
+$shown = @{}
+foreach ($wizard in 'instalador', 'desinstalador') {
+    $shown[$wizard] = @($script:components | Where-Object { $_.wizard -eq $wizard } | ForEach-Object { $_.text })
+}
+# Cada línea de las listas generadas es una fila; los nombres que no se traducen
+# se buscan uno a uno.
+$lists = Join-Path $PSScriptRoot '..\src-tauri\windows\installer'
+$declared = @(Get-Content -LiteralPath (Join-Path $lists 'settings.nsh'), (Join-Path $lists 'programs.nsh') -Encoding UTF8 | Where-Object { $_ -match '^\s+!insertmacro \$\{(DO|CHOICE|OPEN)\} .*"$' })
+if ($shown.instalador.Count -lt $declared.Count) { $failures.Add("La página de componentes enseña $($shown.instalador.Count) filas y las listas traen $($declared.Count).") }
+foreach ($line in $declared) {
+    # Nombre y explicación, las dos últimas cadenas.
+    $name = $line -replace '^.*? "([^"]+)" "(?:[^"]|\$\\")*"$', '$1'
+    if ($name -notmatch '\$\(' -and $shown.instalador -notcontains $name) { $failures.Add("La página de componentes no ofrece «$name».") }
+}
+if ($script:integration.Count -ne 8 -or $script:integration -contains '') { $failures.Add("La página de integración no explica sus cuatro casillas: $($script:integration -join ' | ')") }
+if ($script:adminWithoutDefault) { $failures.Add('Sin la terminal predeterminada se siguen ofreciendo las consolas de administrador.') }
+foreach ($told in $script:explained) {
+    if (-not $told.about -or $told.about -eq $told.item) { $failures.Add("«$($told.item)» no dice qué hace.") }
+    if ($told.item -eq $script:pickedProgram -and $told.count -notmatch ': 1$') { $failures.Add("Con un programa marcado, el recuadro dice «$($told.count)».") }
+}
+# De un desplegable solo queda marcada la opción elegida (casilla: 2 es marcada).
+$at = [Array]::FindIndex([object[]]$script:afterPick, [Predicate[object]] { param($row) $row.Text -eq $script:pickedOption })
+if ($at -lt 0) { $failures.Add("La página de componentes no ofrece «$($script:pickedOption)».") }
+else {
+    $first = $at; while ($first -gt 0 -and $script:afterPick[$first - 1].Depth -eq $script:afterPick[$at].Depth) { $first-- }
+    $last = $at; while ($last + 1 -lt $script:afterPick.Count -and $script:afterPick[$last + 1].Depth -eq $script:afterPick[$at].Depth) { $last++ }
+    $ticked = @($script:afterPick[$first..$last] | Where-Object { $_.Check -eq 2 } | ForEach-Object { $_.Text })
+    if (($ticked -join ',') -ne $script:pickedOption) { $failures.Add("Al elegir «$($script:pickedOption)» quedaron marcadas: $($ticked -join ', ').") }
+}
+foreach ($internal in 'EarlyChecks', 'WebView2', 'Install', '-Install') {
+    if ($shown.instalador -contains $internal) { $failures.Add("La página de componentes enseña la sección interna «$internal».") }
+}
+foreach ($internal in 'Uninstall', 'un.WTerminal', 'WTerminal') {
+    if ($shown.desinstalador -contains $internal) { $failures.Add("El desinstalador enseña la sección interna «$internal».") }
+}
 if ($report) {
-    $dataBox = @($boxes | Where-Object { $_.Contains("($($report.data.label))") })
-    if (-not $dataBox) { $failures.Add("No sale la casilla de los datos con su tamaño ($($report.data.label)). Casillas: $($boxes -join ' | ')") }
-    $storeBox = @($boxes | Where-Object { $_ -match $sized -and $report.store.path -and $_.Contains($report.store.path) })
-    if ($report.store.deletable -eq '1' -and -not $storeBox) {
-        $failures.Add("El informe da la carpeta propia por borrable y no sale su casilla con tamaño y ruta. Casillas: $($boxes -join ' | ')")
-    }
-    if ($report.store.deletable -ne '1' -and $storeBox) {
-        $failures.Add("Sale la casilla de la carpeta propia y el informe no la da por borrable: $($storeBox -join ' | ')")
+    $expected = @("($($report.data.label))") + @(if ($report.items) { $report.items.Values })
+    for ($i = 0; $i -lt [int]$report.programs.count; $i++) { $expected += $report.programs["label$i"] }
+    foreach ($text in $expected) {
+        # El tamaño puede cambiar entre los dos informes: se compara el nombre.
+        $name = if ($text.StartsWith('(')) { $text } else { $text -replace ' \([^()]*\)$', '' }
+        if (-not ($shown.desinstalador | Where-Object { $_.Contains($name) })) { $failures.Add("El desinstalador no ofrece «$text»: $($shown.desinstalador -join ' | ')") }
     }
     if ($report.store.deletable -ne '1') {
-        Write-Host "La carpeta propia ($($report.store.path)) no es borrable en este equipo: el desinstalador enseña solo la casilla de los datos."
+        Write-Host "La carpeta propia ($($report.store.path)) no es borrable en este equipo: el desinstalador no la ofrece."
+    } elseif (-not (Test-Path -LiteralPath $report.store.path)) {
+        $failures.Add("Sin marcar nada, desinstalar se llevó la carpeta propia: $($report.store.path).")
     }
 }
 
 # Con _?= el desinstalador no se borra a sí mismo: se quita la carpeta vacía.
 # first-run.json ya lo tiene que haber quitado el desinstalador.
 if (Test-Path -LiteralPath $firstRunFile) { $failures.Add("El desinstalador dejó $firstRunFile.") }
+# Nada del usuario puede apuntar a la carpeta borrada, tampoco con otra copia de
+# WTerminal registrada (el PATH, los menús, «Abrir con» y su ficha). MuiCache es
+# la lista de nombres que se guarda Windows.
+foreach ($key in 'HKCU\Environment', 'HKCU\Software\WTerminal', 'HKCU\Software\Classes') {
+    $place = ''
+    foreach ($line in (& reg.exe query $key /s /d /f $installDir 2>$null)) {
+        if ($line -match '^HKEY_') { $place = $line }
+        elseif ($line -match '^\s+\S' -and $place -notmatch 'MuiCache') { $failures.Add("El desinstalador dejó algo que apunta a $installDir en ${place}: $($line.Trim())") }
+    }
+}
 Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
 @{
     installer = $Installer
@@ -353,7 +519,7 @@ Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContin
     firstRun = $firstRun
     firstRunLogSeen = $firstRunSeen
     report = $report
-    checkBoxes = $script:checkBoxes
+    components = $script:components
     failures = $failures
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutDir 'pages.json') -Encoding UTF8
 Write-Host "Instalador: $installPages páginas; desinstalador: $uninstallPages páginas."

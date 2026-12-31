@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Fuentes permitidas de instalación.
 
-*JavaScript (Node) · 96 líneas · lo ejecuta `npm run check:install-sources`*
+*JavaScript (Node) · 98 líneas · lo ejecuta `npm run check:install-sources`*
 
 ## Funciones
 
@@ -12,3 +12,7 @@
 |---|---|---|
 | `errorText` | función | — |
 | `probe` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

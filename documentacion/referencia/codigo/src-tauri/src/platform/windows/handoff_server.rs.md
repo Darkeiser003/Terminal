@@ -15,8 +15,9 @@
 > Ese servidor es `wterminal.exe handoff-server` (COM añade `-Embedding`):
 > crea las dos tuberías VT, le pasa la consola a WTerminal con
 > `wterminal adopt --start` (con `signal` y `reference` heredados) y se las
-> devuelve a OpenConsole. No se queda en medio: en cuanto COM suelta el
-> objeto, el proceso termina.
+> devuelve a OpenConsole. Si el programa es una shell, escribe el banner en su
+> consola antes de que empiece (`handoff_banner`). No se queda en medio: en
+> cuanto COM suelta el objeto, el proceso termina.
 >
 > - Programas lanzados ocultos (`SW_HIDE`) no se traspasan.
 > - Una consola elevada solo va a una WTerminal elevada: COM arranca el
@@ -29,7 +30,7 @@
 > Las interfaces son las de microsoft/terminal (src/host/proxy, MIT); su
 > proxy COM es `WTerminalHandoffProxy.dll` (`src-tauri/handoff/`).
 
-*Rust · 504 líneas*
+*Rust · 551 líneas*
 
 ## Lo que expone
 
@@ -44,7 +45,7 @@
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/platform/default_terminal.rs`](../default_terminal.rs.md), [`src-tauri/src/platform/mod.rs`](../mod.rs.md), [`src-tauri/src/terminal/handoff.rs`](../../terminal/handoff.rs.md)
+**Usa:** [`src-tauri/src/platform/default_terminal.rs`](../default_terminal.rs.md), [`src-tauri/src/platform/handoff_banner.rs`](../handoff_banner.rs.md), [`src-tauri/src/platform/mod.rs`](../mod.rs.md), [`src-tauri/src/system/mod.rs`](../../system/mod.rs.md), [`src-tauri/src/terminal/handoff.rs`](../../terminal/handoff.rs.md)
 
 ## Lo que garantizan sus pruebas
 

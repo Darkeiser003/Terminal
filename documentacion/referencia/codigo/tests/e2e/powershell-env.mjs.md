@@ -25,4 +25,4 @@
 
 ## Relaciones
 
-**Lo usan:** [`scripts/prepare-e2e-shell-tools.mjs`](../../scripts/prepare-e2e-shell-tools.mjs.md), [`scripts/run-e2e-suite.mjs`](../../scripts/run-e2e-suite.mjs.md), [`scripts/test-installer.mjs`](../../scripts/test-installer.mjs.md), [`tests/e2e/smoke.mjs`](smoke.mjs.md)
+**Lo usan:** [`scripts/prepare-e2e-shell-tools.mjs`](../../scripts/prepare-e2e-shell-tools.mjs.md), [`scripts/run-e2e-suite.mjs`](../../scripts/run-e2e-suite.mjs.md), [`scripts/test-downloaded-packages.mjs`](../../scripts/test-downloaded-packages.mjs.md), [`scripts/test-installer.mjs`](../../scripts/test-installer.mjs.md), [`tests/e2e/smoke.mjs`](smoke.mjs.md)

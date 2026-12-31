@@ -32,7 +32,7 @@
 > permisos, antivirus), y mientras se copia la instalación sigue entera. Si
 > algo falla ahí, se limpia y no ha pasado nada.
 
-*Rust · 1657 líneas*
+*Rust · 1666 líneas*
 
 ## Lo que expone
 

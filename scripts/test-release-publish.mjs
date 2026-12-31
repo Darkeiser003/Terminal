@@ -49,10 +49,10 @@ try {
     const kernelRelease = process.platform === 'linux' ? osRelease() : '';
     const isWsl1 = /^4\.4\.0-.*-Microsoft$/i.test(kernelRelease);
     if (process.platform === 'linux' && !isWsl1) {
-        const sleepProbe = spawnSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' });
-        assert.equal(sleepProbe.status, 0, `No se pudo localizar sleep: ${sleepProbe.stderr}`);
-        await copyFile(await realpath(sleepProbe.stdout.trim()), destination);
-        const runningExecutable = spawn(destination, ['2'], { stdio: 'ignore' });
+        // Node y no `sleep`: el de Ubuntu 26.04 es un programa único para todas
+        // las utilidades y, copiado con otro nombre, no sabe cuál es.
+        await copyFile(await realpath(process.execPath), destination);
+        const runningExecutable = spawn(destination, ['-e', 'setTimeout(() => {}, 2000)'], { stdio: 'ignore' });
         await once(runningExecutable, 'spawn');
         const atomicWhileExecuting = run(source, destination);
         assert.equal(atomicWhileExecuting.status, 0,

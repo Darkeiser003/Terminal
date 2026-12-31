@@ -46,7 +46,7 @@
 
 | Carpeta | Qué hace | Archivos clave |
 |---|---|---|
-| `app/` | El puente con la ventana: los comandos IPC, el estado compartido, el control por IA y el contrato para abrir desde fuera. | `commands.rs`, `panel_commands.rs`, `state.rs`, `agent_control.rs`, `open_contract.rs`, `external_open.rs` |
+| `app/` | El puente con la ventana: los comandos IPC, el estado compartido, el control por IA y el contrato para abrir desde fuera. | `commands.rs`, `panel_commands.rs`, `state.rs`, `agent_control.rs`, `open_contract.rs`, `external_open.rs`, `run_rule.rs` |
 | `config/` | Ajustes (leer, validar, guardar), rutas, idioma, identidad por plataforma, carpeta propia de herramientas, programas (cmd, PowerShell, Git), migración. | `preferences.rs`, `settings.rs`, `paths.rs`, `i18n.rs`, `identity.rs`, `toolchain_store.rs`, `programs.rs` |
 | `terminal/` | Todo lo de una pestaña: PTY y ConPTY, la sesión y sus archivos (alias, ayuda, banner), la salida, la carpeta actual, órdenes internas, enlaces, marcas, traspaso de consolas. | `tabs.rs`, `pty.rs`, `session_files.rs`, `aliases.rs`, `stream.rs`, `current_dir.rs`, `internal_commands.rs`, `handoff.rs` |
 | `environments/` | Qué se puede abrir: shells, WSL, Docker, Android, lenguajes y REPL, las IA (chat, claves, historial, guía). | `mod.rs`, `wsl.rs`, `docker.rs`, `languages.rs`, `agent_chat.rs`, `agent_guide.rs`, `ai_keys.rs` |

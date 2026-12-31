@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::platform::traits::HostPlatform;
 
@@ -67,14 +67,34 @@ pub fn listing_unanswered() -> bool {
     LISTING_UNANSWERED.load(Ordering::Relaxed)
 }
 
-/// Si `wsl --list --online` no responde, se ofrecen al menos las distros
-/// oficiales de siempre en vez de un panel vacío.
+/// Las distros de `wsl --list --online` (29-12-2026): las que ofrece el
+/// instalador, que no puede preguntar, y el panel si esa lista no responde.
 #[rustfmt::skip]
-static FALLBACK_ONLINE: &[(&str, &str)] = &[
+pub static FALLBACK_ONLINE: &[(&str, &str)] = &[
     ("Ubuntu", "Ubuntu"),
+    ("Ubuntu-26.04", "Ubuntu 26.04 LTS"),
+    ("Ubuntu-24.04", "Ubuntu 24.04 LTS"),
+    ("Ubuntu-22.04", "Ubuntu 22.04 LTS"),
     ("Debian", "Debian GNU/Linux"),
+    ("FedoraLinux-45", "Fedora Linux 45"),
+    ("FedoraLinux-44", "Fedora Linux 44"),
+    ("archlinux", "Arch Linux"),
     ("kali-linux", "Kali Linux Rolling"),
     ("openSUSE-Tumbleweed", "openSUSE Tumbleweed"),
+    ("openSUSE-Leap-16.1", "openSUSE Leap 16.1"),
+    ("SUSE-Linux-Enterprise-16.1", "SUSE Linux Enterprise 16.1"),
+    ("SUSE-Linux-Enterprise-15-SP7", "SUSE Linux Enterprise 15 SP7"),
+    ("AlmaLinux-10", "AlmaLinux OS 10"),
+    ("AlmaLinux-9", "AlmaLinux OS 9"),
+    ("AlmaLinux-8", "AlmaLinux OS 8"),
+    ("AlmaLinux-Kitten-10", "AlmaLinux OS Kitten 10"),
+    ("RLCPlus-10", "Rocky Linux Plus 10 (CIQ)"),
+    ("RLCPlus-9", "Rocky Linux Plus 9 (CIQ)"),
+    ("OracleLinux_9_5", "Oracle Linux 9.5"),
+    ("OracleLinux_8_10", "Oracle Linux 8.10"),
+    ("OracleLinux_7_9", "Oracle Linux 7.9"),
+    ("AzureLinux-4", "Azure Linux 4"),
+    ("eLxr", "eLxr 12.12.0.0 GNU/Linux"),
 ];
 
 /// `wsl.exe` escribe en UTF-16LE, salvo algunas rutas de error que salen en
@@ -106,11 +126,83 @@ fn run_wsl(args: &[&str], timeout: Duration) -> Option<String> {
     Some(decode_wsl_output(&output.stdout).trim().to_string())
 }
 
+/// La versión de WSL (1 o 2) de una distro, leída de `wsl --list --verbose`
+/// («* Ubuntu    Stopped    1»). La cabecera va traducida según el sistema:
+/// no se busca, se reconoce la fila por el nombre y la versión por ser la
+/// última columna.
+pub fn distro_wsl_version(list_verbose: &str, distro: &str) -> Option<u8> {
+    list_verbose.lines().find_map(|line| {
+        let mut tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.first() == Some(&"*") {
+            tokens.remove(0);
+        }
+        let name = tokens.first()?.trim_start_matches('*');
+        if !name.eq_ignore_ascii_case(distro) || tokens.len() < 3 {
+            return None;
+        }
+        tokens
+            .last()?
+            .parse::<u8>()
+            .ok()
+            .filter(|v| *v == 1 || *v == 2)
+    })
+}
+
+/// Lo que se le dice a la pestaña de WSL que se abre (21-12).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslVirtualizationNotice {
+    pub issue: crate::virtualization::WslVirtualizationIssue,
+    pub distro: String,
+    pub wsl_version: Option<u8>,
+}
+
+/// Al abrir una pestaña de WSL (si el ajuste `checkWslVirtualization` está
+/// encendido): ¿hay algo que impida virtualizar? Con la plataforma de máquina
+/// virtual activada y sin virtualización por hardware, el hipervisor de
+/// Windows no arranca y WSL2 falla (la VM de pruebas, 21-12). `None` si no
+/// hay nada que decir o no se sabe. Fuera de Windows no hay nada que mirar.
+#[tauri::command]
+pub async fn wsl_virtualization_check(distro: String) -> Option<WslVirtualizationNotice> {
+    if !cfg!(windows) {
+        return None;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let version = run_wsl(&["--list", "--verbose"], Duration::from_secs(10))
+            .and_then(|text| distro_wsl_version(&text, &distro));
+        let issue = crate::virtualization::wsl_issue(
+            &crate::virtualization::detect(),
+            version.map(|v| v == 2),
+        )?;
+        Some(WslVirtualizationNotice {
+            issue,
+            distro,
+            wsl_version: version,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// La primera llamada a WSL tras arrancar el sistema puede tardar: el servicio
 /// se activa en ese momento. Se le da un empujón antes de dar por hecho que no
 /// está disponible.
 fn warm_wsl(timeout: Duration) -> bool {
     run_wsl(&["--status"], timeout).is_some() || run_wsl(&["--list", "--quiet"], timeout).is_some()
+}
+
+/// La lista cuando WSL ya ha contestado a otra cosa. Sin ninguna distribución,
+/// `wsl --list` acaba con error (`WSL_E_DEFAULT_DISTRO_NOT_FOUND`) aunque WSL
+/// esté activado: es una lista vacía. Tomarlo por «no hay WSL» dejaba el panel
+/// solo con «Activar WSL», sin una distribución que instalar. Sin respuesta en
+/// el plazo, en cambio, no se sabe.
+fn list_answer(output: Option<std::process::Output>) -> Option<String> {
+    let output = output?;
+    if !output.status.success() {
+        return Some(String::new());
+    }
+    Some(decode_wsl_output(&output.stdout).trim().to_string())
 }
 
 pub fn parse_installed_distros(output: &str) -> Vec<String> {
@@ -196,7 +288,7 @@ fn is_valid_distro_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledDistro {
     pub name: String,
@@ -227,6 +319,8 @@ pub struct InstalledDistro {
     /// «Exec format error»): por ejemplo, el `node` de Ubuntu 24 en WSL 1.
     /// Siguen en `tools`, pero no se ofrecen como REPL.
     pub unrunnable: Vec<String>,
+    /// La distro no ve la carpeta temporal de Windows bajo `/mnt`.
+    pub host_files_hidden: bool,
 }
 
 impl InstalledDistro {
@@ -242,6 +336,7 @@ impl InstalledDistro {
             listing_error: false,
             previous_inventory: false,
             unrunnable: Vec::new(),
+            host_files_hidden: false,
         }
     }
 
@@ -260,6 +355,7 @@ impl InstalledDistro {
             listing_error: false,
             previous_inventory: false,
             unrunnable: Vec::new(),
+            host_files_hidden: false,
         }
     }
 
@@ -273,22 +369,42 @@ impl InstalledDistro {
     }
 }
 
-/// El orden en el que se busca gestor de paquetes depende de la familia de la
-/// distro: en un Fedora con `apt` instalado a mano sigue mandando `dnf`.
-fn package_manager_order(distro_name: &str) -> [&'static str; 5] {
-    let lower = distro_name.to_lowercase();
-    let has = |needle: &str| lower.contains(needle);
-    if has("fedora") || has("alma") || has("oracle") || has("rhel") {
-        ["dnf", "apt", "pacman", "zypper", "apk"]
-    } else if has("arch") {
-        ["pacman", "apt", "dnf", "zypper", "apk"]
-    } else if has("suse") {
-        ["zypper", "apt", "dnf", "pacman", "apk"]
-    } else if has("alpine") {
-        ["apk", "apt", "dnf", "pacman", "zypper"]
+/// El gestor de la distro: el de la familia que declara su os-release (en
+/// un Fedora con `apt` instalado a mano sigue mandando `dnf`; Kali, Mint o
+/// una derivada que no conocemos dicen `ID_LIKE=debian`). Sin os-release se
+/// adivina la familia por el nombre. La tabla de gestores es la misma que en
+/// Linux nativo (`system_profile`), así que uno nuevo sirve en los dos.
+fn distro_package_manager(
+    distro_name: &str,
+    listing: &str,
+    commands: &HashSet<&str>,
+) -> Option<String> {
+    use crate::packages::system_profile::{choose_manager, os_family_ids, LINUX_MANAGERS};
+    let declared = listing
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(OS_MARKER))
+        .map(|ids| os_family_ids(&format!("ID_LIKE=\"{ids}\"")))
+        .unwrap_or_default();
+    let ids = if declared.is_empty() {
+        let lower = distro_name.to_lowercase();
+        let mut guessed: Vec<String> = LINUX_MANAGERS
+            .iter()
+            .flat_map(|manager| manager.families.iter())
+            .filter(|family| lower.contains(*family))
+            .map(|family| family.to_string())
+            .collect();
+        if ["alma", "oracle", "rocky"]
+            .iter()
+            .any(|name| lower.contains(name))
+        {
+            guessed.push("rhel".to_string());
+        }
+        guessed
     } else {
-        ["apt", "dnf", "pacman", "zypper", "apk"]
-    }
+        declared
+    };
+    choose_manager(&ids, |probe| commands.contains(probe), None)
+        .map(|manager| manager.id.to_string())
 }
 
 /// Carpetas de usuario donde la sonda busca intérpretes además del PATH:
@@ -380,7 +496,25 @@ for directory in ${PATH:-}; do
     emit_dir "$directory"
 done
 IFS="$old_ifs"
+( if [ -r /etc/os-release ]; then . /etc/os-release; elif [ -r /usr/lib/os-release ]; then . /usr/lib/os-release; fi; printf 'wterminal-os:%s %s\n' "${ID:-}" "${ID_LIKE:-}" )
 "#;
+
+/// La línea con `ID` e `ID_LIKE` de os-release que deja el inventario.
+const OS_MARKER: &str = "wterminal-os:";
+
+/// La login shell y, si la distro no ve la carpeta `$0` de Windows, el marcador.
+/// Cargar desde allí la preparación de la shell dejaba la pestaña en negro.
+const SHELL_PROBE: &str =
+    r#"printenv SHELL && { [ -d "$0" ] || echo wterminal-no-windows-drives; }"#;
+
+fn parse_shell_probe(answer: &str) -> (&str, bool) {
+    let mut lines = answer.lines().map(str::trim);
+    let shell = lines.next().unwrap_or_default();
+    (
+        shell,
+        lines.any(|line| line == "wterminal-no-windows-drives"),
+    )
+}
 
 /// Sondea una distro: una sonda rápida para el selector y, solo al abrir
 /// Dependencias, un inventario de ejecutables de todos los directorios
@@ -398,13 +532,15 @@ pub fn probe_distro(name: &str, detailed: bool) -> InstalledDistro {
     // distros a la vez). Con 3 s la sonda caducaba, la distro quedaba «sin
     // comprobar» y luego la pestaña funcionaba igual. Ya en caliente responde
     // en milisegundos; el reintento cubre una VM que arrancó justo al límite.
-    let shell_args = ["-d", name, "--exec", "printenv", "SHELL"];
-    let Some(shell_path) = run_wsl(&shell_args, FIRST_PROBE_TIMEOUT)
+    let host_dir = crate::shell_paths::to_wsl_path(&crate::paths::temp_dir().to_string_lossy());
+    let shell_args = ["-d", name, "--exec", "sh", "-c", SHELL_PROBE, &host_dir];
+    let Some(answer) = run_wsl(&shell_args, FIRST_PROBE_TIMEOUT)
         .or_else(|| run_wsl(&shell_args, RETRY_PROBE_TIMEOUT))
     else {
         return InstalledDistro::failed(name);
     };
 
+    let (shell_path, host_files_hidden) = parse_shell_probe(&answer);
     let raw_shell = shell_path
         .replace('\\', "/")
         .rsplit('/')
@@ -429,6 +565,7 @@ pub fn probe_distro(name: &str, detailed: bool) -> InstalledDistro {
             listing_error: false,
             previous_inventory: false,
             unrunnable: Vec::new(),
+            host_files_hidden,
         };
     }
 
@@ -456,6 +593,7 @@ pub fn probe_distro(name: &str, detailed: bool) -> InstalledDistro {
             listing_error: true,
             previous_inventory: false,
             unrunnable: Vec::new(),
+            host_files_hidden,
         };
     };
 
@@ -472,10 +610,7 @@ pub fn probe_distro(name: &str, detailed: bool) -> InstalledDistro {
             .map(|candidate| candidate.to_string())
             .collect(),
         shell,
-        package_manager: package_manager_order(name)
-            .iter()
-            .find(|candidate| commands.contains(**candidate))
-            .map(|found| found.to_string()),
+        package_manager: distro_package_manager(name, &listing, &commands),
         // Conserva las herramientas generales que usa el panel y añade todos
         // los ejecutables del catálogo de REPL que estén presentes. La lista
         // incluye PATH, rutas de usuario y gestores de versiones, por lo que
@@ -509,6 +644,7 @@ pub fn probe_distro(name: &str, detailed: bool) -> InstalledDistro {
         listing_error: false,
         previous_inventory: false,
         unrunnable,
+        host_files_hidden,
     }
 }
 
@@ -709,11 +845,69 @@ fn apply_last_good(
             distro.package_manager = previous.package_manager.clone();
             distro.tools = previous.tools.clone();
             distro.unrunnable = previous.unrunnable.clone();
+            // Con `listing_error` la sonda rápida sí contestó: vale la suya.
+            if distro.probe_error {
+                distro.host_files_hidden = previous.host_files_hidden;
+            }
             distro.previous_inventory = true;
         } else if distro.detailed {
             last_good.insert(key, distro.clone());
         }
     }
+}
+
+/// La última detección buena de cada distro, para la sesión siguiente: entrar
+/// en ellas tarda más de diez segundos y el selector se quedaba sin WSL.
+fn remembered_path() -> std::path::PathBuf {
+    crate::paths::user_data_dir().join("wsl-distros.json")
+}
+
+fn remember(installed: &[InstalledDistro], last_good: &HashMap<String, InstalledDistro>) {
+    let path = remembered_path();
+    let previous = std::fs::read_to_string(&path).unwrap_or_default();
+    let next = remembered_json(&previous, installed, last_good);
+    if next != previous {
+        let temporary = path.with_extension("json.tmp");
+        let _ = std::fs::write(&temporary, next).and_then(|()| std::fs::rename(&temporary, &path));
+    }
+}
+
+/// Las de esta sesión sobre las guardadas (la que hoy no respondió conserva lo
+/// suyo), sin las que ya no están instaladas.
+fn remembered_json(
+    previous: &str,
+    installed: &[InstalledDistro],
+    last_good: &HashMap<String, InstalledDistro>,
+) -> String {
+    let mut known: std::collections::BTreeMap<String, InstalledDistro> =
+        serde_json::from_str(previous).unwrap_or_default();
+    known.extend(last_good.clone());
+    known.retain(|key, _| {
+        installed
+            .iter()
+            .any(|distro| distro.name.to_lowercase() == *key)
+    });
+    serde_json::to_string(&known).unwrap_or_default()
+}
+
+/// Las distros instaladas ahora, con lo que se supo de ellas la última vez.
+/// Solo pide la lista de nombres, que no arranca nada.
+pub fn remembered_installed() -> Vec<InstalledDistro> {
+    let Ok(saved) = std::fs::read_to_string(remembered_path()) else {
+        return Vec::new();
+    };
+    let names = run_wsl(&["--list", "--quiet"], LISTING_TIMEOUT)
+        .map(|listing| parse_installed_distros(&listing))
+        .unwrap_or_default();
+    remembered_among(&saved, &names)
+}
+
+fn remembered_among(saved: &str, names: &[String]) -> Vec<InstalledDistro> {
+    let known: HashMap<String, InstalledDistro> = serde_json::from_str(saved).unwrap_or_default();
+    names
+        .iter()
+        .filter_map(|name| known.get(&name.to_lowercase()).cloned())
+        .collect()
 }
 
 /// Como `reset_cache`, salvo que la última detección sea detallada y de hace
@@ -767,7 +961,13 @@ pub fn get_wsl_context(options: ContextOptions) -> WslContext {
             let Some(mut fresh) = rebuilt else {
                 return WslContext::default();
             };
-            apply_last_good(&mut fresh, &mut LAST_GOOD.lock());
+            {
+                let mut last_good = LAST_GOOD.lock();
+                apply_last_good(&mut fresh, &mut last_good);
+                if options.details {
+                    remember(&fresh, &last_good);
+                }
+            }
             cache.installed = Some(InstalledCache {
                 at: Instant::now(),
                 detailed: options.details
@@ -829,7 +1029,10 @@ fn reusable_installed(cache: &CacheState, options: ContextOptions) -> Option<Vec
 fn rebuild_installed(cache: &CacheState, options: ContextOptions) -> Option<Vec<InstalledDistro>> {
     let mut listing = run_wsl(&["--list", "--quiet"], LISTING_TIMEOUT);
     if listing.is_none() && warm_wsl(Duration::from_secs(8)) {
-        listing = run_wsl(&["--list", "--quiet"], LISTING_TIMEOUT);
+        listing = list_answer(crate::platform::run_wsl(
+            &["--list", "--quiet"],
+            LISTING_TIMEOUT,
+        ));
     }
     let names = parse_installed_distros(&listing?);
     Some(rebuild_with_previous(
@@ -984,6 +1187,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn la_sonda_dice_si_la_distro_ve_los_discos_de_windows() {
+        assert_eq!(parse_shell_probe("/bin/bash"), ("/bin/bash", false));
+        assert_eq!(
+            parse_shell_probe("/usr/bin/fish\r\nwterminal-no-windows-drives"),
+            ("/usr/bin/fish", true)
+        );
+        // Los dos lados hablan de la misma marca.
+        assert!(SHELL_PROBE.contains("wterminal-no-windows-drives"));
+    }
+
+    #[test]
     fn una_distro_que_falla_conserva_su_ultima_deteccion_buena() {
         let good = |name: &str| InstalledDistro {
             shell: "ash".into(),
@@ -991,6 +1205,7 @@ mod tests {
             package_manager: Some("apk".into()),
             tools: vec!["python3".into(), "git".into()],
             detailed: true,
+            host_files_hidden: true,
             ..InstalledDistro::unprobed(name)
         };
         let mut last_good = HashMap::new();
@@ -1012,6 +1227,8 @@ mod tests {
         let alpine = &second[0];
         assert!(alpine.probe_error && alpine.previous_inventory);
         assert_eq!(alpine.shell, "ash");
+        // Sin respuesta vale lo último sabido; Debian sí dijo que los ve.
+        assert!(alpine.host_files_hidden && !second[1].host_files_hidden);
         assert_eq!(alpine.package_manager.as_deref(), Some("apk"));
         assert_eq!(alpine.tools, vec!["python3".to_string(), "git".to_string()]);
         assert!(second[1].listing_error && second[1].previous_inventory);
@@ -1181,6 +1398,19 @@ mod tests {
     }
 
     #[test]
+    fn la_version_de_cada_distro_sale_de_list_verbose() {
+        let text = "  NAME      STATE           VERSION\n* Ubuntu    Stopped         1\n  Debian    Running         2\n";
+        assert_eq!(distro_wsl_version(text, "Ubuntu"), Some(1));
+        assert_eq!(distro_wsl_version(text, "debian"), Some(2));
+        assert_eq!(distro_wsl_version(text, "kali-linux"), None);
+        // La cabecera, traducida o no, nunca es una distro.
+        assert_eq!(
+            distro_wsl_version("  NOMBRE  ESTADO  VERSIÓN\n", "NOMBRE"),
+            None
+        );
+    }
+
+    #[test]
     fn se_decodifica_la_salida_utf16_de_wsl() {
         assert_eq!(
             decode_wsl_output(&utf16le("Ubuntu\r\nDebian")),
@@ -1256,11 +1486,38 @@ mod tests {
 
     #[test]
     fn cada_familia_de_distro_busca_su_gestor_primero() {
-        assert_eq!(package_manager_order("Fedora-40")[0], "dnf");
-        assert_eq!(package_manager_order("Arch")[0], "pacman");
-        assert_eq!(package_manager_order("openSUSE-Tumbleweed")[0], "zypper");
-        assert_eq!(package_manager_order("Alpine-3.20")[0], "apk");
-        assert_eq!(package_manager_order("Ubuntu-22.04")[0], "apt");
+        // Todas tienen los gestores de todas: manda la familia.
+        let all: HashSet<&str> = ["apt", "dnf", "pacman", "zypper", "apk", "xbps-install"]
+            .into_iter()
+            .collect();
+        let pick = |name: &str, listing: &str| distro_package_manager(name, listing, &all);
+        // Sin os-release, por el nombre.
+        assert_eq!(pick("Fedora-40", "").as_deref(), Some("dnf"));
+        assert_eq!(pick("AlmaLinux-9", "").as_deref(), Some("dnf"));
+        assert_eq!(pick("Arch", "").as_deref(), Some("pacman"));
+        assert_eq!(pick("openSUSE-Tumbleweed", "").as_deref(), Some("zypper"));
+        assert_eq!(pick("Alpine-3.20", "").as_deref(), Some("apk"));
+        assert_eq!(pick("Ubuntu-22.04", "").as_deref(), Some("apt"));
+        // 21-12: con os-release manda lo que declara la distro, se llame como
+        // se llame: una importada con nombre propio, Kali, Void.
+        assert_eq!(
+            pick("MiDistro", "bash\nwterminal-os:kali debian\n").as_deref(),
+            Some("apt")
+        );
+        assert_eq!(
+            pick("Trabajo", "wterminal-os:cachyos arch\n").as_deref(),
+            Some("pacman")
+        );
+        assert_eq!(
+            pick("Ubuntu", "wterminal-os:void \n").as_deref(),
+            Some("xbps")
+        );
+        // Familia desconocida: el primero que exista.
+        let only_apk: HashSet<&str> = ["apk"].into_iter().collect();
+        assert_eq!(
+            distro_package_manager("Rara", "wterminal-os:rara \n", &only_apk).as_deref(),
+            Some("apk")
+        );
     }
 
     #[test]
@@ -1432,6 +1689,77 @@ mod tests {
         let online = fetch_online();
         assert_eq!(online.len(), FALLBACK_ONLINE.len());
         assert_eq!(online[0].name, "Ubuntu");
+    }
+
+    /// WSL activado y sin ninguna distribución: `wsl --list` acaba con error,
+    /// pero hay WSL y se ofrece instalar una.
+    #[cfg(windows)]
+    #[test]
+    fn sin_distribuciones_wsl_esta_disponible_y_vacio() {
+        use std::os::windows::process::ExitStatusExt;
+        let answer = |code: u32, text: &str| {
+            list_answer(Some(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code),
+                stdout: text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                stderr: Vec::new(),
+            }))
+        };
+        assert_eq!(
+            answer(u32::MAX, "No hay distribuciones").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            answer(0, "Ubuntu\r\nDebian").as_deref(),
+            Some("Ubuntu\r\nDebian")
+        );
+        assert_eq!(list_answer(None), None, "sin respuesta no se sabe");
+        let empty = crate::install_actions::wsl_actions(
+            Some(&WslContext {
+                available: true,
+                installed: Vec::new(),
+                online: vec![OnlineDistro {
+                    name: "Debian".into(),
+                    friendly_name: "Debian".into(),
+                }],
+            }),
+            &crate::i18n::Translator::new("es"),
+        );
+        assert!(empty.iter().any(|action| action.id == "wsl-distro-debian"));
+        assert!(empty.iter().all(|action| action.id != "wsl-install-base"));
+    }
+
+    #[test]
+    fn las_distros_se_recuerdan_para_la_sesion_siguiente_sin_ofrecer_las_quitadas() {
+        let distro = |name: &str, shell: &str| InstalledDistro {
+            shell: shell.into(),
+            detailed: true,
+            ..InstalledDistro::unprobed(name)
+        };
+        let good = |distros: &[InstalledDistro]| {
+            distros
+                .iter()
+                .map(|distro| (distro.name.to_lowercase(), distro.clone()))
+                .collect::<HashMap<_, _>>()
+        };
+        let first = [distro("Ubuntu", "zsh"), distro("Debian", "bash")];
+        let saved = remembered_json("", &first, &good(&first));
+        assert_eq!(
+            remembered_among(&saved, &["Ubuntu".into(), "Debian".into()]),
+            first
+        );
+        // Hoy Ubuntu no respondió y Debian ya no está.
+        let saved = remembered_json(
+            &saved,
+            &[InstalledDistro::failed("Ubuntu")],
+            &HashMap::new(),
+        );
+        assert_eq!(
+            remembered_among(&saved, &["Ubuntu".into(), "Debian".into(), "Alpine".into()]),
+            [distro("Ubuntu", "zsh")]
+        );
+        // Un archivo roto no ofrece nada, ni impide guardar el siguiente.
+        assert!(remembered_among("{roto", &["Ubuntu".into()]).is_empty());
+        assert_ne!(remembered_json("{roto", &first, &good(&first)), "{}");
     }
 
     #[test]

@@ -16,7 +16,9 @@ import { resolveSshKeygen } from './lib/ssh-signing.mjs';
 // Sin E2E no se compila; con E2E, el perfil rápido salvo que se pida otro.
 assert.equal(parseDevTestArgs(['--rust', 'wsl::tests']).build, 'none');
 // Poco sitio en el temporal y mucho junto a `target`: se va allí (25-11).
-assert.equal(roomyBase({ tempDir: 'C:/Temp', targetDir: 'E:/build/target', tempFree: 1.9, targetFree: 12 }), resolve('E:/build'));
+if (process.platform === 'win32') {
+    assert.equal(roomyBase({ tempDir: 'C:/Temp', targetDir: 'E:/build/target', tempFree: 1.9, targetFree: 12 }), resolve('E:/build'));
+}
 assert.equal(roomyBase({ tempDir: 'C:/Temp', targetDir: 'E:/build/target', tempFree: 6, targetFree: 12 }), null);
 assert.equal(roomyBase({ tempDir: 'C:/Temp', targetDir: 'E:/build/target', tempFree: 1.9, targetFree: 8 }), null);
 assert.equal(roomyBase({ tempDir: 'C:/Temp', targetDir: 'C:/build/target', tempFree: 1, targetFree: 1 }), null);

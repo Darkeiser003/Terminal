@@ -17,6 +17,7 @@
 //! Como el resto de la aplicación, estos alias solo escriben un comando normal:
 //! se ve lo que se ejecuta y se puede cancelar con Ctrl+C.
 
+use crate::alias_profiles::DOSKEY_REST;
 use crate::environments::{ShellKind, Transport};
 
 /// Nombres que estos alias ocupan: la inicialización los reserva para que
@@ -84,8 +85,21 @@ pub fn windows_manager_by_id(id: &str) -> Option<&'static WindowsManager> {
     WINDOWS_MANAGERS.iter().find(|manager| manager.id == id)
 }
 
+/// Cuándo vale un gestor que no es el de siempre. Los de los sistemas de
+/// solo lectura van primero, pero solo si el sistema lo es: un Fedora normal
+/// con rpm-ostree instalado sigue usando dnf.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    Always,
+    /// Arrancado desde una imagen ostree (Fedora Atomic, Bazzite…).
+    Ostree,
+    /// `/usr` (o la raíz) de solo lectura: ostree, SteamOS, MicroOS…
+    ReadOnly,
+}
+
 struct UnixManager {
     probe: &'static str,
+    guard: Guard,
     /// La operación necesita privilegios. Homebrew se rompe si se ejecuta con
     /// sudo, y dentro de muchos contenedores ya se es root.
     priv_needed: bool,
@@ -118,44 +132,104 @@ impl UnixManager {
 /// Orden de preferencia al detectar dentro de una shell Unix.
 #[rustfmt::skip]
 static UNIX_MANAGERS: &[UnixManager] = &[
-    UnixManager { probe: "apt", priv_needed: true,
+    // Con la raíz de solo lectura, Homebrew instala en el usuario sin capas ni
+    // reinicios; si no está, el gestor de imagen del sistema.
+    UnixManager { probe: "brew", guard: Guard::ReadOnly, priv_needed: false,
+        install: "brew install", update: "brew upgrade",
+        upgrade_all: "brew update && brew upgrade", uninstall: "brew uninstall", search: "brew search" },
+    UnixManager { probe: "rpm-ostree", guard: Guard::Ostree, priv_needed: true,
+        install: "rpm-ostree install -y --idempotent", update: "rpm-ostree upgrade",
+        upgrade_all: "rpm-ostree upgrade", uninstall: "rpm-ostree uninstall", search: "dnf search" },
+    UnixManager { probe: "transactional-update", guard: Guard::ReadOnly, priv_needed: true,
+        install: "transactional-update -n pkg install", update: "transactional-update -n up",
+        upgrade_all: "transactional-update -n dup", uninstall: "transactional-update -n pkg remove", search: "zypper search" },
+    UnixManager { probe: "apt", guard: Guard::Always, priv_needed: true,
         install: "apt install -y", update: "apt install -y --only-upgrade",
         upgrade_all: "apt update && __wsterm_priv apt upgrade -y",
         uninstall: "apt remove -y", search: "apt-cache search" },
-    UnixManager { probe: "dnf", priv_needed: true,
+    UnixManager { probe: "dnf", guard: Guard::Always, priv_needed: true,
         install: "dnf install -y", update: "dnf upgrade -y",
         upgrade_all: "dnf upgrade -y", uninstall: "dnf remove -y", search: "dnf search" },
-    UnixManager { probe: "pacman", priv_needed: true,
+    UnixManager { probe: "pacman", guard: Guard::Always, priv_needed: true,
         install: "pacman -S --noconfirm", update: "pacman -S --noconfirm",
         upgrade_all: "pacman -Syu --noconfirm", uninstall: "pacman -Rs --noconfirm", search: "pacman -Ss" },
-    UnixManager { probe: "zypper", priv_needed: true,
+    UnixManager { probe: "zypper", guard: Guard::Always, priv_needed: true,
         install: "zypper install -y", update: "zypper update -y",
         upgrade_all: "zypper update -y", uninstall: "zypper remove -y", search: "zypper search" },
-    UnixManager { probe: "apk", priv_needed: true,
+    UnixManager { probe: "apk", guard: Guard::Always, priv_needed: true,
         install: "apk add", update: "apk upgrade",
         upgrade_all: "apk update && __wsterm_priv apk upgrade",
         uninstall: "apk del", search: "apk search" },
-    UnixManager { probe: "brew", priv_needed: false,
+    UnixManager { probe: "yum", guard: Guard::Always, priv_needed: true,
+        install: "yum install -y", update: "yum update -y",
+        upgrade_all: "yum update -y", uninstall: "yum remove -y", search: "yum search" },
+    UnixManager { probe: "xbps-install", guard: Guard::Always, priv_needed: true,
+        install: "xbps-install -Sy", update: "xbps-install -Syu",
+        upgrade_all: "xbps-install -Syu", uninstall: "xbps-remove -Ry", search: "xbps-query -Rs" },
+    UnixManager { probe: "emerge", guard: Guard::Always, priv_needed: true,
+        install: "emerge --ask=n --noreplace", update: "emerge --ask=n -u",
+        upgrade_all: "emerge --sync && __wsterm_priv emerge --ask=n -uDN @world",
+        uninstall: "emerge --ask=n --depclean", search: "emerge --search" },
+    UnixManager { probe: "eopkg", guard: Guard::Always, priv_needed: true,
+        install: "eopkg install -y", update: "eopkg upgrade -y",
+        upgrade_all: "eopkg upgrade -y", uninstall: "eopkg remove -y", search: "eopkg search" },
+    UnixManager { probe: "brew", guard: Guard::Always, priv_needed: false,
         install: "brew install", update: "brew upgrade",
         upgrade_all: "brew update && brew upgrade", uninstall: "brew uninstall", search: "brew search" },
 ];
 
 const NO_MANAGER_MESSAGE: &str =
-    "No se detecto un gestor de paquetes compatible (apt, dnf, pacman, zypper, apk o brew).";
+    "No se detecto un gestor de paquetes compatible (apt, dnf, yum, pacman, zypper, apk, xbps, emerge, eopkg, rpm-ostree o brew).";
 const NO_WINDOWS_MANAGER_MESSAGE: &str =
     "No se detecto winget, Chocolatey ni Scoop. Instala App Installer desde Microsoft Store \
      o usa el panel Entorno y dependencias.";
 
 /// Envoltorio de privilegios: si ya se es root se ejecuta directo (contenedores
-/// y muchas distros WSL), si hay sudo se usa, y si no hay ninguna de las dos se
-/// explica en vez de fallar con un "command not found" opaco.
+/// y muchas distros WSL); si no, sudo, doas o run0, el primero que haya; y si
+/// no hay ninguno se explica en vez de fallar con un "command not found" opaco.
 const POSIX_PRIV: &str = "__wsterm_priv() { if [ \"$(id -u)\" = \"0\" ]; then \"$@\"; \
      elif command -v sudo >/dev/null 2>&1; then sudo \"$@\"; \
-     else echo 'Se necesitan privilegios de administrador y sudo no esta disponible.' >&2; return 1; fi; }";
+     elif command -v doas >/dev/null 2>&1; then doas \"$@\"; \
+     elif command -v run0 >/dev/null 2>&1; then run0 \"$@\"; \
+     else echo 'Se necesitan privilegios de administrador y no hay sudo, doas ni run0.' >&2; return 1; fi; }";
 
 const FISH_PRIV: &str = "function __wsterm_priv; if test (id -u) = 0; $argv; \
      else if command -v sudo >/dev/null 2>&1; sudo $argv; \
-     else; echo 'Se necesitan privilegios de administrador y sudo no esta disponible.' >&2; return 1; end; end";
+     else if command -v doas >/dev/null 2>&1; doas $argv; \
+     else if command -v run0 >/dev/null 2>&1; run0 $argv; \
+     else; echo 'Se necesitan privilegios de administrador y no hay sudo, doas ni run0.' >&2; return 1; end; end";
+
+/// ¿`/usr` (o la raíz, si no tiene montaje propio) es de solo lectura? Lo
+/// dice el último montaje de /proc/mounts, que es el vigente.
+const POSIX_READ_ONLY: &str = "__wsterm_ro() { awk '$2==\"/usr\"||$2==\"/\"{o[$2]=$4} END{x=(\"/usr\" in o)?o[\"/usr\"]:o[\"/\"]; exit !(x ~ /(^|,)ro(,|$)/)}' /proc/mounts 2>/dev/null; }";
+
+const FISH_READ_ONLY: &str = "function __wsterm_ro; awk '$2==\"/usr\"||$2==\"/\"{o[$2]=$4} END{x=(\"/usr\" in o)?o[\"/usr\"]:o[\"/\"]; exit !(x ~ /(^|,)ro(,|$)/)}' /proc/mounts 2>/dev/null; end";
+
+impl Guard {
+    fn posix(self) -> &'static str {
+        match self {
+            Guard::Always => "",
+            Guard::Ostree => "[ -e /run/ostree-booted ] && ",
+            Guard::ReadOnly => "__wsterm_ro && ",
+        }
+    }
+
+    fn fish(self) -> &'static str {
+        match self {
+            Guard::Always => "",
+            Guard::Ostree => "test -e /run/ostree-booted; and ",
+            Guard::ReadOnly => "__wsterm_ro; and ",
+        }
+    }
+
+    /// pwsh fuera de Windows: la marca de ostree basta para los dos.
+    fn powershell(self) -> &'static str {
+        match self {
+            Guard::Always => "",
+            Guard::Ostree | Guard::ReadOnly => "(Test-Path /run/ostree-booted) -and ",
+        }
+    }
+}
 
 fn posix_branches(action: Action, args: &str) -> String {
     UNIX_MANAGERS
@@ -167,7 +241,8 @@ fn posix_branches(action: Action, args: &str) -> String {
                 ""
             };
             format!(
-                "if command -v {} >/dev/null 2>&1; then {prefix}{} {args}",
+                "if {}command -v {} >/dev/null 2>&1; then {prefix}{} {args}",
+                manager.guard.posix(),
                 manager.probe,
                 manager.command(action)
             )
@@ -200,7 +275,8 @@ fn fish_branches(action: Action, args: &str) -> String {
                 .replace(" && __wsterm_priv ", "; and __wsterm_priv ")
                 .replace(" && ", "; and ");
             format!(
-                "if command -v {} >/dev/null 2>&1; {prefix}{command} {args}",
+                "if {}command -v {} >/dev/null 2>&1; {prefix}{command} {args}",
+                manager.guard.fish(),
                 manager.probe
             )
         })
@@ -222,6 +298,7 @@ const POSIX_INSTALL_GUARD: &str =
 fn unix_lines() -> Vec<String> {
     vec![
         POSIX_PRIV.to_string(),
+        POSIX_READ_ONLY.to_string(),
         format!(
             "install() {{ {POSIX_INSTALL_GUARD}{}; else echo '{NO_MANAGER_MESSAGE}' >&2; return 1; fi; }}",
             posix_branches(Action::Install, "\"$@\"")
@@ -242,6 +319,7 @@ fn unix_lines() -> Vec<String> {
 fn fish_lines() -> Vec<String> {
     vec![
         FISH_PRIV.to_string(),
+        FISH_READ_ONLY.to_string(),
         format!(
             "function install; if string match -q -- '-*' \"$argv[1]\"; command install $argv; return $status; end; {}; end",
             fish_branches(Action::Install, "$argv")
@@ -264,7 +342,7 @@ fn windows_lines(kind: ShellKind, manager_id: Option<&str>) -> Vec<String> {
         return match manager {
             None => PACKAGE_ALIAS_NAMES
                 .iter()
-                .map(|name| format!("doskey {name}=echo {NO_WINDOWS_MANAGER_MESSAGE}"))
+                .map(|name| format!("doskey {name}=echo {NO_WINDOWS_MANAGER_MESSAGE}{DOSKEY_REST}"))
                 .collect(),
             Some(manager) => vec![
                 format!("doskey install={} $*", manager.install),
@@ -313,7 +391,8 @@ fn powershell_unix_lines() -> Vec<String> {
                     manager.command(action).to_string()
                 };
                 format!(
-                    "if (Get-Command {} -ErrorAction SilentlyContinue) {{ {command} {args} }}",
+                    "if ({}(Get-Command {} -ErrorAction SilentlyContinue)) {{ {command} {args} }}",
+                    manager.guard.powershell(),
                     manager.probe
                 )
             })

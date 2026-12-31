@@ -72,7 +72,10 @@ assert.match(panel, /data-testid="scripts-file-section-title">\s*\{app\.t\('scri
 assert.match(panel, /data-testid="scripts-ltools-filter"/);
 assert.match(panel, /data-testid="scripts-ltools-action"/);
 assert.match(panel, /data-testid="scripts-ltools-run"/);
-assert.ok(catalog.repositories.includes('Darkeiser003/Tools'));
+// 20-12: Tools ya no va anclado de fábrica (solo el perfil); LTools se
+// instala desde la Biblioteca consultando el repositorio, sin anclarlo.
+assert.deepEqual(catalog.repositories, []);
+assert.match(panel, /lookupProject\('Darkeiser003\/Tools'\)/);
 // La terminal debe aguantar los cambios de Tools sin tocarse: acciones con
 // otra forma se descartan una a una, un catálogo largo se recorta, gana la
 // copia más reciente y la salida grande del CLI se lee sin bloquearlo.

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { join, relative } from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
+import { reportChecks } from './lib/check-count.mjs';
 
 const root = process.cwd();
 const mode = (process.env.LTERMINAL_LINK_CHECK ?? 'strict').toLowerCase();
@@ -230,7 +231,8 @@ const skipped = new Map();
 for (const file of files) {
     const content = await readFile(file, 'utf8').catch(() => '');
     for (const match of content.matchAll(urlPattern)) {
-        const url = match[0].replace(trailingPunctuation, '');
+        // Una coma en el dominio separa una lista (GOPROXY: «https://x,direct»).
+        const url = match[0].replace(/^(https?:\/\/[^/,]+),.*$/u, '$1').replace(trailingPunctuation, '');
         const reason = skipReason(url);
         if (reason || isLinkCheckIgnored(content, match.index)) {
             if (reason && reason !== 'URL dinámica' && reason !== 'host local o URL no verificable') skipped.set(url, reason);
@@ -286,6 +288,7 @@ for (let index = 0; index < urls.length; index += 1) {
 }
 
 console.log(`Enlaces: ${urls.length - failures.length - warnings.length} OK, ${warnings.length} avisos, ${failures.length} fallos.`);
+reportChecks(urls.length - failures.length - warnings.length);
 if (failures.length > 0 && mode === 'strict') {
     console.error('Enlaces: el build se detiene porque hay URLs inaccesibles.');
     console.error('Enlaces: usa LTERMINAL_LINK_CHECK=warn para diagnosticar sin bloquear un build offline.');

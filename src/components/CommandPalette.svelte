@@ -97,6 +97,8 @@
         tabCount: app.tabs.length,
         paneCount: app.panes.length < 2 ? 1 : app.panes.length,
         themes: app.themes,
+        skins: app.skins.map((skin) => ({ id: skin.id, label: app.skinText(skin, 'name') })),
+        skinStyles: app.skin ? app.skinStyles(app.skin) : [],
         fonts: app.fonts,
         languages: app.languages,
         ltoolsActions: pinned,
@@ -281,6 +283,7 @@
 >
     <div
         class="palette"
+        data-part="dialog"
         role="dialog"
         aria-modal="true"
         aria-label={app.t('palette.title', 'Paleta de comandos')}
@@ -395,7 +398,7 @@
         background: var(--surface);
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .palette-input {
@@ -404,10 +407,11 @@
         padding: 10px 12px;
         border: 0;
         border-bottom: 1px solid var(--border);
+        border-radius: 0;
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 13px;
+        font-size: calc(13px * var(--letters, 1));
         outline: none;
     }
 
@@ -425,7 +429,7 @@
     .palette-group {
         padding: 8px 12px 3px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 600;
         letter-spacing: 0.04em;
         text-transform: uppercase;
@@ -468,7 +472,7 @@
 
     .palette-detail {
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .palette-tag {
@@ -482,7 +486,7 @@
         border: 1px solid var(--accent);
         border-radius: 3px;
         color: var(--accent);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .palette-command,
@@ -494,14 +498,17 @@
         white-space: nowrap;
         color: var(--muted);
         font-family: var(--terminal-font);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .palette-shortcut {
         padding: 1px 5px;
         border: 1px solid var(--border);
         border-radius: 3px;
-        background: var(--surface-alt);
+    }
+
+    .palette-option.active :is(.palette-command, .palette-shortcut) {
+        color: inherit;
     }
 
     .palette-empty {
@@ -517,7 +524,7 @@
         padding: 6px 12px;
         border-top: 1px solid var(--border);
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .palette-status.error {

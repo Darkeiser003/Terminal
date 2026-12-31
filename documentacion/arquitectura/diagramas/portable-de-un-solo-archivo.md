@@ -4,8 +4,11 @@
 
 ## Portable de un solo archivo
 
+Solo con `windows\build.ps1 -SingleFile`: las releases no lo traen
+([por qué](../../uso/problemas-conocidos/defender-marca-wterminal-como-troyano.md)).
+
 ```mermaid
-flowchart LR
+flowchart TD
   B["scripts/create-single-file-portable.mjs"] --> P["wterminal.exe + conpty.dll + OpenConsole.exe +<br/>WebView2 solo en la variante Offline + índice JSON + trailer WTPORT01"]
   P --> V["--verify: lee el índice y compara cada pieza"]
   V --> R{"config/single_file.rs current:<br/>¿trailer WTPORT01 válido?"}
@@ -22,4 +25,4 @@ flowchart LR
 
 ---
 
-[← Actualizador](actualizador.md) · [Build y release →](tema-build-y-release.md)
+[← Actualizador](actualizador.md) · [Instalador y desinstalador →](instalador-y-desinstalador.md)

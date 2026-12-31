@@ -43,7 +43,7 @@
 > lo que hace el script de inicialización de cada pestaña (ver
 > `alias_profiles::escape_capture_line`). Aquí solo se usa esa variable.
 
-*Rust · 1589 líneas*
+*Rust · 1662 líneas*
 
 ## Lo que expone
 
@@ -56,6 +56,7 @@
 | `Notice::new` | función | — |
 | `Notice::note` | función | — |
 | `Notice::done` | función | — |
+| `PS_NO_QUESTIONS` | constante | Delante de una acción de la cola de instalaciones: sus preguntas («¿Moverlo a la carpeta propia?») se contestan solas con la respuesta de fábrica, que es no. La quita [`powershell_statements`] al acabar, para que en la pestaña se pueda seguir preguntando. |
 | `decorate` | función | Envuelve el comando con su cabecera y su cierre, en la sintaxis de esta shell. `pause` es el mensaje de "pulsa Enter"; sin él el comando termina y devuelve el prompt directamente. |
 
 ## Ajustes que lee
@@ -72,7 +73,7 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Lo que garantizan sus pruebas
 
-30 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+31 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - La cabecera dice el verbo el asunto y el comando que se va a ejecutar
 - El comando real se escribe intacto entre la cabecera y el cierre
@@ -103,6 +104,7 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 - Bash zsh y fish teclean solo la carga de un archivo con toda la accion
 - Powershell dentro de wsl carga el archivo con la ruta de linux
 - Bash ejecuta el archivo en la sesion con el codigo real
+- Una accion de la cola no pregunta ni espera
 - Solo las shells que ven la carpeta de sesion usan archivo
 
 ## Textos traducidos

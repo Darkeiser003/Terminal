@@ -17,7 +17,7 @@
 > comporta igual que siempre. El módulo es puro (solo importa tipos) para
 > poder probarlo en Node con `scripts/test-frontend-logic.mjs`.
 
-*TypeScript · 258 líneas*
+*TypeScript · 264 líneas*
 
 ## Lo que expone
 
@@ -26,6 +26,7 @@
 | `LineMark` | interfaz | Lo que usa de un `IMarker` de xterm: se mueve solo al entrar más salida. |
 | `CommandRecord` | interfaz | — |
 | `parseExitCode` | función | — |
+| `wasCancelled` | función | La cortó el usuario con Ctrl+C: 130 en las shells y STATUS_CONTROL_C_EXIT en un programa de Windows. No es un fallo por el que preguntar. |
 | `CMD_NOT_FOUND_CODE` | constante | El código que deja cmd cuando la orden no existe. |
 | `inferCmdExitCode` | función | cmd no da el código de salida en su marca `D`. Si la salida de la orden lleva el texto de Windows para «no se reconoce como un comando…» (leído del sistema en su idioma), la orden falló con 9009, como haría `ERRORLEVEL`. Se compara sin espacios: la terminal parte las filas largas y, si parte justo en un espacio, ese espacio se pierde al leer el búfer. |
 | `CommandTracker` | clase | — |

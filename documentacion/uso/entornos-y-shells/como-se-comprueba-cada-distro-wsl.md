@@ -10,6 +10,12 @@ hasta 15 s (y reintenta) antes de marcar una distro «sin comprobar». Si aun as
 queda marcada y su pestaña arranca bien, la app vuelve a detectar en segundo
 plano y la etiqueta se corrige sola.
 
+La misma sonda pregunta si la distro ve la carpeta temporal de Windows en
+`/mnt/<unidad>/…`. No la ve cuando su `/etc/wsl.conf` apaga `[automount]` o
+monta los discos en otra raíz. En ese caso la pestaña abre como las de Docker:
+con su banner y su prompt, pero sin los alias ni la ayuda de WTerminal, que
+viajan en archivos de esa carpeta (`Environment::loads_host_files`).
+
 Dentro de cada distro se ofrece el mismo catálogo que en Linux, con el gestor
 de paquetes de esa distro, y solo lo que ese gestor puede instalar. La primera
 instalación real de todo el catálogo en Ubuntu 26.04 (02-12) dejó dos cambios:

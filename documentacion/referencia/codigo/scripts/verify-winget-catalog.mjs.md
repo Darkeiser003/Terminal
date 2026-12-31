@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): IDs WinGet del catálogo.
 
-*JavaScript (Node) · 119 líneas · lo ejecuta `npm run check:winget`*
+*JavaScript (Node) · 121 líneas · lo ejecuta `npm run check:winget`*
 
 ## Funciones
 
@@ -13,3 +13,7 @@
 | `failureReason` | función | — |
 | `checkId` | función | — |
 | `checkIds` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

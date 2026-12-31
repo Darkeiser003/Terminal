@@ -4,8 +4,8 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Contratos de los scripts de empaquetado.
 
-*JavaScript (Node) · 387 líneas · lo ejecuta `npm run check:build-scripts`*
+*JavaScript (Node) · 417 líneas · lo ejecuta `npm run check:build-scripts`*
 
 ## Relaciones
 
-**Usa:** [`scripts/patch-appimage-gtk-hook.mjs`](patch-appimage-gtk-hook.mjs.md)
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md), [`scripts/patch-appimage-gtk-hook.mjs`](patch-appimage-gtk-hook.mjs.md)

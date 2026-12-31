@@ -8,3 +8,4 @@ pub mod gh_manage;
 pub mod gh_work;
 pub mod git_local;
 pub mod github;
+pub mod release_watch;

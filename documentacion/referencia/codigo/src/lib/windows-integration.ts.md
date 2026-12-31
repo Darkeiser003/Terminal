@@ -2,16 +2,16 @@
 
 [Documentación](../../../../README.md) › [Referencia del código](../../README.md) › `src/lib/windows-integration.ts`
 
-**Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Integración con Windows en Ajustes (11-12): el elemento de cada asociación (`associationItem`), si el doble clic está bloqueado por «Abrir con › Siempre» (`associationLocked`), el nombre de la terminal predeterminada (`defaultTerminalLabel`), las líneas de `scriptRunCommands` que valen (`parseRunCommands`, las mismas reglas que Rust) y la vista previa de la orden de «Abrir con WTerminal». Probado en `scripts/test-frontend-logic.mjs`.
+**Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Integración con Windows en Ajustes (11-12): el elemento de cada asociación (`associationItem`), quién abre ahora esa extensión (`associationOpener`), qué no se puede cambiar (`associationLocked`), los grupos con su casilla y el buscador (`groupAssociations`), el nombre de la terminal predeterminada (`defaultTerminalLabel`), las líneas de `scriptRunCommands` que valen (`parseRunCommands`, las mismas reglas que Rust) y la vista previa de la orden de «Abrir con WTerminal». Probado en `scripts/test-frontend-logic.mjs`.
 
 **Lo que dice el propio archivo:**
 
-> Integración con Windows en Ajustes (11-12): las asociaciones de scripts,
-> la terminal predeterminada y las órdenes de «Ejecutar» y «Abrir con
-> WTerminal». Lógica pura, probada en `scripts/test-frontend-logic.mjs`; lo
-> que toca el registro está en `platform/windows_shell_extras.rs`.
+> Integración con Windows en Ajustes: las extensiones de la terminal, la
+> terminal predeterminada y las órdenes de «Ejecutar» y «Abrir con WTerminal».
+> Lógica pura, probada en `scripts/test-frontend-logic.mjs`; lo que toca el
+> registro está en `platform/script_associations.rs`.
 
-*TypeScript · 76 líneas*
+*TypeScript · 157 líneas*
 
 ## Lo que expone
 
@@ -20,8 +20,14 @@
 | `AssociationVerb` | tipo | — |
 | `ASSOCIATION_VERBS` | constante | — |
 | `associationItem` | función | El elemento de `windows_integration_item_set` / `wterminal integration set`. |
+| `associationGroupItem` | función | Lo mismo para todas las extensiones de un grupo a la vez. |
 | `associationChecked` | función | — |
-| `associationLocked` | función | El doble clic no se puede encender si el usuario eligió otra aplicación en «Abrir con › Siempre» (Windows no deja cambiarlo por programa); sí apagarlo si ya estaba. |
+| `associationLocked` | función | El doble clic de `.bat` y `.cmd` es el de la terminal predeterminada: sin Windows 11 22H2 no se puede cambiar. |
+| `GroupState` | tipo | — |
+| `AssociationGroup` | interfaz | — |
+| `groupAssociations` | función | Las extensiones por grupos, en el orden de la tabla. Con `query`, solo las que tienen cada palabra en la extensión, en el lenguaje o en el grupo. |
+| `associationGroupLabel` | función | — |
+| `associationOpener` | función | Quién la abre ahora con doble clic: su nombre, o clave y texto de fábrica. |
 | `defaultTerminalLabel` | función | Clave y texto de fábrica de la terminal predeterminada que hay ahora. |
 | `RunCommand` | interfaz | — |
 | `parseRunCommands` | función | `scriptRunCommands`: las líneas `ext=orden {file}` que valen y las que se ignorarán, con las mismas reglas que `open_contract::parse_run_overrides`. |

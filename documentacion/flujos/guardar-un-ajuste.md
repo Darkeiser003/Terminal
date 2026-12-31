@@ -10,7 +10,7 @@
 
 1. Cambia algo en Ajustes (una casilla, un número, un color, un atajo).
 2. El pie de Ajustes pasa a «Guardando automáticamente…» y, un momento después, a «Cambios guardados automáticamente».
-3. El cambio se ve ya: el tema, la letra, el banner de las pestañas nuevas…
+3. El cambio se ve ya: el estilo, la letra, el banner de las pestañas nuevas…
 4. Al cerrar Ajustes, si hay un perfil portable y lo cambiado no está en él,
    aparece el aviso «Guardar en el perfil».
 
@@ -51,7 +51,7 @@ sequenceDiagram
     SP->>AS: enqueueSave, solo lo cambiado
     AS->>R: invoke, en preferencesSaveQueue (de uno en uno)
     R->>R: sanitize_preferences
-    Note over R: un valor fuera de rango se recorta,<br/>uno desconocido se descarta
+    Note over R: un valor fuera de rango<br/>se recorta, uno<br/>desconocido se descarta
     alt no se puede escribir el archivo
         R-->>AS: Err «No se pudieron guardar las preferencias»
         AS-->>U: aviso de error, y el valor de antes sigue en vigor

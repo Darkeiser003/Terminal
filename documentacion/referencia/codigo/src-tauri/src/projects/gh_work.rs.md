@@ -6,21 +6,21 @@
 
 **Lo que dice el propio archivo:**
 
-> Â«Mi GitHubÂ» â†’ Gestionarâ€¦, fase 2 del punto 3 del plan de mejoras: el
+> «Mi GitHub» → Gestionar…, fase 2 del punto 3 del plan de mejoras: el
 > trabajo diario sobre pull requests, issues y Actions sin salir de la app.
 >
-> - Pull requests e issues: ver la descripciÃ³n, las etiquetas y los
+> - Pull requests e issues: ver la descripción, las etiquetas y los
 >   comentarios (y, en una PR, los archivos que cambia), comentar, cerrar y
->   reabrir; en una PR, ademÃ¡s, pasar de borrador a lista y revisarla
+>   reabrir; en una PR, además, pasar de borrador a lista y revisarla
 >   (aprobar, pedir cambios o comentar).
 > - Issues: la lista abiertas, cerradas o todas.
-> - Actions: el log de lo que fallÃ³ en una ejecuciÃ³n y cancelarla.
+> - Actions: el log de lo que falló en una ejecución y cancelarla.
 >
-> Mismas reglas que `gh_manage`: Ã³rdenes `gh` con argumentos fijos y
+> Mismas reglas que `gh_manage`: órdenes `gh` con argumentos fijos y
 > validados, sin shell, solo sobre repositorios del listado de la cuenta, y
 > lo que se lee se sanea y se recorta antes de llegar al panel.
 
-*Rust · 646 líneas*
+*Rust · 652 líneas*
 
 ## Comandos IPC
 
@@ -51,7 +51,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `comment_args` | función | — |
 | `state_args` | función | `close` o `reopen`. Cerrar una PR no la fusiona. |
 | `ready_args` | función | — |
-| `review_args` | función | RevisiÃ³n de una PR: `approve`, `request-changes` o `comment`. Pedir cambios y comentar necesitan texto; aprobar puede ir sin Ã©l. |
+| `review_args` | función | Revisión de una PR: `approve`, `request-changes` o `comment`. Pedir cambios y comentar necesitan texto; aprobar puede ir sin él. |
 | `issues_args` | función | — |
 | `run_log_args` | función | — |
 | `run_cancel_args` | función | — |
@@ -59,7 +59,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/projects/gh_cli.rs`](gh_cli.rs.md), [`src-tauri/src/projects/gh_manage.rs`](gh_manage.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/projects/gh_cli.rs`](gh_cli.rs.md), [`src-tauri/src/projects/gh_manage.rs`](gh_manage.rs.md)
 
 ## Lo que garantizan sus pruebas
 

@@ -16,6 +16,10 @@
 }
 
 :root {
+    /* Con un tema de contraste de Windows los colores los pone la app, desde
+       los del sistema (`systemContrastColors`): el navegador pintaría todos
+       los fondos iguales y no se vería qué está elegido. */
+    forced-color-adjust: none;
     /* WebKitGTK, usado por Tauri en Linux, elige de aquí los colores de los
        controles nativos (incluidos los botones de los campos numéricos). */
     color-scheme: dark;
@@ -25,9 +29,10 @@
     --surface-hover: #292b2e;
     --border: #3b3d40;
     --text: #d7d7d7;
-    --muted: #8b8e92;
+    --muted: #a2a4a7;
     --accent: #b8bec6;
     --accent-soft: #34383d;
+    --accent-on-soft: #b8bec6;
     /* Estados compartidos: los paneles no deben inventar un rojo/amarillo
        distinto según la pantalla en la que aparezca el aviso. */
     --danger: #e06c75;
@@ -35,6 +40,9 @@
     --success: #4ec9b0;
     --favorite: #f2c94c;
     --online: #54d6b0;
+    /* Los del estilo, tal cual: el tema puede cambiar los dos de arriba dentro de una pieza. */
+    --plain-text: var(--text);
+    --plain-muted: var(--muted);
     --terminal-bg: #080808;
     --terminal-fg: #d7d7d7;
     --terminal-cursor: #b8bec6;
@@ -111,13 +119,56 @@ input[type='number'] {
     box-sizing: border-box;
 }
 
+/* Base de botones, campos y enlaces. Los estilos de Svelte no salen de su
+   componente: uno que no los repetía enseñaba el control gris de WebView2
+   (26-12: «Importar perfil», «Guardar como tema», las × de Atajos y 58 más).
+   `:where` no pesa nada, así que cualquier regla de un componente gana. */
+:where(button, select, textarea, input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'])) {
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface-alt);
+    color: var(--text);
+    font: inherit;
+}
+
+:where(button) {
+    cursor: pointer;
+}
+
+/* El navegador encoge `small` sobre lo que ya lo lleve: acababa en 10 px. */
+:where(small) {
+    font-size: calc(11px * var(--letters, 1));
+}
+
+/* El del navegador es un gris fijo que en los fondos oscuros apenas se lee. */
+:where(input, textarea)::placeholder {
+    color: var(--muted);
+    opacity: 1;
+}
+
+:where(button:hover:not(:disabled)) {
+    background: var(--surface-hover);
+}
+
+:where(button:disabled) {
+    opacity: 0.6;
+    cursor: default;
+}
+
+:where(a) {
+    color: var(--accent);
+}
+
 html,
 body {
     height: 100%;
     overflow: hidden;
     background: var(--app-bg);
     color: var(--text);
-    font-family: var(--terminal-font);
+    /* La letra de la interfaz: la de la terminal salvo que Ajustes diga la
+       del sistema (`uiFontFamily`, 20-12). */
+    font-family: var(--ui-font, var(--terminal-font));
     /* La app no es una página web: seleccionar texto de la interfaz con el
        ratón solo estorba. xterm gestiona su selección internamente. */
     user-select: none;
@@ -218,19 +269,119 @@ body[data-density] .sections {
     padding: var(--density-grid-gap);
 }
 
-/* Tamaño de la interfaz (Ajustes → Apariencia). Se escala la barra superior,
+/* Tamaño de la interfaz (Ajustes → Personalización). Se escala la barra superior,
    las pestañas, el explorador, los avisos, la paleta y el contenido de los
    paneles, pero nunca las casillas de terminal: xterm mide en píxeles reales y
    un zoom ahí rompería el cálculo de columnas y la posición del ratón. En los
    paneles se escala el contenido y no el marco, que el usuario mueve y
    redimensiona en píxeles de pantalla. */
-main > .toolbar,
-main > .tab-strip,
+.frame > .toolbar,
+.frame > .tab-strip,
 main > .update,
 .explorer,
 .palette,
 .panel > .panel-header,
 .panel > .panel-subheader,
-.panel > .panel-scroll {
+.panel > .panel-scroll,
+.panel > .panel-footer {
     zoom: var(--ui-scale, 1);
 }
+
+/* La colocación de un tema instalable (`layout` en su archivo, atributos de
+   <main>). `data-part` son las anclas estables para el CSS de los temas. */
+.frame {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template: auto auto minmax(0, 1fr) auto auto / auto auto minmax(0, 1fr) auto auto;
+    min-height: 0;
+}
+.frame > [data-part='toolbar'] { grid-area: 1 / 1 / 2 / -1; }
+.frame > [data-part='tabs'] { grid-area: 2 / 2 / 3 / 5; }
+.frame > [data-part='workspace'] { grid-area: 3 / 3 / 4 / 4; min-width: 0; }
+main[data-toolbar='bottom'] > .frame > [data-part='toolbar'] { grid-area: 5 / 1 / 6 / -1; border-top: 1px solid var(--border); border-bottom: 0; }
+main[data-toolbar='left'] > .frame > [data-part='toolbar'] { grid-area: 2 / 1 / 5 / 2; border-right: 1px solid var(--border); }
+main[data-toolbar='right'] > .frame > [data-part='toolbar'] { grid-area: 2 / 5 / 5 / 6; border-left: 1px solid var(--border); }
+main[data-tabs='bottom'] > .frame > [data-part='tabs'] { grid-area: 4 / 2 / 5 / 5; border-top: 1px solid var(--border); border-bottom: 0; }
+main[data-tabs='left'] > .frame > [data-part='tabs'] { grid-area: 3 / 2 / 4 / 3; border-right: 1px solid var(--border); }
+main[data-tabs='right'] > .frame > [data-part='tabs'] { grid-area: 3 / 4 / 4 / 5; border-left: 1px solid var(--border); }
+
+main[data-toolbar='bottom'] .env-menu.env-menu,
+main[data-toolbar='bottom'] .lang-menu.lang-menu,
+main[data-toolbar='bottom'] button[data-tip][data-tip]::after { top: auto; bottom: calc(100% + 6px); }
+main:is([data-toolbar='bottom'], [data-toolbar='left'], [data-toolbar='right']) .panel[data-part='panel'] {
+    top: 8px;
+    max-height: calc(var(--frame-height, 100vh) - 16px);
+}
+main[data-toolbar='bottom'] .panel[data-part='panel'] { max-height: calc(var(--frame-height, 100vh) - var(--toolbar-size, 40px) * var(--ui-scale, 1) - 20px); }
+main[data-toolbar='right'] .panel[data-part='panel'] { right: calc(var(--toolbar-size, 40px) * var(--ui-scale, 1) + 8px); }
+main:is([data-toolbar='left'], [data-toolbar='right']) .panel[data-part='panel'] { max-width: calc(100vw - var(--toolbar-size, 40px) * var(--ui-scale, 1) - 16px); }
+
+/* La barra de botones en columna: sus grupos uno sobre otro y cada botón en su
+   fila, con icono y texto si hay sitio. */
+main:is([data-toolbar='left'], [data-toolbar='right']) > .frame [data-part='toolbar'].toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    width: var(--toolbar-size, 170px);
+    max-width: 40vw;
+    height: auto;
+    min-height: 0;
+    padding: 8px 6px;
+    overflow: hidden auto;
+    border-bottom: 0;
+}
+main:is([data-toolbar='left'], [data-toolbar='right']) .toolbar-group.toolbar-group { flex: 0 0 auto; flex-direction: column; align-items: stretch; min-width: 0; }
+main:is([data-toolbar='left'], [data-toolbar='right']) .toolbar-group.toolbar-group:last-child { margin-top: auto; }
+main:is([data-toolbar='left'], [data-toolbar='right']) .toolbar-group.toolbar-group > :is(.env-container, .repl-favorites) { flex: none; width: 100%; max-width: none; }
+main:is([data-toolbar='left'], [data-toolbar='right']) .repl-favorites.repl-favorites { flex-direction: column; overflow: visible; }
+main:is([data-toolbar='left'], [data-toolbar='right']) .repl-favorites > .repl-favorite.repl-favorite { max-width: none; }
+main:is([data-toolbar='left'], [data-toolbar='right']) .lang-container.lang-container { display: flex; }
+main:is([data-toolbar='left'], [data-toolbar='right']) .lang-container > .lang-btn.lang-btn { flex: 1 1 auto; }
+main:is([data-toolbar='left'], [data-toolbar='right']) > .frame [data-part='toolbar'] button[data-panel-toggle][data-panel-toggle] { display: flex; align-items: center; justify-content: flex-start; gap: 8px; text-align: left; }
+main:is([data-toolbar='left'], [data-toolbar='right']) > .frame [data-part='toolbar'] button[data-panel-toggle] > .panel-icon.panel-icon { display: block; }
+main:is([data-toolbar='left'], [data-toolbar='right']):not([data-buttons='icon']) > .frame [data-part='toolbar'] button[data-panel-toggle] > .panel-label.panel-label { display: inline; }
+main[data-buttons='icon']:is([data-toolbar='left'], [data-toolbar='right']) > .frame [data-part='toolbar'] button[data-panel-toggle][data-panel-toggle] { justify-content: center; }
+/* Un texto que no cabe en la columna sigue en otra línea. */
+main:is([data-toolbar='left'], [data-toolbar='right']) > .frame [data-part='toolbar'] button[data-panel-toggle] > .face-label.face-label { min-width: 0; line-height: 1.15; overflow-wrap: anywhere; white-space: normal; }
+main:is([data-toolbar='left'], [data-toolbar='right']) > .frame [data-part='toolbar'] button[data-tip][data-tip]::after { content: none; }
+/* Las listas de la barra se sacan a <main> para que la columna no las recorte. */
+main:is([data-toolbar='left'], [data-toolbar='right']) > :is(.env-menu, .lang-menu).env-menu,
+main:is([data-toolbar='left'], [data-toolbar='right']) > .lang-menu.lang-menu { position: fixed; right: auto; bottom: auto; zoom: var(--ui-scale, 1); }
+
+/* Pestañas en columna: los botones en una fila arriba y cada pestaña en la suya. */
+main:is([data-tabs='left'], [data-tabs='right']) > .frame [data-part='tabs'].tab-strip {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    width: var(--tabs-size, 180px);
+    max-width: 40vw;
+    height: auto;
+    min-height: 0;
+    padding: 6px;
+    overflow: hidden auto;
+    border-bottom: 0;
+}
+main:is([data-tabs='left'], [data-tabs='right']) > .frame [data-part='tab'].tab { flex: 0 0 100%; max-width: none; }
+main:is([data-tabs='left'], [data-tabs='right']) > .frame [data-part='tab'].tab.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
+main:is([data-tabs='left'], [data-tabs='right']) > .frame [data-part='tab'].tab.drop-after { box-shadow: 0 3px 0 0 var(--accent); }
+main:is([data-tabs='left'], [data-tabs='right']) .agent-chat-toggle.agent-chat-toggle { box-shadow: none; }
+
+/* Lo que se ve de un botón (ControlFace) y el hueco que separa los lados de
+   una barra (BarItems). */
+.face-label:not(.panel-label, .shown) { display: none; }
+svg.face-icon, .face-icon.drawn { width: 15px; height: 15px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.bar-gap { flex: 0 0 0px; margin-left: auto; }
+
+/* `resize` crece hacia el lado del texto: a la derecha, el asa va a la izquierda. */
+main[data-explorer='right'] [data-part='explorer'].explorer { order: 1; direction: rtl; border-right: 0; border-left: 1px solid var(--border); }
+main[data-explorer='right'] [data-part='explorer'] > * { direction: ltr; }
+main[data-chat='left'] [data-part='chat'].agent-chats { order: -1; margin: 0 4px 0 0; }
+main[data-chat='left'] [data-part='chat'] > .resize.resize { right: 0; left: auto; }
+main[data-chat='right'] [data-part='chat'].agent-chats { order: 2; }
+
+/* `icon` y `both`; sin sitio para el texto manda siempre el modo automático. */
+main[data-buttons='icon'] button[data-panel-toggle]:not(.bar-menu-button) { display: grid; place-content: center; place-items: center; }
+main[data-buttons='icon'] button[data-panel-toggle] > .panel-icon.panel-icon { display: block; }
+main[data-buttons='icon'] button[data-panel-toggle] > .panel-label.panel-label { display: none; }
+main[data-buttons='icon'] > .frame [data-part='toolbar'] button[data-panel-toggle][data-tip] { overflow: visible; }
+main[data-buttons='icon'] > .frame [data-part='toolbar'] button[data-panel-toggle][data-tip]:is(:hover, :focus-visible)::after { opacity: 1; visibility: visible; }
+main[data-buttons='both'] [data-part='toolbar']:not(.tight) button[data-panel-toggle] { display: flex; align-items: center; gap: 6px; }
+main[data-buttons='both'] [data-part='toolbar']:not(.tight) button[data-panel-toggle] > .panel-icon.panel-icon { display: block; }

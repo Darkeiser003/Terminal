@@ -15,13 +15,13 @@
 > en disco. El módulo es puro para probarlo en Node con
 > `scripts/test-frontend-logic.mjs`.
 
-*TypeScript · 36 líneas*
+*TypeScript · 38 líneas*
 
 ## Lo que expone
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
-| `MAX_HISTORY` | constante | Suficiente para buscar en un día de trabajo sin crecer sin fin. |
+| `MAX_HISTORY` | constante | Tantas como líneas de historial guarda cada pestaña (`terminalScrollback`): con 1000 se olvidaba lo que aún se podía ver subiendo (27-12). Es el valor de fábrica de `commandHistoryMax` (0: no recordar ninguna). |
 | `rememberCommand` | función | Añade al final; una orden repetida sube al final en vez de duplicarse. |
 | `searchCommands` | función | La más reciente primero. Cada palabra buscada tiene que aparecer, en cualquier orden y sin distinguir mayúsculas. |
 

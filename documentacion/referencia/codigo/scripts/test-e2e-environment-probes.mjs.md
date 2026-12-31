@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Sondas y clasificación de entornos E2E.
 
-*JavaScript (Node) · 239 líneas · lo ejecuta `npm run test:e2e-environment-probes`*
+*JavaScript (Node) · 243 líneas · lo ejecuta `npm run test:e2e-environment-probes`*
 
 ## Relaciones
 

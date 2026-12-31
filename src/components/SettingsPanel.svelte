@@ -10,15 +10,16 @@
     // repinta con ESOS, no con los del formulario, así que un número fuera de
     // rango se ve corregido en el sitio en vez de aceptarse en silencio.
 
-    import { tick } from "svelte";
+    import { tick, untrack } from "svelte";
     import * as api from "../lib/api";
-    import { app } from "../lib/appState.svelte";
+    import { app, TAB_COLORS } from "../lib/appState.svelte";
     import { fitFloatingTip, placeFloatingTip } from "../lib/floating-tip";
     import { includesLocalized } from "../lib/localization";
     import { panels } from "../lib/panels.svelte";
     import { changedFields, draftAfterLoad } from "../lib/settings-draft";
+    import { fillWhenReady } from "../lib/settings-fill";
     import { settingsSearchVisibility, showSettingsIndex, visibleSettingsRows, type SettingsBlock } from "../lib/settings-search";
-    import { environmentGroupLabel, environmentLabel, formatShortcut } from "../lib/command-palette";
+    import { environmentGroupLabel, environmentLabel, formatShortcut, SHORTCUT_GROUPS } from "../lib/command-palette";
     import {
         normalizeShortcut,
         shortcutConflicts,
@@ -27,17 +28,34 @@
         SHORTCUT_PREFERENCE_KEYS,
         type ShortcutPreferenceKey,
     } from "../lib/shortcuts";
-    import type { AiKeyStored, CustomTheme, DesktopIntegrationStatus, ToolchainStoreCategory, PathIntegrationStatus, PluginInfo, Preferences, ProfileStatus, ShellAssistComponent, ShellAssistStatus, StorageLocationInfo, ThemePreset, ToolchainStoreLocation, ToolchainStoreStatus, UpdateProgress, UpdateStatus, WindowsIntegrationStatus } from "../lib/types";
+    import type { AiKeyStored, CustomTheme, PackageUpdateSourceInfo, DesktopIntegrationStatus, ToolchainStoreCategory, PathIntegrationStatus, PluginInfo, Preferences, ProfileStatus, ShellAssistComponent, ShellAssistStatus, SkinEntry, StorageLocationInfo, ThemePreset, ToolchainStoreLocation, ToolchainStoreStatus, UpdateProgress, UpdateStatus, WindowsIntegrationStatus } from "../lib/types";
     import { NOTICE_SETTINGS, restoreAllNotices, type NoticeSetting } from "../lib/notices";
     import { BUSY_CATEGORIES, BUSY_TAB_COLORS, DEFAULT_BUSY_TAB_COLORS, formatCategoryColors, parseCategoryColors, type BusyCategory, type BusyTabColor } from "../lib/busy-tabs";
     import { openFirstSteps } from "../lib/first-steps";
+    import { TERMINAL_MENU_ITEMS, TERMINAL_MENU_LABELS, hiddenMenuItems, withMenuItem } from "../lib/terminal-menu";
     import Panel from "./Panel.svelte";
+    import ThemeEditor from "./ThemeEditor.svelte";
     import ProgramsSettings from "./ProgramsSettings.svelte";
     import WindowsIntegrationSettings from "./WindowsIntegrationSettings.svelte";
     import SettingsResetDialog from "./SettingsResetDialog.svelte";
-    import { ANSI_COLOR_KEYS, clampUiScale, DEFAULT_ANSI_COLORS, effectivePalette, effectiveUiScale, themePreferencePatch, UI_SCALE_MAX, UI_SCALE_MIN } from "../lib/theme";
+    import ProfileImport from "./ProfileImport.svelte";
+    import { RESET_GROUPS } from "../lib/settings-reset";
+    import { SETTINGS_TABS, settingsTabDescription, settingsTabLabel, type SettingsTabId } from "../lib/settings-tabs";
+    import { skinPreferences, USER_STYLE } from "../lib/skin";
+    import SkinEditor from "./SkinEditor.svelte";
+    import SkinPreview from "./SkinPreview.svelte";
+    import {
+        PROFILE_PART_LABELS,
+        PROFILE_PARTS,
+        profileParts,
+        settingsGroupsFromKeys,
+        settingsKeysForGroups,
+        withProfilePart,
+        type ProfilePart,
+    } from "../lib/profile-parts";
+    import { clampUiScale, effectivePalette, effectiveUiScale, highContrastPreferences, themePreferencePatch, UI_SCALE_MAX, UI_SCALE_MIN } from "../lib/theme";
 
-    type Section = "appearance" | "terminal" | "ai" | "behavior" | "shortcuts" | "system" | "programs" | "about";
+    type Section = SettingsTabId;
 
     let section = $state<Section>("appearance");
     /** Borrador: una copia de las preferencias que solo existe mientras el
@@ -133,6 +151,7 @@
         && (notice.key !== "aiKeyOffer" || app.appInfo?.aiKeysSupported !== false)
         && draft?.[notice.key] === false));
     let windowsIntegration = $state<WindowsIntegrationStatus | null>(null);
+    let windowsIntegrationPending = $state(false);
     /** Linux: «Abrir con LTerminal» en el gestor de archivos (17-11). */
     let desktopIntegration = $state<DesktopIntegrationStatus | null>(null);
     let pathIntegration = $state<PathIntegrationStatus | null>(null);
@@ -142,21 +161,54 @@
      *  entradas de WTerminal sueltas en el PATH del usuario. */
     let pathIntegrationBusy = $state(false);
     /** Las claves de IA guardadas (solo el nombre de su variable): se leen al
-     *  abrir la sección de Terminal y se pueden borrar desde aquí. */
+     *  abrir la sección de IA y se pueden borrar desde aquí. */
     let savedAiKeys = $state<AiKeyStored[]>([]);
     let savedAiKeysLoaded = false;
     $effect(() => {
-        if (section !== "terminal" || savedAiKeysLoaded || !app.appInfo?.aiKeysSupported) return;
+        if ((section !== "ai" && !searchingSettings) || savedAiKeysLoaded || !app.appInfo?.aiKeysSupported) return;
         savedAiKeysLoaded = true;
         void api.aiKeyList().then((items) => { savedAiKeys = items; }).catch(() => undefined);
     });
+    /** Los orígenes de programas de este equipo, para elegir de cuáles avisa
+     *  el aviso de actualizaciones (23-12, Romen: «elegir qué herramientas te
+     *  ofrecen actualizar y cuáles no»). Se leen al abrir Aplicación. */
+    let packageSources = $state<PackageUpdateSourceInfo[] | null>(null); // null: aún se están mirando
+    /** El idioma con el que se leyeron: sus nombres ya vienen escritos. */
+    let packageSourcesLanguage = "";
+    $effect(() => {
+        const language = app.catalog.language;
+        if ((section !== "behavior" && !searchingSettings) || packageSourcesLanguage === language) return;
+        packageSourcesLanguage = language;
+        void api.packageUpdateSources().then((items) => { packageSources = items; }).catch(() => {
+            // Al volver a la pestaña se pregunta otra vez.
+            packageSourcesLanguage = "";
+            packageSources ??= [];
+        });
+    });
+    function mutedSources(): string[] {
+        return (draft?.packageUpdateMutedSources ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+    }
+    function setSourceNotified(id: string, notified: boolean): void {
+        if (!draft) return;
+        const others = mutedSources().filter((item) => item !== id);
+        draft.packageUpdateMutedSources = (notified ? others : [...others, id]).join(",");
+    }
+    /** Lo que «Actualizar todo» se salta (`packageUpdateAllSkip`). */
+    function skippedSources(): string[] {
+        return (draft?.packageUpdateAllSkip ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+    }
+    function setSourceInAll(id: string, included: boolean): void {
+        if (!draft) return;
+        const others = skippedSources().filter((item) => item !== id);
+        draft.packageUpdateAllSkip = (included ? others : [...others, id]).join(",");
+    }
     async function clearAiKey(item: AiKeyStored): Promise<void> {
         if (!item.envIds[0]) return;
         await api.aiKeyClear(item.envIds[0]);
         savedAiKeys = await api.aiKeyList();
     }
     /** Carpeta propia de cachés. Medir tamaños recorre carpetas grandes, así
-     *  que se consulta al entrar en Comportamiento, no al abrir el panel. */
+     *  que se consulta al entrar en Entornos, no al abrir el panel. */
     let toolchainStore = $state<ToolchainStoreStatus | null>(null);
     let toolchainStoreBusy = $state(false);
     let toolchainStoreConfirmClear = $state(false);
@@ -197,9 +249,32 @@
         return basename.replace(/\.(?:exe|cmd)$/iu, "") || "wterminal";
     }
 
-    /** Abre una pestaña concreta (la guía avanzada, 04-12). */
-    export function showSection(id: string): void {
-        if (sections.some((tab) => tab.id === id)) section = id as Section;
+    /** Abre una pestaña concreta y, si se pide, uno de sus apartados
+     *  (la guía avanzada, 04-12). */
+    export function showSection(id: string, target?: string): void {
+        if (!SETTINGS_TABS.some((tab) => tab.id === id)) return;
+        changeSection(id as Section);
+        if (target) void tick().then(() => settingsForm?.querySelector(`[data-testid="${target}"]`)?.scrollIntoView({ block: "start" }));
+    }
+
+    /** Cambiar de pestaña lleva siempre arriba del todo (20-12, Romen: «si
+     *  bajas abajo del todo y ahí cambias, te mantiene abajo, lo cual es muy
+     *  poco práctico; que siempre te lleve arriba del todo»). El scroll es del
+     *  marco del panel (`.panel-scroll`), que no cambia al cambiar de pestaña. */
+    function changeSection(id: Section): void {
+        const changed = section !== id;
+        section = id;
+        if (!changed) return;
+        editingSkin = false;
+        // Con la ventana muy baja lo que se desplaza es el panel entero.
+        const toTop = () => {
+            for (const frame of [".panel-scroll", ".panel"]) {
+                const scroller = settingsForm?.closest<HTMLElement>(frame);
+                if (scroller) scroller.scrollTop = 0;
+            }
+        };
+        toTop();
+        void tick().then(toTop);
     }
 
     export async function load(): Promise<void> {
@@ -229,19 +304,8 @@
         // Se piden al backend en vez de reutilizar las que ya hay en memoria:
         // el archivo puede haber cambiado por fuera.
         await app.reloadPreferences();
-        const nextPlugins = await api.listPlugins();
-        const nextWindowsIntegration =
-            app.appInfo?.platform === "windows" ? await api.getWindowsIntegration() : null;
-        const nextPathIntegration = await api.getPathIntegration();
-        const nextProfiles = await api.profileStatus().catch(() => null);
-        const nextDesktopIntegration =
-            app.appInfo?.platform === "linux" ? await api.getDesktopIntegration().catch(() => null) : null;
         if (serial !== loadSerial) return;
-        profiles = nextProfiles;
-        desktopIntegration = nextDesktopIntegration;
-        plugins = nextPlugins;
-        windowsIntegration = nextWindowsIntegration;
-        pathIntegration = nextPathIntegration;
+        fillSystemState(serial);
         if (!app.preferences) {
             resetDraft();
             return;
@@ -252,6 +316,36 @@
         draftBase = { ...app.preferences };
         draft = merged.draft;
         if (merged.edited) scheduleAutoSave();
+    }
+
+    // Lo que el backend manda ya escrito se vuelve a pedir al cambiar de idioma.
+    let filledLanguage = app.catalog.language;
+    $effect(() => {
+        if (app.catalog.language === filledLanguage) return;
+        filledLanguage = app.catalog.language;
+        fillSystemState(loadSerial);
+        if (update) void checkUpdate();
+    });
+
+    /** Lo del sistema, sin que el panel lo espere. */
+    function fillSystemState(serial: number): void {
+        const alive = () => serial === loadSerial;
+        const failed = (cause: unknown) => {
+            statusError = true;
+            status = String(cause);
+        };
+        void fillWhenReady({ ask: api.listPlugins, current: () => plugins, set: (next) => (plugins = next), alive, failed });
+        void fillWhenReady({ ask: api.getPathIntegration, current: () => pathIntegration, set: (next) => (pathIntegration = next), alive, failed });
+        void fillWhenReady<ProfileStatus | null>({ ask: () => api.profileStatus().catch(() => null), current: () => profiles, set: (next) => (profiles = next), alive, failed });
+        if (app.appInfo?.platform === "windows") {
+            windowsIntegrationPending = true;
+            void fillWhenReady({ ask: api.getWindowsIntegration, current: () => windowsIntegration, set: (next) => (windowsIntegration = next), alive, failed })
+                .finally(() => {
+                    if (alive()) windowsIntegrationPending = false;
+                });
+        } else if (app.appInfo?.platform === "linux") {
+            void fillWhenReady<DesktopIntegrationStatus | null>({ ask: () => api.getDesktopIntegration().catch(() => null), current: () => desktopIntegration, set: (next) => (desktopIntegration = next), alive, failed });
+        }
     }
 
     /** Elegir un tema no lo aplica: rellena los colores del borrador con su
@@ -276,40 +370,6 @@
         else scheduleAutoSave();
     }
 
-    let customThemeName = $state("");
-
-    /** Guarda los colores actuales del borrador como un tema con nombre. Va
-     *  dentro de las preferencias: «Exportar perfil» lo lleva consigo. */
-    function saveCustomTheme(): void {
-        if (!draft) return;
-        const label = customThemeName.trim().slice(0, 40);
-        if (!label) return;
-        const current = effectivePalette(draft.themeId, draft, app.themes);
-        const slug = label.toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 24) || "tema";
-        const theme: CustomTheme = {
-            id: `custom-${slug}-${Date.now().toString(36)}`.slice(0, 48),
-            label,
-            palette: {
-                background: draft.uiBackgroundColor,
-                surface: draft.uiSurfaceColor,
-                surfaceAlt: draft.uiSurfaceAltColor,
-                border: draft.uiBorderColor,
-                text: draft.uiTextColor,
-                muted: draft.uiMutedColor,
-                accent: draft.accentColor,
-                accentSoft: draft.accentSoftColor || current?.accentSoft || draft.uiSurfaceColor,
-                terminalBackground: draft.terminalBackground,
-                terminalForeground: draft.terminalForeground,
-                selection: draft.terminalSelectionColor,
-            },
-            ansi: [...(draft.terminalAnsiColors ?? [])],
-        };
-        draft.customThemes = [...(draft.customThemes ?? []), theme];
-        draft.themeId = theme.id;
-        customThemeName = "";
-        scheduleAutoSave();
-    }
-
     function deleteCustomTheme(id: string): void {
         if (!draft) return;
         draft.customThemes = (draft.customThemes ?? []).filter((theme) => theme.id !== id);
@@ -319,30 +379,6 @@
             return;
         }
         scheduleAutoSave();
-    }
-
-    /** Paleta ANSI: se reemplaza el arreglo entero en cada cambio para que el
-     *  borrador nunca comparta el de las preferencias aplicadas. */
-    function toggleAnsiPalette(event: Event): void {
-        if (!draft) return;
-        draft.terminalAnsiColors = (event.currentTarget as HTMLInputElement).checked ? [...DEFAULT_ANSI_COLORS] : [];
-        scheduleAutoSave();
-    }
-
-    function setAnsiColor(index: number, value: string): void {
-        if (!draft || draft.terminalAnsiColors.length !== ANSI_COLOR_KEYS.length) return;
-        draft.terminalAnsiColors = draft.terminalAnsiColors.map((color, position) => (position === index ? value : color));
-    }
-
-    function ansiColorLabel(index: number): string {
-        const names = [
-            app.t("settings.ansiBlack", "Negro"), app.t("settings.ansiRed", "Rojo"),
-            app.t("settings.ansiGreen", "Verde"), app.t("settings.ansiYellow", "Amarillo"),
-            app.t("settings.ansiBlue", "Azul"), app.t("settings.ansiMagenta", "Magenta"),
-            app.t("settings.ansiCyan", "Cian"), app.t("settings.ansiWhite", "Blanco"),
-        ];
-        const name = names[index % 8];
-        return index < 8 ? name : app.t("settings.ansiBright", "{color} brillante").replace("{color}", name);
     }
 
     function translateThemeLabel(theme: ThemePreset): string {
@@ -355,7 +391,7 @@
         if (theme.id === "nordic") return app.t("theme.nordic", theme.label);
         if (theme.id === "crimson") return app.t("theme.crimson", theme.label);
         if (theme.id === "matrix") return app.t("theme.greenPhosphor", theme.label);
-        if (theme.id === "contrast") return app.t("theme.highContrast", theme.label);
+        if (theme.id === "gold") return app.t("theme.gold", theme.label);
         if (theme.id === "slate") return app.t("theme.slate", theme.label);
         if (theme.id === "plum") return app.t("theme.plum", theme.label);
         if (theme.id === "teal") return app.t("theme.turquoise", theme.label);
@@ -377,7 +413,7 @@
         if (theme.id === "forest") return app.t("themeHint.forest", theme.description);
         if (theme.id === "matrix") return app.t("themeHint.matrix", theme.description);
         if (theme.id === "amber") return app.t("themeHint.amber", theme.description);
-        if (theme.id === "contrast") return app.t("themeHint.contrast", theme.description);
+        if (theme.id === "gold") return app.t("themeHint.gold", theme.description);
         if (theme.id === "crimson") return app.t("themeHint.crimson", theme.description);
         if (theme.id === "ruby") return app.t("themeHint.ruby", theme.description);
         if (theme.id === "violet") return app.t("themeHint.violet", theme.description);
@@ -431,10 +467,10 @@
         window.dispatchEvent(new CustomEvent("winslim:open-panel", { detail: { panel: "scripts" } }));
     }
 
-    const environmentGroups = $derived([...new Set(app.environments.map((environment) => environment.group))]);
+    const environmentGroups = $derived([...new Set(app.detectedEnvironments.map((environment) => environment.group))]);
     const visibleEnvironments = $derived.by(() => {
         const needle = environmentQuery.trim();
-        return app.environments.filter((environment) =>
+        return app.detectedEnvironments.filter((environment) =>
             (environmentGroup === 'all' || environment.group === environmentGroup) &&
             (!needle || includesLocalized(`${environment.label} ${environment.group} ${environmentGroupLabel(environment.group, app.t.bind(app))}`, needle, app.catalog.language))
         );
@@ -681,8 +717,7 @@
 
     /** Buscador de Ajustes: con texto, se ven todas las secciones y solo lo
      *  que lo contiene (`settings-search.ts`). Sin texto, las pestañas
-     *  largas (`showSettingsIndex`: hoy solo Comportamiento) tienen un índice
-     *  de sus apartados. Además, cada fila con una
+     *  con varios apartados tienen su índice (`showSettingsIndex`). Además, cada fila con una
      *  explicación breve la enseña entera al pasar el ratón. */
     let settingsQuery = $state("");
     const searchingSettings = $derived(settingsQuery.trim().length > 0);
@@ -726,9 +761,9 @@
         }
         sectionHeadings = query
             ? []
-            : [...form.querySelectorAll(":scope > section > .heading > strong")]
-                  .map((heading) => heading.textContent?.trim() ?? "")
-                  .filter(Boolean);
+            : [...form.querySelectorAll(HEADINGS)]
+                  .map((heading) => heading.querySelector("summary .name, strong")?.textContent?.trim() ?? "");
+        trackHeading();
     }
 
     $effect(() => {
@@ -737,16 +772,52 @@
         void section;
         void draft;
         void app.catalog.language;
+        // Lo del sistema llega después de enseñar el panel.
+        void [windowsIntegration, windowsIntegrationPending, pathIntegration, desktopIntegration, profiles, plugins];
         if (!form) return;
         void tick().then(() => {
             if (settingsForm === form) refreshSettingsView(form, query);
         });
     });
 
-    function jumpToHeading(index: number): void {
-        const headings = settingsForm?.querySelectorAll(":scope > section > .heading");
-        headings?.[index]?.scrollIntoView({ block: "start", behavior: "smooth" });
+    const HEADINGS = ":scope > section > :is(.heading, .settings-subgroup, details.program)";
+
+    async function jumpToHeading(index: number): Promise<void> {
+        editingSkin = false;
+        await tick();
+        const heading = settingsForm?.querySelectorAll(HEADINGS)[index];
+        // Un programa se abre al ir a él: plegado solo enseña su nombre.
+        if (heading instanceof HTMLDetailsElement) heading.open = true;
+        await tick();
+        heading?.scrollIntoView({ block: "start", behavior: "smooth" });
     }
+
+    /** El apartado que se está leyendo: el último cuyo título ya pasó por
+     *  arriba, o el último de todos si no queda más que bajar. */
+    let currentHeading = $state(0);
+    function trackHeading(): void {
+        const scroller = settingsForm?.closest<HTMLElement>(".panel-scroll");
+        if (!scroller || !settingsForm) return;
+        const top = scroller.getBoundingClientRect().top + 40;
+        const headings = [...settingsForm.querySelectorAll(HEADINGS)];
+        const atEnd = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+        currentHeading = atEnd ? headings.length - 1 : Math.max(0, headings.filter((heading) => heading.getBoundingClientRect().top <= top).length - 1);
+    }
+    $effect(() => {
+        const scroller = settingsForm?.closest(".panel-scroll");
+        if (!scroller) return;
+        scroller.addEventListener("scroll", trackHeading, { passive: true });
+        return () => scroller.removeEventListener("scroll", trackHeading);
+    });
+    // Con muchos apartados (Programas), el que se lee puede no caber en la
+    // columna. En fila no: movería también el contenido. Con el primero se
+    // vuelve arriba del todo, donde están el buscador y las categorías.
+    $effect(() => {
+        const first = currentHeading <= 0;
+        void sectionHeadings;
+        void tick().then(() => settingsForm?.closest('[role="dialog"]')
+            ?.querySelector(".settings-nav.side .settings-index [aria-current]")?.scrollIntoView({ block: first ? "end" : "nearest" }));
+    });
 
     /** El tamaño de la interfaz se escribe a mano: se aplica al confirmar
      *  (Intro o salir del cuadro), no con cada tecla, para que escribir «150»
@@ -766,6 +837,7 @@
     }
 
     let viewportWidth = $state(window.innerWidth);
+    let viewportHeight = $state(window.innerHeight);
     const appliedUiScale = $derived(draft ? effectiveUiScale(draft.uiScale, viewportWidth) : 100);
 
     function scheduleAutoSave(): void {
@@ -793,9 +865,13 @@
         autoSaveState = 'saving';
         try {
             await app.resetPreferences(keys);
+            // Lo del registro no son preferencias: vuelve a lo de fábrica aparte.
+            if (windowsIntegration?.supported && keys.includes("externalControl")) {
+                windowsIntegration = await api.resetWindowsIntegration();
+            }
             resetDraft();
             statusError = false;
-            status = app.t("settings.resetDoneCount", "Restablecidos {count} apartados.").replace("{count}", String(groups));
+            status = app.t("settings.resetDoneCount", "Apartados restablecidos: {count}.").replace("{count}", String(groups));
             autoSaveState = 'saved';
             resetDialogOpen = false;
         } catch (cause) {
@@ -813,13 +889,56 @@
         }
     }
 
+    /** Lo que no se pudo guardar entero de un perfil (20-12), tras el mensaje. */
+    function withWarnings(message: string, warnings?: string[]): string {
+        return warnings && warnings.length > 0 ? `${message} ${warnings.join(" ")}` : message;
+    }
+
     async function exportProfile(): Promise<void> {
         const result = await api.exportProfile(app.appInfo?.platform ?? "linux");
         if (!result) return;
         statusError = !result.ok;
         status = result.ok
-            ? app.t("settings.profileExported", "Perfil portable exportado como script.")
+            ? withWarnings(app.t("settings.profileExported", "Perfil portable exportado como script."), result.warnings)
             : (result.error ?? app.t("settings.profileExportFailed", "No se pudo exportar el perfil."));
+        profiles = await api.profileStatus().catch(() => profiles);
+    }
+
+    // Qué guarda un perfil (20-12): partes y, de los ajustes, todos o solo
+    // algunos apartados (los del diálogo de «Restablecer»).
+    const chosenParts = $derived(profileParts(draft?.profileParts));
+    const chosenSettingsGroups = $derived(settingsGroupsFromKeys(draft?.profileSettingsKeys));
+    let someSettings = $state<boolean | null>(null);
+    const settingsScopeSome = $derived(someSettings ?? Boolean(draft?.profileSettingsKeys));
+
+    function setProfilePart(part: ProfilePart, on: boolean): void {
+        if (!draft) return;
+        draft.profileParts = withProfilePart(draft.profileParts, part, on);
+        scheduleAutoSave();
+    }
+
+    function setSettingsScope(some: boolean): void {
+        if (!draft) return;
+        someSettings = some;
+        if (!some) draft.profileSettingsKeys = "";
+        scheduleAutoSave();
+    }
+
+    function setSettingsGroup(id: string, on: boolean): void {
+        if (!draft) return;
+        const groups = new Set(chosenSettingsGroups);
+        if (on) groups.add(id);
+        else groups.delete(id);
+        draft.profileSettingsKeys = settingsKeysForGroups(groups);
+        scheduleAutoSave();
+    }
+
+    async function profileImported(): Promise<void> {
+        await app.reloadPreferences();
+        resetDraft();
+        someSettings = null;
+        statusError = false;
+        status = app.t("settings.profileImported", "Perfil importado, validado y aplicado.");
         profiles = await api.profileStatus().catch(() => profiles);
     }
 
@@ -840,7 +959,7 @@
         const result = await api.saveProfileNow().catch((cause) => ({ ok: false, error: String(cause) }));
         statusError = !result.ok;
         status = result.ok
-            ? app.t("settings.profileSaved", "Perfil guardado en {dir}.").replace("{dir}", profiles?.dir ?? "")
+            ? withWarnings(app.t("settings.profileSaved", "Perfil guardado en {dir}.").replace("{dir}", profiles?.dir ?? ""), "warnings" in result ? result.warnings : undefined)
             : (result.error ?? app.t("settings.profileExportFailed", "No se pudo exportar el perfil."));
         profiles = await api.profileStatus().catch(() => profiles);
     }
@@ -887,19 +1006,6 @@
         window.setTimeout(() => row.classList.remove("notice-target"), 1800);
     }
 
-    async function importProfile(): Promise<void> {
-        const result = await api.importProfile();
-        if (!result) return;
-        statusError = !result.ok;
-        if (!result.ok) {
-            status = result.error ?? app.t("settings.profileImportFailed", "No se pudo importar el perfil.");
-            return;
-        }
-        await app.reloadPreferences();
-        resetDraft();
-        status = app.t("settings.profileImported", "Perfil importado, validado y aplicado.");
-    }
-
     async function installPlugin(): Promise<void> {
         try {
             const installed = await api.installPlugin();
@@ -934,17 +1040,80 @@
         }
     }
 
-    async function toggleWindowsIntegration(): Promise<void> {
-        if (!windowsIntegration) return;
+    // El tema instalable se elige fuera del borrador (se prueba antes de
+    // guardarlo): sin seguirlo, el siguiente autoguardado lo deshacía.
+    $effect(() => {
+        const { skinId = "", skinStyle = "" } = app.preferences ?? {};
+        untrack(() => { if (draft && (draft.skinId !== skinId || draft.skinStyle !== skinStyle)) Object.assign(draft, { skinId, skinStyle }); });
+    });
+
+    /** La muestra de un estilo: lo que se vería, con las casillas de Tema puestas. */
+    function styleSwatch(skin: SkinEntry, style: string): string {
+        const shown = highContrastPreferences(skinPreferences(draft!, skin, style, app.themes));
+        return `background: linear-gradient(135deg, ${shown.uiBackgroundColor} 0 45%, ${shown.uiSurfaceColor} 45% 64%, ${shown.accentColor} 64%)`;
+    }
+
+    const chooseStyle = (skin: SkinEntry, style: string) => skinAction(() => (app.skin?.id === skin.id ? app.setSkinStyle(style) : app.trySkin(skin.id, style)));
+
+    async function skinAction(run: () => Promise<string | void>): Promise<void> {
         try {
-            windowsIntegration = await api.setWindowsIntegration(!windowsIntegration.contextMenuRegistered);
+            status = (await run()) ?? "";
             statusError = false;
-            status = app.t("settings.windowsIntegrationUpdated", "Integración de Windows actualizada para el usuario actual.");
         } catch (cause) {
             statusError = true;
             status = String(cause);
         }
     }
+
+    const installSkin = () => skinAction(async () => {
+        const installed = await api.installSkin();
+        if (!installed) return;
+        app.skins = installed[1];
+        await app.trySkin(installed[0]);
+    });
+
+    const removeSkin = (id: string) => skinAction(async () => {
+        if (app.skin?.id === id) await app.clearSkin();
+        app.skins = await api.removeSkin(id);
+    });
+
+    const exportSkin = (id: string) => skinAction(async () => await api.exportSkin(id) ?? undefined);
+
+    // Cada vista previa es una ventana entera en pequeño: las diez a la vez
+    // retrasaban abrir Ajustes. Se montan al acercarse y se quedan hasta cerrar.
+    const nearSkins = $state<Record<string, boolean>>({});
+    function whenNear(node: HTMLElement, id: string): { destroy: () => void } {
+        const observer = new IntersectionObserver((entries) => {
+            if (!entries.some((entry) => entry.isIntersecting)) return;
+            nearSkins[id] = true;
+            observer.disconnect();
+        }, { root: node.closest(".panel-scroll"), rootMargin: "400px" });
+        observer.observe(node);
+        // Al cerrar Ajustes se olvida: si no, la próxima vez se dibujarían todas al abrir.
+        return { destroy: () => { observer.disconnect(); delete nearSkins[id]; } };
+    }
+
+    // El editor ocupa la pestaña. Al salir, lo que haya a medias se queda en
+    // `app.skinDraft` y se puede seguir.
+    let editingSkin = $state(false);
+
+    function editSkin(from: SkinEntry | null): void {
+        // Uno a medias no se pierde por empezar otro.
+        if (draftPending && app.skinDraft) {
+            if (from?.id === app.skinDraft.skin.id) {
+                editingSkin = true;
+                return;
+            }
+            statusError = true;
+            status = app.t("skin.edit.pending", "«{name}» está sin guardar. Sigue con él o descártalo antes de empezar otro.").replace("{name}", app.skinDraft.skin.name);
+            return;
+        }
+        const name = !from ? app.t("skin.edit.newName", "Mi tema") : from.builtin ? app.t("skin.edit.copyName", "{name} (copia)").replace("{name}", app.skinText(from, "name")) : from.name;
+        app.editSkin(from, name);
+        editingSkin = true;
+    }
+
+    const draftPending = $derived(app.skinDraft !== null && JSON.stringify(app.skinDraft.skin) !== app.skinDraft.saved);
 
     let adminRestarting = $state(false);
     let runAsAdminFlagBusy = $state(false);
@@ -1100,6 +1269,7 @@
      *  pintarla se mide y, si se sale del panel por cualquier lado, se
      *  desplaza lo justo para que quepa entera. */
     let storageTipElement = $state<HTMLElement | null>(null);
+    let profileImport = $state<ProfileImport | null>(null);
     $effect(() => {
         const tip = storageTipElement;
         if (!storageTip || !tip) return;
@@ -1113,8 +1283,19 @@
         storageTip = null;
     }
 
+    /** Idioma de los nombres que hay a la vista: llegan traducidos del backend
+     *  y volver a pedirlos puede tardar 3 s (mide el disco). Al cambiar de
+     *  idioma se quitan, en vez de dejarlos en el anterior (build 15, 23-12). */
+    let toolchainStoreLanguage = "";
+
     async function refreshToolchainStore(remeasureExternal = false): Promise<void> {
         const serial = ++toolchainStoreSerial;
+        const language = app.catalog.language;
+        if (language !== toolchainStoreLanguage) {
+            toolchainStore = null;
+            toolchainExternal = null;
+            toolchainStoreLanguage = language;
+        }
         toolchainStoreBusy = true;
         void refreshToolchainExternal(remeasureExternal);
         try {
@@ -1278,7 +1459,7 @@
         window.dispatchEvent(new CustomEvent("winslim:open-panel", { detail: { panel: "deps", query: search } }));
     }
 
-    // Se mide al entrar en Comportamiento y otra vez cuando el guardado
+    // Se mide al entrar en Entornos y otra vez cuando el guardado
     // automático confirma un cambio de activación o de carpeta. También al
     // cambiar de idioma: los nombres y explicaciones vienen del backend ya
     // traducidos (barrido de idiomas, 13-12).
@@ -1286,7 +1467,7 @@
         app.preferences ? `${app.preferences.toolchainStoreEnabled}|${app.preferences.toolchainStoreDir}|${app.catalog.language}` : "",
     );
     $effect(() => {
-        if (section !== "behavior" || !toolchainStorePreferenceKey) return;
+        if (section !== "environments" || !toolchainStorePreferenceKey) return;
         toolchainStoreConfirmClear = false;
         void refreshToolchainStore();
         void refreshRegenerable();
@@ -1416,22 +1597,10 @@
         (app.appInfo?.projectLeads ?? [])[0] ?? (app.appInfo?.developers ?? [])[0],
     );
 
-    const sections: { id: Section; label: string }[] = $derived([
-        { id: "appearance", label: app.t("settings.appearance", "Apariencia") },
-        { id: "terminal", label: app.t("settings.terminal", "Terminal") },
-        { id: "ai", label: app.t("settings.aiTab", "IA") },
-        // 22-11 (Romen: «reorganiza un poco los ajustes»): Comportamiento
-        // tenía once bloques; los atajos y lo que toca Windows tienen pestaña
-        // propia. El id «behavior» se conserva (pruebas y enlaces de Avisos).
-        { id: "behavior", label: app.t("settings.general", "General") },
-        { id: "shortcuts", label: app.t("settings.shortcutsTab", "Atajos") },
-        { id: "system", label: app.t("settings.system", "Sistema") },
-        { id: "programs", label: app.t("settings.programs", "Programas") },
-        { id: "about", label: app.t("settings.about", "Información") },
-    ]);
+    const tabLabel = (id: Section): string => settingsTabLabel(id, (key, fallback) => app.t(key, fallback));
 </script>
 
-<svelte:window bind:innerWidth={viewportWidth} />
+<svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
 
 <!-- El pie va en el del panel, fuera del scroll: dentro y `sticky`, en un
      equipo con gráfica AMD se quedó pintado a media pantalla encima de las
@@ -1439,7 +1608,9 @@
 {#snippet settingsFooter()}
     <div class="footer">
         <span class="autosave-state" data-testid="settings-autosave" data-state={autoSaveState} aria-live="polite">
-            {#if autoSaveState === 'saving' || autoSaveState === 'pending'}
+            {#if editingSkin}
+                {app.t("skin.edit.savedApart", "El tema se guarda con «Guardar»")}
+            {:else if autoSaveState === 'saving' || autoSaveState === 'pending'}
                 {app.t("settings.autoSaving", "Guardando automáticamente…")}
             {:else if autoSaveState === 'error'}
                 {app.t("settings.autoSaveError", "No se pudo guardar automáticamente.")}
@@ -1450,7 +1621,7 @@
         <button
             type="button"
             class="secondary"
-            disabled={saving}
+            disabled={saving || editingSkin}
             onclick={() => { resetDialogOpen = true; }}
         >
             <span data-testid="settings-reset-label">{app.t("settings.reset", "Restablecer")}</span>
@@ -1460,39 +1631,15 @@
 
 <Panel
     id="settings"
-    title={`${app.appInfo?.name ?? "Terminal"} · ${app.t("settings.title", "Preferencias")}`}
-    subtitle={status ||
-        app.t(
-            "settings.subtitle",
-            "Personaliza la interfaz sin cambiar el sistema.",
-        )}
-    error={statusError}
-    width={760}
-    height={640}
+    title={`${app.appInfo?.name ?? "Terminal"} · ${app.t("toolbar.settings", "Ajustes")}`}
+    subtitle={status || settingsTabDescription(section, (key, fallback) => app.t(key, fallback))}
+    error={statusError && status !== ""}
+    width={900}
+    height={680}
+    sideNav
     footer={draft ? settingsFooter : undefined}
 >
-    {#snippet header()}
-        <div
-            class="tabs"
-            role="tablist"
-            aria-label={app.t("settings.sections", "Secciones de preferencias")}
-        >
-            {#each sections as tab (tab.id)}
-                <button
-                    type="button"
-                    role="tab"
-                    data-testid={`settings-tab-${tab.id}`}
-                    aria-selected={section === tab.id}
-                    class:active={section === tab.id}
-                    onclick={() => {
-                        section = tab.id;
-                        if (tab.id === "about" && !update) void checkUpdate();
-                    }}
-                >
-                    {tab.label}
-                </button>
-            {/each}
-        </div>
+    {#snippet header(side: boolean)}
         <div class="settings-search" role="search">
             <input
                 type="search"
@@ -1515,34 +1662,69 @@
                 </small>
             {/if}
         </div>
-        {#if showSettingsIndex(sectionHeadings.length, searchingSettings)}
-            <nav class="settings-index" data-testid="settings-index" aria-label={app.t("settings.index", "Ir a un apartado")}>
-                {#each sectionHeadings as heading, index (`${index}-${heading}`)}
-                    <button type="button" onclick={() => jumpToHeading(index)}>{heading}</button>
+        <!-- En columna, los apartados de la categoría abierta salen bajo ella
+             (`order`); arriba, en su propia fila. -->
+        <div class="settings-nav" class:side>
+            <div
+                class="tabs"
+                role="tablist"
+                aria-orientation={side ? "vertical" : "horizontal"}
+                aria-label={app.t("settings.sections", "Secciones de preferencias")}
+            >
+                {#each SETTINGS_TABS as tab, index (tab.id)}
+                    <button
+                        type="button"
+                        role="tab"
+                        style:order={index * 2}
+                        data-testid={`settings-tab-${tab.id}`}
+                        aria-selected={section === tab.id}
+                        class:active={section === tab.id}
+                        onclick={() => {
+                            changeSection(tab.id);
+                            if (tab.id === "about" && !update) void checkUpdate();
+                        }}
+                    >
+                        {tabLabel(tab.id)}
+                    </button>
                 {/each}
-            </nav>
-        {/if}
+            </div>
+            {#if showSettingsIndex(sectionHeadings.length, searchingSettings, side, (viewportHeight * 100) / appliedUiScale)}
+                <nav
+                    class="settings-index"
+                    data-testid="settings-index"
+                    style:order={SETTINGS_TABS.findIndex((tab) => tab.id === section) * 2 + 1}
+                    aria-label={app.t("settings.index", "Ir a un apartado")}
+                >
+                    {#each sectionHeadings as heading, index (`${index}-${heading}`)}
+                        <button type="button" aria-current={(editingSkin ? heading === app.t("settings.skins", "Temas") : index === currentHeading) ? "true" : undefined} onclick={() => jumpToHeading(index)}>{heading}</button>
+                    {/each}
+                </nav>
+            {/if}
+        </div>
     {/snippet}
 
     {#if !draft}
         <div class="loading">
             {app.t("settings.loading", "Cargando preferencias…")}
         </div>
+    {:else if editingSkin && app.skinDraft && !searchingSettings}
+        <SkinEditor onclose={() => jumpToHeading(sectionHeadings.indexOf(app.t("settings.skins", "Temas")))} onexport={exportSkin} />
     {:else}
         <form bind:this={settingsForm} class="settings-form" onsubmit={save} oninput={scheduleAutoSave} onchange={scheduleAutoSave}>
             {#if section === "appearance" || searchingSettings}
-                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{app.t("settings.appearance", "Apariencia")}</h3>{/if}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("appearance")}</h3>{/if}
                 <section>
                     <div class="heading">
-                        <strong>{app.t("settings.theme", "Tema")}</strong>
+                        <strong>{app.t("settings.themeColors", "Estilos")}</strong>
                         <span>
                             {app.t(
                                 "settings.themeHint",
-                                "Todas oscuras, pensadas para lectura prolongada. Una de ellas es de alto contraste.",
+                                "Cambian solo los colores. Todos son oscuros, y cualquiera se puede poner en alto contraste con la casilla de abajo.",
                             )}
                         </span>
                     </div>
 
+                    {#if app.skin && app.skinStyle !== USER_STYLE && app.skinStyles(app.skin).length}<p class="field-hint" data-testid="settings-theme-overruled">{app.t("settings.themeOverruled", "Ahora mandan los colores de «{name}», el tema que tienes puesto. Para ver estos, elige «Tus colores» en él o quítalo, más abajo.").replace("{name}", app.skinText(app.skin, "name"))}</p>{/if}
                     <div class="themes">
                         {#each app.themes as theme (theme.id)}
                             <label
@@ -1571,7 +1753,7 @@
                                 class="theme-card custom"
                                 class:selected={draft.themeId === theme.id}
                                 data-testid="settings-custom-theme"
-                                title={app.t("settings.customThemeTitle", "Tema guardado por ti")}
+                                title={app.t("settings.customThemeTitle", "Estilo guardado por ti")}
                             >
                                 <input
                                     type="radio"
@@ -1589,8 +1771,8 @@
                                     type="button"
                                     class="theme-delete"
                                     data-testid="settings-custom-theme-delete"
-                                    aria-label={app.t("settings.customThemeDelete", "Borrar el tema «{name}»").replace("{name}", theme.label)}
-                                    title={app.t("settings.customThemeDelete", "Borrar el tema «{name}»").replace("{name}", theme.label)}
+                                    aria-label={app.t("settings.customThemeDelete", "Borrar el estilo «{name}»").replace("{name}", theme.label)}
+                                    title={app.t("settings.customThemeDelete", "Borrar el estilo «{name}»").replace("{name}", theme.label)}
                                     onclick={(event) => { event.preventDefault(); deleteCustomTheme(theme.id); }}
                                 >×</button>
                             </label>
@@ -1605,117 +1787,116 @@
                             onchange={toggleRecolorAll}
                         />
                         <span>
-                            <strong>{app.t("settings.themeRecolorAll", "Recolorear toda la interfaz con el tema")}</strong>
-                            <small>{app.t("settings.themeRecolorAllHint", "Desactivado, todos los temas usan el fondo negro de «{theme}» y solo cambian el acento y el resaltado. Activado, el tema cambia también fondos, superficies y texto.").replace("{theme}", app.t("theme.techCyan", "Cian técnico"))}</small>
+                            <strong>{app.t("settings.themeRecolorAll", "Recolorear toda la interfaz con el estilo")}</strong>
+                            <small>{app.t("settings.themeRecolorAllHint", "Desactivado, todos los estilos usan el fondo negro de «{theme}» y solo cambian el acento y el resaltado. Activado, el estilo cambia también fondos, superficies y texto.").replace("{theme}", app.t("theme.silver", "Negro y plata"))}</small>
                         </span>
                     </label>
 
-                    <div class="custom-theme-save">
+                    <!-- 20-12: el alto contraste es una casilla para cualquier
+                         tema, no un tema más; los colores de abajo siguen
+                         siendo los del usuario. -->
+                    <label class="check">
                         <input
-                            type="text"
-                            data-testid="settings-custom-theme-name"
-                            maxlength="40"
-                            placeholder={app.t("settings.customThemeName", "Nombre del tema nuevo")}
-                            aria-label={app.t("settings.customThemeName", "Nombre del tema nuevo")}
-                            value={customThemeName}
-                            oninput={(event) => { event.stopPropagation(); customThemeName = event.currentTarget.value; }}
-                            onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); saveCustomTheme(); } }}
+                            data-testid="settings-theme-high-contrast"
+                            type="checkbox"
+                            bind:checked={draft.themeHighContrast}
                         />
-                        <button
-                            type="button"
-                            class="secondary"
-                            data-testid="settings-custom-theme-save"
-                            disabled={!customThemeName.trim()}
-                            onclick={saveCustomTheme}
-                        >{app.t("settings.customThemeSave", "Guardar como tema")}</button>
-                        <small>{app.t("settings.customThemeHint", "Guarda los colores de abajo y la paleta ANSI. Los temas propios viajan con «Exportar perfil».")}</small>
+                        <span>
+                            <strong>{app.t("settings.themeHighContrast", "Alto contraste")}</strong>
+                            <small>{app.t("settings.themeHighContrastHint", "Pone en alto contraste el estilo que tengas, de fábrica o tuyo: texto blanco, fondos más negros y bordes, acento y colores de la terminal más visibles. Los colores de aquí abajo no cambian; el alto contraste se aplica por encima.")}</small>
+                        </span>
+                    </label>
+
+                    <div class="heading" data-testid="settings-accessibility">
+                        <strong>{app.t("settings.accessibility", "Accesibilidad")}</strong>
+                    </div>
+                    <label class="field">
+                        <span>{app.t("settings.terminalContrast", "Contraste mínimo del texto de la terminal")}</span>
+                        <select data-testid="settings-terminal-contrast" bind:value={draft.terminalContrast}>
+                            <option value="off">{app.t("settings.terminalContrastOff", "Sin cambios")}</option>
+                            <option value="aa">{app.t("settings.terminalContrastAa", "Legible (4,5:1)")}</option>
+                            <option value="aaa">{app.t("settings.terminalContrastAaa", "Muy legible (7:1)")}</option>
+                        </select>
+                        <small class="field-hint">{app.t("settings.terminalContrastHint", "Aclara u oscurece solo el texto que no se lee sobre su fondo; lo demás conserva su color.")}</small>
+                    </label>
+                    <label class="field">
+                        <span>{app.t("settings.screenReader", "Lector de pantalla")}</span>
+                        <select data-testid="settings-screen-reader" bind:value={draft.screenReader}>
+                            <option value="auto">{app.t("settings.screenReaderAuto", "Automático: si Windows dice que hay uno")}</option>
+                            <option value="on">{app.t("settings.screenReaderOn", "Siempre")}</option>
+                            <option value="off">{app.t("settings.screenReaderOff", "Nunca")}</option>
+                        </select>
+                        <small class="field-hint">{app.t("settings.screenReaderHint", "Pasa al lector (Narrador, NVDA…) lo que sale en la terminal. Solo hace falta con uno en marcha.")}</small>
+                    </label>
+                    {#if app.appInfo?.platform === "windows"}
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-system-contrast" bind:checked={draft.systemContrast} />
+                        <span>
+                            <strong>{app.t("settings.systemContrast", "Usar los temas de contraste de Windows")}</strong>
+                            <small>{app.t("settings.systemContrastHint", "Con uno puesto en Windows, toda la ventana usa sus colores. Los tuyos vuelven al quitarlo.")}</small>
+                        </span>
+                    </label>
+                    {/if}
+
+                    <ThemeEditor bind:draft changed={scheduleAutoSave} />
+
+                    <div class="heading">
+                        <strong>{app.t("settings.skins", "Temas")}</strong>
+                        <span>{app.t("settings.skinsHint", "Cambian la ventana: qué botones hay, dónde van, qué forma tienen y sus colores. Los de fábrica traen tres combinaciones cada uno; «Tus colores» deja los de tu estilo. Prueba uno, cópialo para hacerlo tuyo o crea otro desde cero. Cada uno es un archivo que se puede compartir y no lleva código. Si alguno te deja sin botones, escribe :theme default.")}</span>
+                    </div>
+                    <div class="update-row">
+                        <button type="button" class="secondary" data-testid="settings-skin-install" onclick={installSkin}>{app.t("settings.skinInstall", "Instalar un tema…")}</button>
+                        <button type="button" class="secondary" data-testid="settings-skin-new" onclick={() => editSkin(null)}>{app.t("skin.edit.new", "Crear un tema")}</button>
+                        {#if draftPending && app.skinDraft}<button type="button" class="secondary" data-testid="settings-skin-resume" onclick={() => { status = ""; editingSkin = true; }}>{app.t("skin.edit.resume", "Seguir con «{name}», sin guardar").replace("{name}", app.skinDraft.skin.name)}</button>
+                            <button type="button" class="secondary" data-testid="settings-skin-discard" onclick={() => { app.showSkinDraft(false); app.skinDraft = null; status = ""; }}>{app.t("skin.edit.discard", "Descartarlo")}</button>{/if}
+                    </div>
+                    {#if app.skins.some((skin) => app.skinStyles(skin).length)}<div class="field-hint">{app.t("settings.skinStylesHint", "Algunos temas traen colores propios: sus muestras son esos colores, y «Tus colores» deja los de tu estilo. «Recolorear toda la interfaz con el estilo» y «Alto contraste», arriba, valen también para ellos.")}</div>{/if}
+                    <div class="skins">
+                    {#each app.skins as skin (skin.id)}
+                        {@const styles = app.skinStyles(skin)}
+                        <div class="skin-row" class:active={app.skin?.id === skin.id} data-testid="settings-skin" data-skin-id={skin.id}>
+                            <div class="skin-view" inert use:whenNear={skin.id}>{#if nearSkins[skin.id]}<SkinPreview skin={app.inLanguage(skin)} style={app.skin?.id === skin.id ? app.skinStyle : ""} view="window" selected="" onselect={() => {}} />{/if}</div>
+                            <span><strong>{app.skinText(skin, "name")}</strong><small>{app.skinText(skin, "description")}</small>{#if !skin.builtin}<small>{[skin.author, skin.version].filter(Boolean).join(" · ")}</small>{/if}</span>
+                            {#if styles.length}
+                                <div class="skin-styles" role="group" aria-label={app.t("settings.skinStyles", "Estilos de «{name}»").replace("{name}", app.skinText(skin, "name"))}>
+                                    {#each styles as style (style.id)}
+                                        <button
+                                            type="button"
+                                            class="skin-style"
+                                            data-testid="settings-skin-style"
+                                            data-style-id={style.id}
+                                            aria-pressed={app.skin?.id === skin.id && app.skinStyle === style.id}
+                                            onclick={() => chooseStyle(skin, style.id)}
+                                        ><span class="swatch" style={styleSwatch(skin, style.id)}></span>{style.label}</button>
+                                    {/each}
+                                </div>
+                            {/if}
+                            <div class="update-row">
+                                {#if app.skin?.id === skin.id}
+                                    <button type="button" class="secondary" data-testid="settings-skin-stop" onclick={() => skinAction(() => app.clearSkin())}>{app.t("skin.undo", "Quitar el tema")}</button>
+                                {:else}
+                                    <button type="button" class="primary" data-testid="settings-skin-try" onclick={() => skinAction(() => app.trySkin(skin.id))}>{app.t("settings.skinTry", "Probar")}</button>
+                                {/if}
+                                <button type="button" class="secondary" data-testid="settings-skin-edit" title={skin.builtin ? app.t("skin.edit.copyHint", "Abre el editor con una copia tuya; el de fábrica no cambia") : undefined} onclick={() => editSkin(skin)}>{skin.builtin ? app.t("skin.edit.copy", "Copiar y editar") : app.t("skin.edit.edit", "Editar")}</button>
+                                <button type="button" class="secondary" data-testid="settings-skin-export" title={app.t("settings.skinExportHint", "Guarda su archivo, para compartirlo o usarlo de plantilla")} onclick={() => exportSkin(skin.id)}>{app.t("settings.skinExport", "Guardar copia…")}</button>
+                                {#if !skin.builtin}<button type="button" class="secondary" data-testid="settings-skin-remove" onclick={() => removeSkin(skin.id)}>{app.t("settings.removePlugin", "Retirar")}</button>{/if}
+                            </div>
+                        </div>
+                    {/each}
                     </div>
 
-                    <!-- La muestra usa los colores del BORRADOR, no los
-                         aplicados: es lo que deja ver un color antes de
-                         quedarse con él. -->
-                    <div
-                        class="preview"
-                        style="background: {draft.terminalBackground}; color: {draft.terminalForeground}; border-color: {draft.accentColor}"
-                    >
-                        <span style="color: {draft.accentColor}"
-                            >usuario@equipo</span
-                        ><strong style="color: {draft.accentColor}"
-                            >:~/proyecto</strong
-                        ><em style="color: {draft.accentColor}">$</em> npm run check
+                    <div class="heading">
+                        <strong>{app.t("settings.uiLayout", "Letra y tamaño de la interfaz")}</strong>
                     </div>
-
                     <div class="grid">
-                        <label class="field">
-                            <span>{app.t("settings.accent", "Acento")}</span>
-                            <input
-                                type="color"
-                                bind:value={draft.accentColor}
-                            />
-                        </label>
-                        <label class="field"><span>{app.t("settings.uiBackground", "Fondo de la aplicación")}</span><input type="color" bind:value={draft.uiBackgroundColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiSurface", "Superficie principal")}</span><input type="color" bind:value={draft.uiSurfaceColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiSurfaceAlt", "Superficie secundaria")}</span><input type="color" bind:value={draft.uiSurfaceAltColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiBorder", "Bordes")}</span><input type="color" bind:value={draft.uiBorderColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiText", "Texto de interfaz")}</span><input type="color" bind:value={draft.uiTextColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiMuted", "Texto atenuado")}</span><input type="color" bind:value={draft.uiMutedColor} /></label>
-                        <label class="field"><span>{app.t("settings.terminalSelection", "Selección de terminal")}</span><input type="color" bind:value={draft.terminalSelectionColor} /></label>
-                        <label class="field">
-                            <span
-                                >{app.t(
-                                    "settings.bannerColor",
-                                    "Color de información del sistema",
-                                )}</span
-                            >
-                            <input
-                                type="color"
-                                bind:value={draft.fastfetchColor}
-                            />
-                        </label>
-                        <label class="field">
-                            <span>{app.t("settings.cursorColor", "Color del cursor")}</span>
-                            <input type="color" bind:value={draft.terminalCursorColor} />
-                        </label>
-                        <label class="field">
-                            <span
-                                >{app.t(
-                                    "settings.terminalBg",
-                                    "Fondo terminal",
-                                )}</span
-                            >
-                            <input
-                                type="color"
-                                bind:value={draft.terminalBackground}
-                            />
-                        </label>
-                        <label class="field">
-                            <span
-                                >{app.t(
-                                    "settings.terminalFg",
-                                    "Texto terminal",
-                                )}</span
-                            >
-                            <input
-                                type="color"
-                                bind:value={draft.terminalForeground}
-                            />
-                        </label>
-                        <!-- 04-12: el fondo de lo activo y los colores de estado,
-                             editables como los demás (antes fijos del tema). -->
-                        <label class="field" title={app.t("settings.accentSoftHint", "Fondo de la pestaña, el botón o el tema elegidos.")}><span>{app.t("settings.accentSoft", "Fondo de lo activo")}</span><input data-testid="settings-accent-soft" type="color" bind:value={draft.accentSoftColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiDanger", "Color de error")}</span><input data-testid="settings-ui-danger" type="color" bind:value={draft.uiDangerColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiWarning", "Color de aviso")}</span><input data-testid="settings-ui-warning" type="color" bind:value={draft.uiWarningColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiSuccess", "Color de correcto")}</span><input data-testid="settings-ui-success" type="color" bind:value={draft.uiSuccessColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiFavorite", "Color de favoritos")}</span><input data-testid="settings-ui-favorite" type="color" bind:value={draft.uiFavoriteColor} /></label>
-                        <label class="field"><span>{app.t("settings.uiOnline", "Color de disponible")}</span><input data-testid="settings-ui-online" type="color" bind:value={draft.uiOnlineColor} /></label>
-                        <label class="field">
+                        <label class="field" title={app.t("settings.densityHint", "Espacio entre los elementos de la ventana: la compacta enseña más a la vez.")}>
                             <span
                                 >{app.t(
                                     "settings.density",
                                     "Densidad de interfaz",
                                 )}</span
                             >
-                            <select bind:value={draft.uiDensity}>
+                            <select data-testid="settings-ui-density" bind:value={draft.uiDensity}>
                                 <option value="comfortable">
                                     {app.t(
                                         "settings.densityComfortable",
@@ -1728,6 +1909,13 @@
                                         "Compacta",
                                     )}
                                 </option>
+                            </select>
+                        </label>
+                        <label class="field span-2">
+                            <span>{app.t("settings.uiFontFamily", "Letra de la interfaz")}</span>
+                            <select data-testid="settings-ui-font-family" bind:value={draft.uiFontFamily}>
+                                <option value="terminal">{app.t("settings.uiFontFamilyTerminal", "La misma que la terminal")}</option>
+                                <option value="system">{app.t("settings.uiFontFamilySystem", "La del sistema")}</option>
                             </select>
                         </label>
                         <label class="field">
@@ -1746,52 +1934,167 @@
                                 />
                                 <span aria-hidden="true">%</span>
                             </span>
-                            {#if appliedUiScale < draft.uiScale}
-                                <small data-testid="settings-ui-scale-limited">{app.t("settings.uiScaleLimited", "Aplicado: {scale} %. La ventana es demasiado estrecha para más; al ensancharla se aplica lo pedido.").replace("{scale}", String(appliedUiScale))}</small>
-                            {/if}
-                            <small>{app.t("settings.uiScaleHint", "Escribe un valor entre 80 y 500 %. Botones, paneles, desplegables y textos; la terminal conserva su letra. Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0.")}</small>
                         </label>
                     </div>
-
+                    {#if appliedUiScale < draft.uiScale}
+                        <div class="field-hint" data-testid="settings-ui-scale-limited">{app.t("settings.uiScaleLimited", "Aplicado: {scale} %. La ventana es demasiado estrecha para más; al ensancharla se aplica lo pedido.").replace("{scale}", String(appliedUiScale))}</div>
+                    {/if}
+                    <div class="field-hint">{app.t("settings.uiScaleHint", "Escribe un valor entre 80 y 500 %. Botones, paneles, desplegables y textos; la terminal conserva su letra. {shortcutUiScaleUp} / {shortcutUiScaleDown} / {shortcutUiScaleReset}.")}</div>
+                    <div class="heading">
+                        <strong>{app.t("settings.buttonsPanels", "Botones y paneles")}</strong>
+                        <span>{app.t("settings.interfaceModulesHint", "Elige qué controles quieres ver. Las funciones ocultas siguen disponibles mediante sus atajos o comandos.")}</span>
+                    </div>
+                    <label class="check"><input data-testid="settings-show-tab-bar" type="checkbox" bind:checked={draft.showTabBar} /><span><strong>{app.t("settings.showTabBar", "Barra de pestañas")}</strong><small>{app.t("settings.showTabBarHint", "Muestra las pestañas, el botón + y el control de terminales divididas.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-environment-selector" type="checkbox" bind:checked={draft.showEnvironmentSelector} /><span><strong>{app.t("settings.showEnvironmentSelector", "Selector de entorno")}</strong><small>{app.t("settings.showEnvironmentSelectorHint", "Muestra la shell activa y los REPL favoritos.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-refresh" type="checkbox" bind:checked={draft.showRefreshButton} /><span><strong>{app.t("settings.showRefreshButton", "Refrescar entornos")}</strong><small>{app.t("settings.showRefreshButtonHint", "Botón para volver a detectar shells, intérpretes y contenedores.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-language" type="checkbox" bind:checked={draft.showLanguageButton} /><span><strong>{app.t("settings.showLanguageButton", "Selector de idioma")}</strong><small>{app.t("settings.showLanguageButtonHint", "Botón de la barra para cambiar el idioma de la interfaz.")}</small></span></label>
                     <label class="check">
                         <input
-                            data-testid="settings-ansi-enabled"
                             type="checkbox"
-                            checked={draft.terminalAnsiColors.length === ANSI_COLOR_KEYS.length}
-                            onchange={toggleAnsiPalette}
+                            data-testid="settings-show-agent-chat-button"
+                            disabled={!draft.agentChat}
+                            bind:checked={draft.showAgentChatButton}
                         />
                         <span>
-                            <strong>{app.t("settings.ansiPalette", "Colores ANSI propios")}</strong>
-                            <small>{app.t("settings.ansiPaletteHint", "Los 16 colores con los que los programas pintan su salida (ls, git, prompts). Desactivado, se usan los de la terminal.")}</small>
+                            <strong
+                                >{app.t(
+                                    "settings.showAgentChatButton",
+                                    "Botón «Chat IA» en la barra",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.showAgentChatButtonHint",
+                                    "Muestra arriba el botón que abre y cierra el chat de agentes. Sin él, el chat se abre con :chat, la paleta o su atajo.",
+                                )}</small
+                            >
                         </span>
                     </label>
-                    {#if draft.terminalAnsiColors.length === ANSI_COLOR_KEYS.length}
-                        <div class="ansi-grid" data-testid="settings-ansi-grid">
-                            {#each draft.terminalAnsiColors as color, index (index)}
-                                <label class="ansi-color" title={ansiColorLabel(index)}>
+                    <label class="check"><input data-testid="settings-show-dependencies" type="checkbox" bind:checked={draft.showDependenciesPanel} /><span><strong>{app.t("toolbar.deps", "Entorno y dependencias")}</strong><small>{app.t("settings.showDependenciesHint", "Instalar, actualizar y quitar herramientas, lenguajes, shells y modelos de IA.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-projects" type="checkbox" bind:checked={draft.showProjectsPanel} /><span><strong>{app.t("toolbar.projects", "Proyectos")}</strong><small>{app.t("settings.showProjectsHint", "Tus repositorios de GitHub: anclados, clonados, explorar y Mi GitHub.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-library" type="checkbox" bind:checked={draft.showScriptsPanel} /><span><strong>{app.t("toolbar.scripts", "Biblioteca")}</strong><small>{app.t("settings.showLibraryHint", "Tus scripts y los de la carpeta actual, listos para ejecutar.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-explorer" type="checkbox" bind:checked={draft.showExplorerPanel} /><span><strong>{app.t("toolbar.explorer", "Explorador")}</strong><small>{app.t("settings.showExplorerHint", "Árbol de archivos de la carpeta de la terminal, con vistas previas.")}</small></span></label>
+                    <label class="check">
+                        <input
+                            data-testid="settings-exclusive-groups"
+                            type="checkbox"
+                            bind:checked={draft.exclusiveAccordionGroups}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.exclusiveGroups",
+                                    "Una lista abierta por panel",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.exclusiveGroupsHint",
+                                    "Al abrir una, cierra la anterior.",
+                                )}</small
+                            >
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            data-testid="settings-auto-open-first"
+                            type="checkbox"
+                            bind:checked={draft.autoOpenFirstGroup}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.autoOpenFirst",
+                                    "Abrir la primera lista",
+                                )}</strong
+                            >
+                            <small>
+                                {app.t(
+                                    "settings.autoOpenFirstHint",
+                                    "Por defecto, todas las listas empiezan cerradas; solo se abre la primera si activas esta opción.",
+                                )}
+                            </small>
+                        </span>
+                    </label>
+                    <label class="check"><input data-testid="settings-terminal-only" type="checkbox" bind:checked={draft.terminalOnlyMode} /><span><strong>{app.t("settings.terminalOnlyMode", "Modo de terminal limpia")}</strong><small>{app.t("settings.terminalOnlyModeHint", "Oculta la barra superior y las pestañas para dejar la ventana dedicada a la terminal. Se recupera con el atajo configurado.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-terminal-only-guide" type="checkbox" bind:checked={draft.showTerminalOnlyGuide} /><span><strong>{app.t("settings.terminalOnlyGuide", "Guía visible en pantalla limpia")}</strong><small>{app.t("settings.terminalOnlyGuideHint", "Muestra el atajo actual para volver al modo normal mientras la pantalla limpia está activa.")}</small></span></label>
+                    <div class="heading">
+                        <strong>{app.t("settings.rightClickHeading", "Clic derecho")}</strong>
+                    </div>
+                    <label class="field">
+                        <span>{app.t("settings.terminalRightClick", "Clic derecho en la terminal")}</span>
+                        <select data-testid="settings-terminal-right-click" bind:value={draft.terminalRightClick}>
+                            <option value="menu">{app.t("settings.terminalRightClickMenu", "Abrir el menú")}</option>
+                            <option value="paste">{app.t("settings.terminalRightClickPaste", "Pegar (como las consolas de Windows)")}</option>
+                            <option value="copyPaste">{app.t("settings.terminalRightClickCopyPaste", "Copiar si hay selección; si no, pegar")}</option>
+                        </select>
+                        <small class="field-hint">{app.t("settings.terminalRightClickHint", "Con Mayús pulsada, el clic derecho abre siempre el menú.")}</small>
+                    </label>
+                    <fieldset class="menu-items" data-testid="settings-terminal-menu-items">
+                        <legend>{app.t("settings.terminalMenuItems", "Opciones del menú del clic derecho")}</legend>
+                        {#each TERMINAL_MENU_ITEMS as item (item)}
+                            <label class="check">
+                                <input
+                                    type="checkbox"
+                                    data-testid={`settings-terminal-menu-${item}`}
+                                    checked={!hiddenMenuItems(draft.terminalMenuHidden).has(item)}
+                                    onchange={(event) => {
+                                        if (draft) draft.terminalMenuHidden = withMenuItem(draft.terminalMenuHidden, item, event.currentTarget.checked);
+                                    }}
+                                />
+                                <span><strong>{app.t(TERMINAL_MENU_LABELS[item].key, TERMINAL_MENU_LABELS[item].fallback)}</strong></span>
+                            </label>
+                        {/each}
+                    </fieldset>
+                    <div class="heading" data-testid="settings-shortcuts">
+                        <strong>{app.t("settings.shortcuts", "Atajos de teclado")}</strong>
+                        <span>{app.t("settings.shortcutsHint", "Pulsa una combinación para grabarla. Se capturan antes que la terminal; deja un campo vacío para no asignar ese atajo.")}</span>
+                    </div>
+                    {#each SHORTCUT_GROUPS as group (group.id)}
+                        <strong class="subgroup-title shortcut-group">{app.t(group.labelKey, group.fallback)}</strong>
+                        {#each group.shortcuts as shortcut (shortcut.key)}
+                            <label class="field shortcut-field">
+                                <span>{app.t(shortcut.labelKey, shortcut.fallback)}</span>
+                                <div class="shortcut-control">
                                     <input
-                                        type="color"
-                                        value={color}
-                                        aria-label={ansiColorLabel(index)}
-                                        oninput={(event) => setAnsiColor(index, event.currentTarget.value)}
+                                        data-shortcut-input
+                                        data-testid={`shortcut-${shortcut.key}`}
+                                        readonly
+                                        spellcheck="false"
+                                        value={formatShortcut(draft[shortcut.key])}
+                                        placeholder={app.t("settings.shortcutUnset", "Sin asignar")}
+                                        aria-label={app.t(shortcut.labelKey, shortcut.fallback)}
+                                        onkeydown={(event) => captureShortcut(event, shortcut.key)}
                                     />
-                                    <small>{ansiColorLabel(index)}</small>
-                                </label>
-                            {/each}
-                        </div>
-                        <div
-                            class="preview ansi-preview"
-                            style="background: {draft.terminalBackground}; color: {draft.terminalForeground}"
-                        >
-                            {#each draft.terminalAnsiColors as color, index (index)}<span style="color: {color}">■</span>{/each}
-                        </div>
-                    {/if}
-
+                                    <button
+                                        type="button"
+                                        class="secondary shortcut-clear"
+                                        title={app.t("settings.aiKeyClear", "Borrar")}
+                                        aria-label={`${app.t("settings.aiKeyClear", "Borrar")} ${app.t(shortcut.labelKey, shortcut.fallback)}`}
+                                        onclick={() => {
+                                            if (draft) {
+                                                draft[shortcut.key] = '';
+                                                scheduleAutoSave();
+                                            }
+                                        }}
+                                    >×</button>
+                                </div>
+                                {#if draft[shortcut.key]}
+                                    {@const conflict = shortcutConflicts(shortcut.key, draft)}
+                                    {#if conflict.duplicateOf}
+                                        <small class="shortcut-warning" data-testid={`shortcut-duplicate-${shortcut.key}`}>{app.t("settings.shortcutDuplicate", "También es el atajo de «{other}»: solo funcionará uno.").replace("{other}", app.t(SHORTCUT_DEFINITIONS.find((item) => item.key === conflict.duplicateOf)?.labelKey ?? "", SHORTCUT_DEFINITIONS.find((item) => item.key === conflict.duplicateOf)?.fallback ?? ""))}</small>
+                                    {:else if conflict.shell}
+                                        <small class="shortcut-warning" data-testid={`shortcut-shell-${shortcut.key}`}>{app.t("settings.shortcutShellConflict", "Las shells también usan esta tecla para editar la línea (bash, zsh, PowerShell): dentro de la terminal ganará el atajo.")}</small>
+                                    {/if}
+                                {/if}
+                            </label>
+                        {/each}
+                    {/each}
                 </section>
             {/if}
 
             {#if section === "terminal" || searchingSettings}
-                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{app.t("settings.terminal", "Terminal")}</h3>{/if}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("terminal")}</h3>{/if}
                 <section>
                     <div class="heading">
                         <strong
@@ -1839,7 +2142,7 @@
                                 bind:value={draft.terminalFontSize}
                             />
                         </label>
-                        <label class="field">
+                        <label class="field" title={app.t("settings.lineHeightHint", "Separación entre líneas: 1 es la propia de la letra.")}>
                             <span
                                 >{app.t(
                                     "settings.lineHeight",
@@ -1925,7 +2228,7 @@
                                 >
                             </select>
                         </label>
-                        <label class="field">
+                        <label class="field" title={app.t("settings.paddingHint", "Espacio libre entre el texto y el borde de la terminal.")}>
                             <span
                                 >{app.t(
                                     "settings.padding",
@@ -1940,7 +2243,7 @@
                                 bind:value={draft.terminalPadding}
                             />
                         </label>
-                        <label class="field">
+                        <label class="field" title={app.t("settings.scrollSensitivityHint", "Cuanto más alto, más líneas avanza con cada paso de la rueda.")}>
                             <span
                                 >{app.t(
                                     "settings.scrollSensitivity",
@@ -1955,7 +2258,7 @@
                                 bind:value={draft.terminalScrollSensitivity}
                             />
                         </label>
-                        <label class="field span-2">
+                        <label class="field span-2" title={app.t("settings.scrollbackHint", "Hasta dónde puedes volver a leer subiendo. Más líneas gastan más memoria en cada pestaña.")}>
                             <span
                                 >{app.t(
                                     "settings.scrollback",
@@ -1992,6 +2295,49 @@
                             >
                         </span>
                     </label>
+                    <!-- Copiar al seleccionar (22-11, Romen: «seleccionar ya
+                         copia»), con su casilla para apagarlo. -->
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-copy-on-select" bind:checked={draft.copyOnSelect} />
+                        <span>
+                            <strong>{app.t("settings.copyOnSelect", "Copiar al seleccionar")}</strong>
+                            <small>{app.t("settings.copyOnSelectHint", "Copiar el texto seleccionado directamente al portapapeles.")}</small>
+                        </span>
+                    </label>
+                    <div class="heading" data-testid="settings-safety">
+                        <strong>{app.t("settings.safety", "Pegar, cerrar y recuperar pestañas")}</strong>
+                    </div>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-paste-warning" bind:checked={draft.pasteWarning} />
+                        <span>
+                            <strong>{app.t("settings.pasteWarning", "Preguntar antes de pegar varias líneas")}</strong>
+                            <small>{app.t("settings.pasteWarningHint", "Enseña lo que se va a pegar. En cmd y PowerShell, cada línea puede ejecutarse nada más pegarla.")}</small>
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-paste-warning-held" disabled={!draft.pasteWarning} bind:checked={draft.pasteWarningHeld} />
+                        <span>
+                            <strong>{app.t("settings.pasteWarningHeld", "También si la shell espera al Intro")}</strong>
+                            <small>{app.t("settings.pasteWarningHeldHint", "Bash, zsh y fish reciben las líneas juntas y no ejecutan nada hasta que pulsas Intro.")}</small>
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-close-warning" disabled={!draft.terminalCommandMarks} bind:checked={draft.closeWarning} />
+                        <span>
+                            <strong>{app.t("settings.closeWarning", "Preguntar antes de cerrar con órdenes en marcha")}</strong>
+                            <small>{app.t("settings.closeWarningHint", "Al cerrar una pestaña o la ventana, dice qué se va a cortar. Necesita «Marcar dónde empieza y acaba cada orden».")}</small>
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-restore-tabs" bind:checked={draft.restoreTabs} />
+                        <span>
+                            <strong>{app.t("settings.restoreTabs", "Recuperar las pestañas al volver a abrir")}</strong>
+                            <small>{app.t("settings.restoreTabsHint", "Con su entorno, su carpeta, su nombre, su color y la vista dividida. Las órdenes que corrían no se repiten.")}</small>
+                        </span>
+                    </label>
+                    <div class="heading">
+                        <strong>{app.t("settings.commandsLinks", "Órdenes y enlaces")}</strong>
+                    </div>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -2013,143 +2359,6 @@
                             >
                         </span>
                     </label>
-                    <div class="settings-subgroup" data-testid="settings-busy-tabs">
-                        <strong class="subgroup-title">{app.t("settings.busyTabsTitle", "Pestañas ocupadas y avisos al terminar")}</strong>
-                        <small class="subgroup-hint">{app.t("settings.busyTabsHint", "Funciona en las shells que marcan sus órdenes (cmd, PowerShell, bash, zsh y fish). El nombre y el color puestos a mano siempre mandan.")}</small>
-                        <label class="check">
-                            <input
-                                type="checkbox"
-                                data-testid="settings-busy-tab-rename"
-                                disabled={!draft.terminalCommandMarks}
-                                bind:checked={draft.busyTabRename}
-                            />
-                            <span>
-                                <strong>{app.t("settings.busyTabRename", "Poner el nombre de la orden a la pestaña mientras corre")}</strong>
-                                <small>{app.t("settings.busyTabRenameHint", "Si una orden tarda (journalctl, npm run dev, ping -t…), la pestaña se llama como ella hasta que termina y luego vuelve a su nombre.")}</small>
-                            </span>
-                        </label>
-                        <label class="check">
-                            <input
-                                type="checkbox"
-                                data-testid="settings-busy-tab-color"
-                                disabled={!draft.terminalCommandMarks}
-                                bind:checked={draft.busyTabColor}
-                            />
-                            <span>
-                                <strong>{app.t("settings.busyTabColor", "Y darle un color según el tipo de orden")}</strong>
-                                <small>{app.t("settings.busyTabColorHint", "Primero tus reglas, luego el color del tipo de orden y, si no se reconoce, uno por turno. El color se cambia a mano desde el menú de la pestaña.")}</small>
-                            </span>
-                        </label>
-                        <div class="grid">
-                            <label class="field">
-                                <span>{app.t("settings.busyTabSeconds", "A partir de estos segundos")}</span>
-                                <input type="number" data-testid="settings-busy-tab-seconds" min="1" max="3600" step="1" bind:value={draft.busyTabSeconds} />
-                            </label>
-                            <label class="field">
-                                <span>{app.t("settings.busyTabSecondsLowPower", "En modo de bajo consumo")}</span>
-                                <input type="number" data-testid="settings-busy-tab-seconds-low-power" min="1" max="3600" step="1" bind:value={draft.busyTabSecondsLowPower} />
-                            </label>
-                            {#each BUSY_CATEGORIES as category (category)}
-                                <label class="field span-2">
-                                    <span>{busyCategoryName(category)}</span>
-                                    <select
-                                        data-testid={`settings-busy-color-${category}`}
-                                        disabled={!draft.busyTabColor}
-                                        value={busyCategoryColor(category)}
-                                        onchange={(event) => setBusyCategoryColor(category, (event.currentTarget as HTMLSelectElement).value)}
-                                    >
-                                        <option value="">{app.t("settings.busyColorTurn", "Por turno")}</option>
-                                        {#each BUSY_TAB_COLORS as color (color)}
-                                            <option value={color}>{busyColorName(color)}</option>
-                                        {/each}
-                                    </select>
-                                </label>
-                            {/each}
-                            <label class="field span-2" title={app.t("settings.busyTabRulesHint", "Principio de la orden = color, separadas por punto y coma. Colores: red, orange, yellow, green, cyan, blue, purple, pink.")}>
-                                <span>{app.t("settings.busyTabRules", "Tus reglas (mandan sobre el tipo)")}</span>
-                                <input
-                                    type="text"
-                                    data-testid="settings-busy-tab-rules"
-                                    maxlength="2000"
-                                    spellcheck="false"
-                                    placeholder="kubectl logs=pink; ping=yellow"
-                                    disabled={!draft.busyTabColor}
-                                    bind:value={draft.busyTabRules}
-                                />
-                            </label>
-                            <label class="field span-2" title={app.t("settings.busyTabExcludeHint", "Programas que duran pero estás usando (editores, monitores, otras shells): solo cambian el nombre, sin color, aviso ni vista de vigilancia.")}>
-                                <span>{app.t("settings.busyTabExclude", "Programas que no cuentan como «cargando»")}</span>
-                                <input
-                                    type="text"
-                                    data-testid="settings-busy-tab-exclude"
-                                    maxlength="2000"
-                                    spellcheck="false"
-                                    bind:value={draft.busyTabExclude}
-                                />
-                            </label>
-                        </div>
-                        <label class="check">
-                            <input
-                                type="checkbox"
-                                data-testid="settings-command-done-notice"
-                                disabled={!draft.terminalCommandMarks}
-                                bind:checked={draft.commandDoneNotice}
-                            />
-                            <span>
-                                <strong>{app.t("settings.commandDoneNotice", "Avisar cuando termina una orden larga")}</strong>
-                                <small>{app.t("settings.commandDoneNoticeHint", "Con lo que tardó y, si falló, su código. Si WTerminal no está delante, también parpadea en la barra de tareas.")}</small>
-                            </span>
-                        </label>
-                        <div class="grid">
-                            <label class="field">
-                                <span>{app.t("settings.commandDoneSeconds", "Si tardó al menos estos segundos")}</span>
-                                <input type="number" data-testid="settings-command-done-seconds" min="1" max="86400" step="1" disabled={!draft.commandDoneNotice} bind:value={draft.commandDoneSeconds} />
-                            </label>
-                            <label class="field">
-                                <span>{app.t("settings.commandDoneSecondsLowPower", "En modo de bajo consumo")}</span>
-                                <input type="number" data-testid="settings-command-done-seconds-low-power" min="1" max="86400" step="1" disabled={!draft.commandDoneNotice} bind:value={draft.commandDoneSecondsLowPower} />
-                            </label>
-                        </div>
-                        <label class="check">
-                            <input
-                                type="checkbox"
-                                data-testid="settings-command-done-other-tab"
-                                disabled={!draft.commandDoneNotice}
-                                bind:checked={draft.commandDoneOtherTab}
-                            />
-                            <span>
-                                <strong>{app.t("settings.commandDoneOtherTab", "Si termina en otra pestaña, avisar en la que estás viendo")}</strong>
-                                <small>{app.t("settings.commandDoneOtherTabHint", "Dice qué orden, cuánto tardó y de qué pestaña viene, con un botón para ir a ella.")}</small>
-                            </span>
-                        </label>
-                        <label class="check">
-                            <input
-                                type="checkbox"
-                                data-testid="settings-busy-tab-group"
-                                disabled={!draft.terminalCommandMarks}
-                                bind:checked={draft.busyTabGroup}
-                            />
-                            <span>
-                                <strong>{app.t("settings.busyTabGroup", "Al entrar en una pestaña ocupada, verla junto a las demás en marcha")}</strong>
-                                <small>{app.t("settings.busyTabGroupHint", "Hasta cuatro en la vista dividida, si no tenías ya una. Con dos o más en marcha también sale el botón «En marcha» en la barra de pestañas.")}</small>
-                            </span>
-                        </label>
-                        <label class="check">
-                            <input
-                                type="checkbox"
-                                data-testid="settings-busy-tab-ungroup"
-                                bind:checked={draft.busyTabUngroup}
-                            />
-                            <span>
-                                <strong>{app.t("settings.busyTabUngroup", "Sacar de esa vista las que terminan")}</strong>
-                                <small>{app.t("settings.busyTabUngroupHint", "Nunca la que estás mirando, para no quitarte el resultado de delante. Una vista dividida hecha a mano no se toca.")}</small>
-                            </span>
-                        </label>
-                        <label class="field">
-                            <span>{app.t("settings.busyTabUngroupSeconds", "Pasados estos segundos")}</span>
-                            <input type="number" data-testid="settings-busy-tab-ungroup-seconds" min="0" max="3600" step="1" disabled={!draft.busyTabUngroup} bind:value={draft.busyTabUngroupSeconds} />
-                        </label>
-                    </div>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -2262,128 +2471,166 @@
                         <input type="checkbox" data-testid="settings-suggest-missing-tools" bind:checked={draft.suggestMissingTools} />
                         <span>
                             <strong>{app.t("settings.suggestMissingTools", "Ofrecer instalar las órdenes que faltan")}</strong>
-                            <small>{app.t("settings.suggestMissingToolsHint", "Si escribes una orden que no existe y WTerminal sabe instalarla, lo ofrece abajo (nunca instala nada solo).")}</small>
+                            <small>{app.t("settings.suggestMissingToolsHint", "Si escribes una orden que no existe y WTerminal sabe instalarla, lo ofrece abajo; si la pide un panel (clonar sin Git, entrar en GitHub sin gh), pregunta con un popup que la instala directamente. Nunca instala nada sin preguntar.")}</small>
                         </span>
                     </label>
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            bind:checked={draft.showSystemBanner}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.showBanner",
-                                    "Mostrar información del sistema",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.showBannerHint",
-                                    "Imprime el resumen una vez dentro de la salida de la terminal.",
-                                )}</small
-                            >
-                        </span>
-                    </label>
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            data-testid="settings-banner-image"
-                            bind:checked={draft.bannerImage}
-                            disabled={!draft.showSystemBanner}
-                        />
-                        <span>
-                            <strong>{app.t("settings.bannerImage", "Imagen a la izquierda del banner")}</strong>
-                            <small>{app.t(
-                                "settings.bannerImageHint",
-                                "Como el logo de fastfetch: el de la app o una imagen tuya. Solo aparece en paneles con sitio para ella y el texto, y se mueve con el banner.",
-                            )}</small>
-                        </span>
-                    </label>
-                    {#if draft.bannerImage && draft.showSystemBanner}
-                        <div class="banner-image-settings" data-testid="settings-banner-image-options">
-                            <img
-                                class="banner-image-preview"
-                                data-testid="settings-banner-image-preview"
-                                src={app.bannerImageUrl}
-                                alt={app.t("settings.bannerImagePreview", "Vista previa de la imagen del banner")}
+                    <div class="settings-subgroup" data-testid="settings-busy-tabs">
+                        <strong class="subgroup-title">{app.t("settings.busyTabsTitle", "Pestañas ocupadas y avisos al terminar")}</strong>
+                        <small class="subgroup-hint">{app.t("settings.busyTabsHint", "Funciona en las shells que marcan sus órdenes (cmd, PowerShell, bash, zsh y fish). El nombre y el color puestos a mano siempre mandan.")}</small>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-testid="settings-busy-tab-rename"
+                                disabled={!draft.terminalCommandMarks}
+                                bind:checked={draft.busyTabRename}
                             />
-                            <div class="banner-image-controls">
-                                <div class="update-row">
-                                    <button type="button" class="secondary" data-testid="settings-banner-image-choose" onclick={chooseBannerImage}>
-                                        {app.t("settings.bannerImageChoose", "Elegir imagen…")}
-                                    </button>
-                                    {#if draft.bannerImagePath}
-                                        <button type="button" class="secondary" data-testid="settings-banner-image-reset" onclick={resetBannerImage}>
-                                            {app.t("settings.bannerImageReset", "Usar el logo de la app")}
-                                        </button>
-                                    {/if}
-                                </div>
-                                <label class="field banner-image-path">
-                                    <span>{app.t("settings.bannerImagePath", "Ruta de la imagen (vacío = logo de la app)")}</span>
-                                    <input
-                                        data-testid="settings-banner-image-path"
-                                        type="text"
-                                        spellcheck="false"
-                                        value={draft.bannerImagePath}
-                                        placeholder={app.t("settings.bannerImageDefault", "Logo de la app (por defecto)")}
-                                        title={draft.bannerImagePath}
-                                        oninput={(event) => event.stopPropagation()}
-                                        onchange={(event) => {
-                                            event.stopPropagation();
-                                            commitBannerImagePath(event.currentTarget.value);
-                                        }}
-                                    />
-                                </label>
-                                {#if app.bannerImageError && draft.bannerImagePath && draft.bannerImagePath === app.preferences?.bannerImagePath}
-                                    <small class="banner-image-error" data-testid="settings-banner-image-error">
-                                        {app.t("settings.bannerImageUnreadable", "No se pudo usar esa imagen; se muestra el logo de la app.")}
-                                        {app.bannerImageError}
-                                    </small>
-                                {/if}
-                                <label class="field banner-image-columns">
-                                    <span>{app.t("settings.bannerImageColumns", "Ancho de la imagen (columnas, 8–40)")}</span>
-                                    <input
-                                        type="number"
-                                        min="8"
-                                        max="40"
-                                        step="1"
-                                        data-testid="settings-banner-image-columns"
-                                        bind:value={draft.bannerImageColumns}
-                                    />
-                                </label>
-                            </div>
+                            <span>
+                                <strong>{app.t("settings.busyTabRename", "Poner el nombre de la orden a la pestaña mientras corre")}</strong>
+                                <small>{app.t("settings.busyTabRenameHint", "Si una orden tarda (journalctl, npm run dev, ping -t…), la pestaña se llama como ella hasta que termina y luego vuelve a su nombre.")}</small>
+                            </span>
+                        </label>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-testid="settings-busy-tab-color"
+                                disabled={!draft.terminalCommandMarks}
+                                bind:checked={draft.busyTabColor}
+                            />
+                            <span>
+                                <strong>{app.t("settings.busyTabColor", "Y darle un color según el tipo de orden")}</strong>
+                                <small>{app.t("settings.busyTabColorHint", "Primero tus reglas, luego el color del tipo de orden y, si no se reconoce, uno por turno. El color se cambia a mano desde el menú de la pestaña.")}</small>
+                            </span>
+                        </label>
+                        <div class="grid">
+                            <label class="field">
+                                <span>{app.t("settings.busyTabSeconds", "A partir de estos segundos")}</span>
+                                <input type="number" data-testid="settings-busy-tab-seconds" min="1" max="3600" step="1" bind:value={draft.busyTabSeconds} />
+                            </label>
+                            <label class="field">
+                                <span>{app.t("settings.busyTabSecondsLowPower", "En modo de bajo consumo")}</span>
+                                <input type="number" data-testid="settings-busy-tab-seconds-low-power" min="1" max="3600" step="1" bind:value={draft.busyTabSecondsLowPower} />
+                            </label>
                         </div>
-                    {/if}
-                    {#if draft.showSystemBanner}
-                        <div class="banner-image-apply">
-                            <small>{app.t("settings.bannerImageApplies", "El ancho de la imagen y activarla o desactivarla se aplican al siguiente banner: clear, sysinfo, una pestaña nueva o este botón.")}</small>
-                            <button type="button" class="secondary" data-testid="settings-banner-reprint" disabled={!app.activeTabId} onclick={reprintBanner}>
-                                {app.t("settings.bannerReprint", "Mostrar el banner ahora")}
-                            </button>
+                        <div class="grid busy-colors">
+                            {#each BUSY_CATEGORIES as category (category)}
+                                {@const color = busyCategoryColor(category) as BusyTabColor | ""}
+                                <label class="field">
+                                    <span><i class="busy-swatch" class:turn={!color} style:background={color ? TAB_COLORS[color] : null}></i>{busyCategoryName(category)}</span>
+                                    <select
+                                        data-testid={`settings-busy-color-${category}`}
+                                        disabled={!draft.busyTabColor}
+                                        value={busyCategoryColor(category)}
+                                        onchange={(event) => setBusyCategoryColor(category, (event.currentTarget as HTMLSelectElement).value)}
+                                    >
+                                        <option value="">{app.t("settings.busyColorTurn", "Por turno")}</option>
+                                        {#each BUSY_TAB_COLORS as color (color)}
+                                            <option value={color}>{busyColorName(color)}</option>
+                                        {/each}
+                                    </select>
+                                </label>
+                            {/each}
                         </div>
-                    {/if}
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            data-testid="settings-clear-reprint-banner"
-                            bind:checked={draft.clearReprintBanner}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.clearReprintBanner",
-                                    "Reimprimir fastfetch al ejecutar clear",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.clearReprintBannerHint",
-                                    "Después de limpiar la pantalla, vuelve a mostrar el resumen del sistema.",
-                                )}</small
-                            >
-                        </span>
-                    </label>
+                        <div class="grid">
+                            <label class="field span-2" title={app.t("settings.busyTabRulesHint", "Principio de la orden = color, separadas por punto y coma. Colores: red, orange, yellow, green, cyan, blue, purple, pink.")}>
+                                <span>{app.t("settings.busyTabRules", "Tus reglas (mandan sobre el tipo)")}</span>
+                                <input
+                                    type="text"
+                                    data-testid="settings-busy-tab-rules"
+                                    maxlength="2000"
+                                    spellcheck="false"
+                                    placeholder="kubectl logs=pink; ping=yellow"
+                                    disabled={!draft.busyTabColor}
+                                    bind:value={draft.busyTabRules}
+                                />
+                            </label>
+                            <label class="field span-2" title={app.t("settings.busyTabExcludeHint", "Programas que duran pero estás usando (editores, monitores, otras shells): solo cambian el nombre, sin color, aviso ni vista de vigilancia.")}>
+                                <span>{app.t("settings.busyTabExclude", "Programas que no cuentan como «cargando»")}</span>
+                                <input
+                                    type="text"
+                                    data-testid="settings-busy-tab-exclude"
+                                    maxlength="2000"
+                                    spellcheck="false"
+                                    bind:value={draft.busyTabExclude}
+                                />
+                            </label>
+                        </div>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-testid="settings-command-done-notice"
+                                disabled={!draft.terminalCommandMarks}
+                                bind:checked={draft.commandDoneNotice}
+                            />
+                            <span>
+                                <strong>{app.t("settings.commandDoneNotice", "Avisar cuando termina una orden larga")}</strong>
+                                <small>{app.t("settings.commandDoneNoticeHint", "Con lo que tardó y, si falló, su código. Si WTerminal no está delante, también parpadea en la barra de tareas.")}</small>
+                            </span>
+                        </label>
+                        <div class="grid">
+                            <label class="field">
+                                <span>{app.t("settings.commandDoneSeconds", "Si tardó al menos estos segundos")}</span>
+                                <input type="number" data-testid="settings-command-done-seconds" min="1" max="86400" step="1" disabled={!draft.commandDoneNotice} bind:value={draft.commandDoneSeconds} />
+                            </label>
+                            <label class="field">
+                                <span>{app.t("settings.commandDoneSecondsLowPower", "En modo de bajo consumo")}</span>
+                                <input type="number" data-testid="settings-command-done-seconds-low-power" min="1" max="86400" step="1" disabled={!draft.commandDoneNotice} bind:value={draft.commandDoneSecondsLowPower} />
+                            </label>
+                            <label class="field">
+                                <span>{app.t("settings.commandDoneNoticeSeconds", "Segundos que se ve el aviso (0: hasta cerrarlo)")}</span>
+                                <input type="number" data-testid="settings-command-done-notice-seconds" min="0" max="3600" step="1" disabled={!draft.commandDoneNotice || !draft.commandDoneOtherTab} bind:value={draft.commandDoneNoticeSeconds} />
+                            </label>
+                            <label class="field">
+                                <span>{app.t("settings.busyDoneMarkSeconds", "Segundos que la pestaña enseña que terminó")}</span>
+                                <input type="number" data-testid="settings-busy-done-mark-seconds" min="0" max="3600" step="1" disabled={!draft.terminalCommandMarks} bind:value={draft.busyDoneMarkSeconds} />
+                            </label>
+                            <label class="field">
+                                <span>{app.t("settings.commandHistoryMax", "Órdenes que recuerda el buscador del historial (0: ninguna)")}</span>
+                                <input type="number" data-testid="settings-command-history-max" min="0" max="100000" step="1" disabled={!draft.terminalCommandMarks} bind:value={draft.commandHistoryMax} />
+                            </label>
+                        </div>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-testid="settings-command-done-other-tab"
+                                disabled={!draft.commandDoneNotice}
+                                bind:checked={draft.commandDoneOtherTab}
+                            />
+                            <span>
+                                <strong>{app.t("settings.commandDoneOtherTab", "Si termina en otra pestaña, avisar en la que estás viendo")}</strong>
+                                <small>{app.t("settings.commandDoneOtherTabHint", "Dice qué orden, cuánto tardó y de qué pestaña viene, con un botón para ir a ella.")}</small>
+                            </span>
+                        </label>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-testid="settings-busy-tab-group"
+                                disabled={!draft.terminalCommandMarks}
+                                bind:checked={draft.busyTabGroup}
+                            />
+                            <span>
+                                <strong>{app.t("settings.busyTabGroup", "Al entrar en una pestaña ocupada, verla junto a las demás en marcha")}</strong>
+                                <small>{app.t("settings.busyTabGroupHint", "Hasta cuatro en la vista dividida, si no tenías ya una. Con dos o más en marcha también sale el botón «En marcha» en la barra de pestañas.")}</small>
+                            </span>
+                        </label>
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-testid="settings-busy-tab-ungroup"
+                                bind:checked={draft.busyTabUngroup}
+                            />
+                            <span>
+                                <strong>{app.t("settings.busyTabUngroup", "Sacar de esa vista las que terminan")}</strong>
+                                <small>{app.t("settings.busyTabUngroupHint", "Nunca la que estás mirando, para no quitarte el resultado de delante. Una vista dividida hecha a mano no se toca.")}</small>
+                            </span>
+                        </label>
+                        <label class="field">
+                            <span>{app.t("settings.busyTabUngroupSeconds", "Pasados estos segundos")}</span>
+                            <input type="number" data-testid="settings-busy-tab-ungroup-seconds" min="0" max="3600" step="1" disabled={!draft.busyTabUngroup} bind:value={draft.busyTabUngroupSeconds} />
+                        </label>
+                    </div>
+                    <div class="heading">
+                        <strong>{app.t("settings.typingHelp", "Sugerencias y colores al escribir")}</strong>
+                    </div>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -2504,6 +2751,128 @@
                             </div>
                         </div>
                     {/if}
+                    <div class="heading">
+                        <strong>{app.t("settings.bannerHeading", "Banner de inicio")}</strong>
+                    </div>
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            bind:checked={draft.showSystemBanner}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.showBanner",
+                                    "Mostrar información del sistema",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.showBannerHint",
+                                    "Imprime el resumen una vez dentro de la salida de la terminal.",
+                                )}</small
+                            >
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            data-testid="settings-banner-image"
+                            bind:checked={draft.bannerImage}
+                            disabled={!draft.showSystemBanner}
+                        />
+                        <span>
+                            <strong>{app.t("settings.bannerImage", "Imagen a la izquierda del banner")}</strong>
+                            <small>{app.t(
+                                "settings.bannerImageHint",
+                                "Como el logo de fastfetch: el de la app o una imagen tuya. Solo aparece en paneles con sitio para ella y el texto, y se mueve con el banner.",
+                            )}</small>
+                        </span>
+                    </label>
+                    {#if draft.bannerImage && draft.showSystemBanner}
+                        <div class="banner-image-settings" data-testid="settings-banner-image-options">
+                            <img
+                                class="banner-image-preview"
+                                data-testid="settings-banner-image-preview"
+                                src={app.bannerImageUrl}
+                                alt={app.t("settings.bannerImagePreview", "Vista previa de la imagen del banner")}
+                            />
+                            <div class="banner-image-controls">
+                                <div class="update-row">
+                                    <button type="button" class="secondary" data-testid="settings-banner-image-choose" onclick={chooseBannerImage}>
+                                        {app.t("settings.bannerImageChoose", "Elegir imagen…")}
+                                    </button>
+                                    {#if draft.bannerImagePath}
+                                        <button type="button" class="secondary" data-testid="settings-banner-image-reset" onclick={resetBannerImage}>
+                                            {app.t("settings.bannerImageReset", "Usar el logo de la app")}
+                                        </button>
+                                    {/if}
+                                </div>
+                                <label class="field banner-image-path">
+                                    <span>{app.t("settings.bannerImagePath", "Ruta de la imagen (vacío = logo de la app)")}</span>
+                                    <input
+                                        data-testid="settings-banner-image-path"
+                                        type="text"
+                                        spellcheck="false"
+                                        value={draft.bannerImagePath}
+                                        placeholder={app.t("settings.bannerImageDefault", "Logo de la app (por defecto)")}
+                                        title={draft.bannerImagePath}
+                                        oninput={(event) => event.stopPropagation()}
+                                        onchange={(event) => {
+                                            event.stopPropagation();
+                                            commitBannerImagePath(event.currentTarget.value);
+                                        }}
+                                    />
+                                </label>
+                                {#if app.bannerImageError && draft.bannerImagePath && draft.bannerImagePath === app.preferences?.bannerImagePath}
+                                    <small class="banner-image-error" data-testid="settings-banner-image-error">
+                                        {app.t("settings.bannerImageUnreadable", "No se pudo usar esa imagen; se muestra el logo de la app.")}
+                                        {app.bannerImageError}
+                                    </small>
+                                {/if}
+                                <label class="field banner-image-columns">
+                                    <span>{app.t("settings.bannerImageColumns", "Ancho de la imagen (columnas, 8–40)")}</span>
+                                    <input
+                                        type="number"
+                                        min="8"
+                                        max="40"
+                                        step="1"
+                                        data-testid="settings-banner-image-columns"
+                                        bind:value={draft.bannerImageColumns}
+                                    />
+                                </label>
+                            </div>
+                        </div>
+                    {/if}
+                    {#if draft.showSystemBanner}
+                        <div class="banner-image-apply">
+                            <small>{app.t("settings.bannerImageApplies", "El ancho de la imagen y activarla o desactivarla se aplican al siguiente banner: clear, sysinfo, una pestaña nueva o este botón.")}</small>
+                            <button type="button" class="secondary" data-testid="settings-banner-reprint" disabled={!app.activeTabId} onclick={reprintBanner}>
+                                {app.t("settings.bannerReprint", "Mostrar el banner ahora")}
+                            </button>
+                        </div>
+                    {/if}
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            data-testid="settings-clear-reprint-banner"
+                            bind:checked={draft.clearReprintBanner}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.clearReprintBanner",
+                                    "Reimprimir fastfetch al ejecutar clear",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.clearReprintBannerHint",
+                                    "Después de limpiar la pantalla, vuelve a mostrar el resumen del sistema.",
+                                )}</small
+                            >
+                        </span>
+                    </label>
                     <div class="banner-settings">
                         <div class="heading">
                             <strong>{app.t("settings.bannerSections", "Información del banner")}</strong>
@@ -2534,11 +2903,18 @@
                             {/each}
                         </div>
                     </div>
+                    <div class="heading">
+                        <strong>{app.t("settings.manualAliases", "Alias manuales")}</strong>
+                        <span>{app.t("settings.manualAliasesHint", "Uno por línea: nombre=comando. Admite comandos compuestos; Fish los convierte en functions y conserva $argv. Se aplican a pestañas nuevas.")}</span>
+                    </div>
+                    <label class="field wide alias-editor">
+                        <textarea rows="6" spellcheck="false" placeholder={app.t("settings.aliasExample", "serve=npm run dev&#10;gs=git status")} bind:value={draft.manualAliasesText}></textarea>
+                    </label>
                 </section>
             {/if}
 
             {#if section === "ai" || searchingSettings}
-                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{app.t("settings.aiTab", "IA")}</h3>{/if}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("ai")}</h3>{/if}
                 <section>
                     <div class="heading">
                         <strong>{app.t("settings.aiHeading", "Inteligencia artificial")}</strong>
@@ -2587,6 +2963,9 @@
                             </div>
                         {/if}
                     {/if}
+                    <div class="heading">
+                        <strong>{app.t("settings.chatHeading", "Chat lateral")}</strong>
+                    </div>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -2608,72 +2987,17 @@
                             >
                         </span>
                     </label>
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            data-testid="settings-agent-chat-advisor"
-                            disabled={!draft.agentChat}
-                            bind:checked={draft.agentChatAdvisor}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.agentChatAdvisor",
-                                    "Modo consejero: ofrecer ayuda cuando falla una orden",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.agentChatAdvisorHint",
-                                    "Si una orden acaba con error, la pestaña ofrece preguntar al agente con la orden y su salida. Solo lo ofrece: no pregunta ni manda nada sin que pulses. No vale en todas las shells: sí en PowerShell y bash (Git Bash, WSL con bash); en cmd, solo si la orden no existe; no en zsh, fish ni sh (como WSL con zsh), ni dentro de Python, Node u otros REPL. Necesita «Marcar dónde empieza y acaba cada orden».",
-                                )}</small
-                            >
-                        </span>
+                    <label class="field">
+                        <span>{app.t("settings.agentChatMaxOpen", "Chats abiertos a la vez")}</span>
+                        <input type="number" data-testid="settings-agent-chat-max-open" min="1" max="20" step="1" disabled={!draft.agentChat} bind:value={draft.agentChatMaxOpen} />
                     </label>
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            data-testid="settings-agent-chat-advisor-send"
-                            disabled={!draft.agentChat || !draft.agentChatAdvisor}
-                            bind:checked={draft.agentChatAdvisorSend}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.agentChatAdvisorSend",
-                                    "Mandar sola la pregunta de ayuda",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.agentChatAdvisorSendHint",
-                                    "Las preguntas de ese aviso van siempre al chat «Ayuda de WTerminal» (si no existe, se crea), para no llenar el historial de chats sueltos. Apagado, la pregunta se deja escrita y la mandas tú; encendido, se manda sola con la orden y su salida.",
-                                )}</small
-                            >
-                        </span>
+                    <label class="field">
+                        <span>{app.t("settings.agentChatMaxAttachments", "Archivos por pregunta")}</span>
+                        <input type="number" data-testid="settings-agent-chat-max-attachments" min="1" max="20" step="1" disabled={!draft.agentChat} bind:value={draft.agentChatMaxAttachments} />
                     </label>
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            data-testid="settings-show-agent-chat-button"
-                            disabled={!draft.agentChat}
-                            bind:checked={draft.showAgentChatButton}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.showAgentChatButton",
-                                    "Botón «Chat IA» en la barra",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.showAgentChatButtonHint",
-                                    "Muestra arriba el botón que abre y cierra el chat de agentes. Sin él, el chat se abre con :chat, la paleta o su atajo.",
-                                )}</small
-                            >
-                        </span>
-                    </label>
+                    <div class="heading">
+                        <strong>{app.t("settings.chatHistoryHeading", "Historial y títulos")}</strong>
+                    </div>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -2831,6 +3155,87 @@
                     <label class="check">
                         <input
                             type="checkbox"
+                            data-testid="settings-agent-chat-cleanup"
+                            disabled={!draft.agentChat || !draft.agentChatHistory}
+                            bind:checked={draft.agentChatCleanup}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.agentChatCleanup",
+                                    "Borrar solos los chats viejos",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.agentChatCleanupHint",
+                                    "Borra los chats que lleven los días de abajo sin usarse, salvo los abiertos y los fijados. Apagado de fábrica.",
+                                )}</small
+                            >
+                        </span>
+                    </label>
+                    <label class="field">
+                        <span>{app.t("settings.agentChatCleanupDays", "Días sin usarse antes de borrarlo")}</span>
+                        <input
+                            type="number"
+                            data-testid="settings-agent-chat-cleanup-days"
+                            min="1"
+                            max="3650"
+                            step="1"
+                            disabled={!draft.agentChat || !draft.agentChatHistory || !draft.agentChatCleanup}
+                            bind:value={draft.agentChatCleanupDays}
+                        />
+                    </label>
+                    <div class="heading">
+                        <strong>{app.t("settings.chatAdvisorHeading", "Ayuda cuando falla una orden")}</strong>
+                    </div>
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            data-testid="settings-agent-chat-advisor"
+                            disabled={!draft.agentChat}
+                            bind:checked={draft.agentChatAdvisor}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.agentChatAdvisor",
+                                    "Modo consejero: ofrecer ayuda cuando falla una orden",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.agentChatAdvisorHint",
+                                    "Si una orden acaba con error, la pestaña ofrece preguntar al agente con la orden y su salida. Solo lo ofrece: no pregunta ni manda nada sin que pulses. No vale en todas las shells: sí en PowerShell y bash (Git Bash, WSL con bash); en cmd, solo si la orden no existe; no en zsh, fish ni sh (como WSL con zsh), ni dentro de Python, Node u otros REPL. Necesita «Marcar dónde empieza y acaba cada orden».",
+                                )}</small
+                            >
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            data-testid="settings-agent-chat-advisor-send"
+                            disabled={!draft.agentChat || !draft.agentChatAdvisor}
+                            bind:checked={draft.agentChatAdvisorSend}
+                        />
+                        <span>
+                            <strong
+                                >{app.t(
+                                    "settings.agentChatAdvisorSend",
+                                    "Mandar sola la pregunta de ayuda",
+                                )}</strong
+                            >
+                            <small
+                                >{app.t(
+                                    "settings.agentChatAdvisorSendHint",
+                                    "Las preguntas de ese aviso van siempre al chat «Ayuda de WTerminal» (si no existe, se crea), para no llenar el historial de chats sueltos. Apagado, la pregunta se deja escrita y la mandas tú; encendido, se manda sola con la orden y su salida.",
+                                )}</small
+                            >
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            type="checkbox"
                             data-testid="settings-agent-chat-pin-help"
                             disabled={!draft.agentChat || !draft.agentChatHistory}
                             bind:checked={draft.agentChatPinHelp}
@@ -2874,40 +3279,9 @@
                             bind:value={draft.agentChatHelpMaxMessages}
                         />
                     </label>
-                    <label class="check">
-                        <input
-                            type="checkbox"
-                            data-testid="settings-agent-chat-cleanup"
-                            disabled={!draft.agentChat || !draft.agentChatHistory}
-                            bind:checked={draft.agentChatCleanup}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.agentChatCleanup",
-                                    "Borrar solos los chats viejos",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.agentChatCleanupHint",
-                                    "Borra los chats que lleven los días de abajo sin usarse, salvo los abiertos y los fijados. Apagado de fábrica.",
-                                )}</small
-                            >
-                        </span>
-                    </label>
-                    <label class="field">
-                        <span>{app.t("settings.agentChatCleanupDays", "Días sin usarse antes de borrarlo")}</span>
-                        <input
-                            type="number"
-                            data-testid="settings-agent-chat-cleanup-days"
-                            min="1"
-                            max="3650"
-                            step="1"
-                            disabled={!draft.agentChat || !draft.agentChatHistory || !draft.agentChatCleanup}
-                            bind:value={draft.agentChatCleanupDays}
-                        />
-                    </label>
+                    <div class="heading">
+                        <strong>{app.t("settings.chatPermissionsHeading", "Permisos y guía de las IA")}</strong>
+                    </div>
                     <label class="check">
                         <input
                             type="checkbox"
@@ -2925,7 +3299,7 @@
                             <small
                                 >{app.t(
                                     "settings.agentChatCanEditHint",
-                                    "Apagado, el chat solo ofrece los modos que leen (Manual y Plan): Codex va en solo lectura, Qwen y Gemini en plan, a Copilot se le niegan la shell y escribir, y a Claude Code lo que pide permiso. Encendido, también «Aceptar ediciones» (el de fábrica) y «Auto»: pueden cambiar archivos de la carpeta de la pestaña sin preguntarte; las órdenes que Codex ejecuta en su sandbox también pueden escribir en ella.",
+                                    "Apagado, el chat solo ofrece los modos que leen (Solicitar aprobación y Plan): Codex va en solo lectura, Qwen y Gemini en plan, a Copilot se le niegan la shell y escribir, y a Claude Code lo que pide permiso. Encendido, también «Aceptar ediciones» (el de fábrica) y «Aprobar automáticamente»: pueden cambiar archivos de la carpeta de la pestaña sin preguntarte; las órdenes que Codex ejecuta en su sandbox también pueden escribir en ella.",
                                 )}</small
                             >
                         </span>
@@ -2941,7 +3315,7 @@
                             <strong
                                 >{app.t(
                                     "settings.agentChatAllowBypass",
-                                    "Dejar elegir «Omitir permisos» en el chat",
+                                    "Dejar elegir «Acceso completo» en el chat",
                                 )}</strong
                             >
                             <small
@@ -3000,50 +3374,12 @@
                 </section>
             {/if}
 
-            {#if section === "behavior" || searchingSettings}
-                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{app.t("settings.behavior", "Comportamiento")}</h3>{/if}
+            {#if section === "environments" || searchingSettings}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("environments")}</h3>{/if}
                 <section>
                     <div class="heading">
-                        <strong
-                            >{app.t(
-                                "settings.startupPanels",
-                                "Inicio y paneles",
-                            )}</strong
-                        >
-                        <span
-                            >{app.t(
-                                "settings.startupPanelsHint",
-                                "Solo cambia el comportamiento de la aplicación.",
-                            )}</span
-                        >
+                        <strong>{app.t("settings.environmentsStart", "Qué shell se abre")}</strong>
                     </div>
-
-                    <label class="field wide">
-                        <span>{app.t("settings.language", "Idioma")}</span>
-                        <select data-testid="settings-language" bind:value={draft.language}>
-                            {#each app.languages as language (language.id)}
-                                <!-- `auto` sale con el nombre del idioma en el
-                                     propio idioma activo; los demás se llaman
-                                     siempre igual (Español, English), que es lo
-                                     que espera quien busca el suyo en la lista. -->
-                                <option value={language.id}>
-                                    {language.id === "auto"
-                                        ? app.t(
-                                              "settings.languageAuto",
-                                              language.label,
-                                          )
-                                        : language.label}
-                                </option>
-                            {/each}
-                        </select>
-                    </label>
-                    <div class="field-hint">
-                        {app.t(
-                            "settings.languageHint",
-                            "Se aplica a toda la interfaz. No cambia la salida de los comandos que ejecutes.",
-                        )}
-                    </div>
-
                     <label class="field wide">
                         <span
                             >{app.t(
@@ -3092,27 +3428,6 @@
                             "Entorno con el que se abren los scripts .sh, .bash, .zsh, etc. si no hay una pestaña compatible ya abierta. Automático prefiere WSL sobre Git Bash.",
                         )}
                     </div>
-
-
-                    <label class="field wide">
-                        <span
-                            >{app.t(
-                                "settings.hereDepth",
-                                "Profundidad de «Aquí»",
-                            )}</span
-                        >
-                        <input
-                            type="number"
-                            min="0"
-                            max="10"
-                            step="1"
-                            bind:value={draft.scriptsHereDepth}
-                        />
-                    </label>
-                    <div class="field-hint">
-                        {app.t("settings.hereDepthHint", "Cuántas carpetas por debajo de la actual recorre «Aquí» en la Biblioteca (0 = solo la actual).")}
-                    </div>
-
                     <label class="check">
                         <input
                             type="checkbox"
@@ -3133,109 +3448,12 @@
                             >
                         </span>
                     </label>
-                    <label class="check">
-                        <input
-                            data-testid="settings-exclusive-groups"
-                            type="checkbox"
-                            bind:checked={draft.exclusiveAccordionGroups}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.exclusiveGroups",
-                                    "Una lista abierta por panel",
-                                )}</strong
-                            >
-                            <small
-                                >{app.t(
-                                    "settings.exclusiveGroupsHint",
-                                    "Al abrir una, cierra la anterior.",
-                                )}</small
-                            >
-                        </span>
-                    </label>
-                    <label class="check">
-                        <input
-                            data-testid="settings-auto-open-first"
-                            type="checkbox"
-                            bind:checked={draft.autoOpenFirstGroup}
-                        />
-                        <span>
-                            <strong
-                                >{app.t(
-                                    "settings.autoOpenFirst",
-                                    "Abrir la primera lista",
-                                )}</strong
-                            >
-                            <small>
-                                {app.t(
-                                    "settings.autoOpenFirstHint",
-                                    "Por defecto, todas las listas empiezan cerradas; solo se abre la primera si activas esta opción.",
-                                )}
-                            </small>
-                        </span>
-                    </label>
-                    <div class="heading">
-                        <strong>{app.t("settings.visiblePanels", "Secciones visibles")}</strong>
-                        <span>{app.t("settings.visiblePanelsHint", "Oculta funciones que no uses; puedes recuperarlas desde Ajustes.")}</span>
-                    </div>
-                    <label class="check"><input data-testid="settings-show-dependencies" type="checkbox" bind:checked={draft.showDependenciesPanel} /><span><strong>{app.t("toolbar.deps", "Entorno y dependencias")}</strong><small>{app.t("settings.showDependenciesHint", "Instalar, actualizar y quitar herramientas, lenguajes, shells y modelos de IA.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-projects" type="checkbox" bind:checked={draft.showProjectsPanel} /><span><strong>{app.t("toolbar.projects", "Proyectos")}</strong><small>{app.t("settings.showProjectsHint", "Tus repositorios de GitHub: anclados, clonados, explorar y Mi GitHub.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-low-power" type="checkbox" bind:checked={draft.lowPowerMode} /><span><strong>{app.t("settings.lowPowerMode", "Modo de bajo consumo")}</strong><small>{app.t("settings.lowPowerModeHint", "Para equipos modestos: la detección de Dependencias espera a que abras el panel, las comprobaciones de actualizaciones esperan dos minutos y las sondas van de una en una. Se aplica en el próximo arranque.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-low-power-suggest" type="checkbox" bind:checked={draft.lowPowerSuggest} /><span><strong>{app.t("settings.lowPowerSuggest", "Sugerir el modo de bajo consumo")}</strong><small>{app.t("settings.lowPowerSuggestHint", "Con pocos hilos de CPU, poca memoria o un arranque lento, se sugiere el modo de bajo consumo.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-probe-low-priority" type="checkbox" bind:checked={draft.probeLowPriority} /><span><strong>{app.t("settings.probeLowPriority", "Detectar entornos con prioridad baja")}</strong><small>{app.t("settings.probeLowPriorityHint", "Las sondas que buscan lenguajes, IA y paquetes ceden el paso a tus pestañas: la salida de la terminal no se frena al abrir WTerminal. En un equipo muy ocupado la detección tarda algo más.")}</small></span></label>
-                    <label class="field">
-                        <span>{app.t("settings.probeMaxParallel", "Sondas de detección a la vez (0: automático, ahora {count})").replace("{count}", String(draft.lowPowerMode ? 1 : Math.max(1, Math.floor((app.appInfo?.cpuThreads ?? 2) / 2))))}</span>
-                        <input type="number" data-testid="settings-probe-max-parallel" min="0" max="64" step="1" bind:value={draft.probeMaxParallel} />
-                    </label>
-                    <label class="check"><input data-testid="settings-suggest-repo-import" type="checkbox" bind:checked={draft.suggestRepositoryImport} /><span><strong>{app.t("settings.suggestRepositoryImport", "Sugerir importar repositorios")}</strong><small>{app.t("settings.suggestRepositoryImportHint", "Si la terminal entra en un repositorio de GitHub que no está en Proyectos, ofrece añadirlo abajo, sin moverlo.")}</small></span></label>
-                    <label class="field">
-                        <span>{app.t("settings.githubSessionMode", "Consultas de Explorar GitHub")}</span>
-                        <select data-testid="settings-github-session-mode" bind:value={draft.githubSessionMode}>
-                            <option value="onExhausted">{app.t("settings.githubSessionOnExhausted", "Públicas y, al agotarse, con mi sesión de gh")}</option>
-                            <option value="always">{app.t("settings.githubSessionAlways", "Siempre con mi sesión de gh")}</option>
-                            <option value="never">{app.t("settings.githubSessionNever", "Solo públicas (60 por hora)")}</option>
-                        </select>
-                        <small>{app.t("settings.githubSessionHint", "Con sesión de GitHub CLI el límite es de 5.000 consultas por hora (30 búsquedas por minuto). WTerminal no lee ni guarda tu token: la consulta la hace gh.")}</small>
-                    </label>
-                    <div class="heading" data-testid="settings-privacy-network">
-                        <strong>{app.t("settings.privacyNetwork", "Privacidad y red")}</strong>
-                        <span>{app.t("settings.privacyNetworkHint", "Lo que WTerminal hace por su cuenta. Todo lo demás (instalar, descargar, GitHub, asistentes de IA) solo ocurre cuando tú lo pides.")}</span>
-                    </div>
-                    <label class="check"><input data-testid="settings-check-updates-on-startup" type="checkbox" bind:checked={draft.checkUpdatesOnStartup} /><span><strong>{app.t("settings.checkUpdatesOnStartup", "Buscar versión nueva de WTerminal al arrancar")}</strong><small>{app.t("settings.checkUpdatesOnStartupHint", "Consulta en GitHub si hay una release nueva. Sin esta opción puedes comprobarlo a mano desde Entorno y dependencias.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-check-package-updates-on-startup" type="checkbox" bind:checked={draft.checkPackageUpdatesOnStartup} /><span><strong>{app.t("settings.checkPackageUpdatesOnStartup", "Buscar actualizaciones de programas al arrancar")}</strong><small>{app.t("settings.checkPackageUpdatesOnStartupHint", "Pide a winget o al gestor de paquetes del sistema la lista de programas con versión nueva, sin instalar nada.")}</small></span></label>
-                    {#if app.appInfo?.platform === "windows"}
-                        <label class="field">
-                            <span>{app.t("settings.webview2Missing", "Si falta WebView2")}</span>
-                            <select data-testid="settings-webview2-missing" bind:value={draft.webview2Missing}>
-                                <option value="ask">{app.t("settings.webview2Ask", "Preguntar")}</option>
-                                <option value="download">{app.t("settings.webview2Download", "Descargarlo de Microsoft e instalarlo")}</option>
-                                <option value="never">{app.t("settings.webview2Never", "No descargar nada, solo avisar")}</option>
-                            </select>
-                            <small>{app.t("settings.webview2MissingHint", "WebView2 dibuja la ventana de WTerminal; Windows 11 y Windows 10 actualizado ya lo traen. Si falta, primero se usa un instalador puesto junto al ejecutable, y nada se ejecuta sin comprobar que lo firma Microsoft.")}</small>
-                        </label>
-                    {/if}
-                    <label class="check"><input data-testid="settings-show-library" type="checkbox" bind:checked={draft.showScriptsPanel} /><span><strong>{app.t("toolbar.scripts", "Biblioteca")}</strong><small>{app.t("settings.showLibraryHint", "Tus scripts y los de la carpeta actual, listos para ejecutar.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-explorer" type="checkbox" bind:checked={draft.showExplorerPanel} /><span><strong>{app.t("toolbar.explorer", "Explorador")}</strong><small>{app.t("settings.showExplorerHint", "Árbol de archivos de la carpeta de la terminal, con vistas previas.")}</small></span></label>
-                    <div class="heading">
-                        <strong>{app.t("settings.interfaceModules", "Interfaz modular")}</strong>
-                        <span>{app.t("settings.interfaceModulesHint", "Elige qué controles quieres ver. Las funciones ocultas siguen disponibles mediante sus atajos o comandos.")}</span>
-                    </div>
-                    <label class="check"><input data-testid="settings-show-tab-bar" type="checkbox" bind:checked={draft.showTabBar} /><span><strong>{app.t("settings.showTabBar", "Barra de pestañas")}</strong><small>{app.t("settings.showTabBarHint", "Muestra las pestañas, el botón + y el control de terminales divididas.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-environment-selector" type="checkbox" bind:checked={draft.showEnvironmentSelector} /><span><strong>{app.t("settings.showEnvironmentSelector", "Selector de entorno")}</strong><small>{app.t("settings.showEnvironmentSelectorHint", "Muestra la shell activa, los REPL favoritos y el botón de refresco.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-refresh" type="checkbox" bind:checked={draft.showRefreshButton} /><span><strong>{app.t("settings.showRefreshButton", "Refrescar entornos")}</strong><small>{app.t("settings.showRefreshButtonHint", "Botón para volver a detectar shells, intérpretes y contenedores.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-language" type="checkbox" bind:checked={draft.showLanguageButton} /><span><strong>{app.t("settings.showLanguageButton", "Selector de idioma")}</strong><small>{app.t("settings.showLanguageButtonHint", "Botón de la barra para cambiar el idioma de la interfaz.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-terminal-only" type="checkbox" bind:checked={draft.terminalOnlyMode} /><span><strong>{app.t("settings.terminalOnlyMode", "Modo de terminal limpia")}</strong><small>{app.t("settings.terminalOnlyModeHint", "Oculta la barra superior y las pestañas para dejar la ventana dedicada a la terminal. Se recupera con el atajo configurado.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-terminal-only-guide" type="checkbox" bind:checked={draft.showTerminalOnlyGuide} /><span><strong>{app.t("settings.terminalOnlyGuide", "Guía visible en pantalla limpia")}</strong><small>{app.t("settings.terminalOnlyGuideHint", "Muestra el atajo actual para volver al modo normal mientras la pantalla limpia está activa.")}</small></span></label>
-                    <label class="check"><input data-testid="settings-show-first-steps" type="checkbox" bind:checked={draft.showFirstSteps} /><span><strong>{app.t("settings.showFirstSteps", "Guía de primeros pasos al arrancar")}</strong><small>{app.t("settings.showFirstStepsHint", "Sale sola al arrancar hasta que la terminas o la saltas.")}</small></span></label>
-                    <div class="update-row"><button type="button" class="secondary" data-testid="settings-open-first-steps" onclick={() => { panels.close(); openFirstSteps(); }}>{app.t("settings.openFirstSteps", "Ver los primeros pasos ahora")}</button><button type="button" class="secondary" data-testid="settings-open-advanced-guide" onclick={() => { panels.close(); openFirstSteps("advanced"); }}>{app.t("settings.openAdvancedGuide", "Ver la guía avanzada")}</button></div>
-                    <label class="check"><input data-testid="settings-start-maximized" type="checkbox" bind:checked={draft.startMaximized} onchange={scheduleAutoSave} /><span><strong>{app.t("settings.startMaximized", "Iniciar maximizada")}</strong><small>{app.t("settings.startMaximizedHint", "Abre la ventana ocupando todo el espacio disponible al iniciar.")}</small></span></label>
                     <div class="heading">
                         <strong>{app.t("settings.enabledEnvironments", "Entornos habilitados")}</strong>
                         <span>{app.t("settings.enabledEnvironmentsHint", "Oculta shells, contenedores, dispositivos o REPL concretos sin desinstalarlos.")}</span>
                     </div>
                     <div class="environment-controls">
-                        <input type="search" bind:value={environmentQuery} placeholder={app.t("env.search", "Buscar shell, REPL o contenedor…")} aria-label={app.t("settings.environmentSearch", "Buscar entornos")} />
+                        <input type="search" bind:value={environmentQuery} placeholder={app.t("env.search", "Buscar shell o REPL…")} aria-label={app.t("settings.environmentSearch", "Buscar entornos")} />
                         <select bind:value={environmentGroup} aria-label={app.t("settings.environmentFilter", "Filtrar entornos por grupo")}>
                             <option value="all">{app.t("settings.allGroups", "Todos los grupos")}</option>
                             {#each environmentGroups as group (group)}<option value={group}>{environmentGroupLabel(group, app.t.bind(app))}</option>{/each}
@@ -3248,6 +3466,7 @@
                             <label class="check">
                                 <input
                                     type="checkbox"
+                                    data-testid={`settings-environment-${environment.id}`}
                                     checked={!draft.hiddenEnvironmentIds.split(',').includes(environment.id)}
                                     onchange={(event) => setEnvironmentEnabled(
                                         environment.id,
@@ -3258,6 +3477,30 @@
                             </label>
                         {/each}
                     </div>
+                    <div class="heading">
+                        <strong>{app.t("settings.environmentsDetection", "Detección")}</strong>
+                    </div>
+                    <label class="check"><input data-testid="settings-probe-low-priority" type="checkbox" bind:checked={draft.probeLowPriority} /><span><strong>{app.t("settings.probeLowPriority", "Detectar entornos con prioridad baja")}</strong><small>{app.t("settings.probeLowPriorityHint", "Las sondas que buscan lenguajes, IA y paquetes ceden el paso a tus pestañas: la salida de la terminal no se frena al abrir WTerminal. En un equipo muy ocupado la detección tarda algo más.")}</small></span></label>
+                    <label class="field" title={app.t("settings.probeMaxParallelHint", "Programas que se comprueban a la vez al detectar entornos. Baja el número si el equipo se atasca al abrir WTerminal.")}>
+                        <span>{app.t("settings.probeMaxParallel", "Sondas de detección a la vez (0: automático, ahora {count})").replace("{count}", String(draft.lowPowerMode ? 1 : Math.max(1, Math.floor((app.appInfo?.cpuThreads ?? 2) / 2))))}</span>
+                        <input type="number" data-testid="settings-probe-max-parallel" min="0" max="64" step="1" bind:value={draft.probeMaxParallel} />
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-auto-detect-after-install" bind:checked={draft.autoDetectAfterInstall} />
+                        <span>
+                            <strong>{app.t("settings.autoDetectAfterInstall", "Detectar lo instalado al terminar la instalación")}</strong>
+                            <small>{app.t("settings.autoDetectAfterInstallHint", "Cuando acaba una instalación lanzada desde WTerminal, vuelve a detectar esa herramienta y los entornos: se puede usar enseguida, sin reiniciar ni pulsar «Repetir detección».")}</small>
+                        </span>
+                    </label>
+                    {#if app.appInfo?.platform === "windows"}
+                        <label class="check">
+                            <input type="checkbox" data-testid="settings-check-wsl-virtualization" bind:checked={draft.checkWslVirtualization} />
+                            <span>
+                                <strong>{app.t("settings.checkWslVirtualization", "Comprobar la virtualización al abrir WSL")}</strong>
+                                <small>{app.t("settings.checkWslVirtualizationHint", "Al abrir una pestaña de WSL, mira si algo impide virtualizar: la plataforma de máquina virtual activada sin virtualización por hardware (el hipervisor de Windows no arranca) o una distro WSL2 sin esa plataforma. Si lo hay, avisa abajo con lo que se puede hacer.")}</small>
+                            </span>
+                        </label>
+                    {/if}
                     <div class="heading" data-testid="settings-toolchain-store">
                         <strong>{app.t("settings.toolchainStore", "Entornos y descargas")}</strong>
                         <span>{app.t("settings.toolchainStoreNote", "Lo que descargan y crean desde WTerminal los gestores de paquetes, las herramientas y los REPL se guarda en una carpeta propia, por categorías. No cambia las variables del sistema ni las que ya tengas definidas, y nunca mueve lo que ya está instalado.")}</span>
@@ -3293,7 +3536,6 @@
                     {:else}
                         <div class="store-list" data-testid="settings-toolchain-store-caches">
                             <div class="store-caption">
-                                <span>{app.t("settings.toolchainStoreCaches", "Cachés")}</span>
                                 <span>{app.t("settings.toolchainStoreTotal", "Cachés centralizadas: {size}").replace("{size}", formatBytes(toolchainStore.cacheBytes))}</span>
                             </div>
                             {#each toolchainStore.caches as cache, index (cache.id)}
@@ -3451,6 +3693,134 @@
                             <p class={`storage-safety ${storageTip.info.safety}`}><span>{storageSafetyLabel(storageTip.info.safety)}</span>{storageTip.info.deletion}</p>
                         </div>
                     {/if}
+                </section>
+            {/if}
+
+            {#if section === "behavior" || searchingSettings}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("behavior")}</h3>{/if}
+                <section>
+                    <div class="heading">
+                        <strong>{app.t("settings.languageStart", "Idioma e inicio")}</strong>
+                    </div>
+                    <label class="field wide">
+                        <span>{app.t("settings.language", "Idioma")}</span>
+                        <select data-testid="settings-language" bind:value={draft.language}>
+                            {#each app.languages as language (language.id)}
+                                <!-- `auto` sale con el nombre del idioma en el
+                                     propio idioma activo; los demás se llaman
+                                     siempre igual (Español, English), que es lo
+                                     que espera quien busca el suyo en la lista. -->
+                                <option value={language.id}>
+                                    {language.id === "auto"
+                                        ? app.t(
+                                              "settings.languageAuto",
+                                              language.label,
+                                          )
+                                        : language.label}
+                                </option>
+                            {/each}
+                        </select>
+                    </label>
+                    <div class="field-hint">
+                        {app.t(
+                            "settings.languageHint",
+                            "Se aplica a toda la interfaz. No cambia la salida de los comandos que ejecutes.",
+                        )}
+                    </div>
+                    <label class="check"><input data-testid="settings-start-maximized" type="checkbox" bind:checked={draft.startMaximized} onchange={scheduleAutoSave} /><span><strong>{app.t("settings.startMaximized", "Iniciar maximizada")}</strong><small>{app.t("settings.startMaximizedHint", "Abre la ventana ocupando todo el espacio disponible al iniciar.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-show-first-steps" type="checkbox" bind:checked={draft.showFirstSteps} /><span><strong>{app.t("settings.showFirstSteps", "Guía de primeros pasos al arrancar")}</strong><small>{app.t("settings.showFirstStepsHint", "Sale sola al arrancar hasta que la terminas o la saltas.")}</small></span></label>
+                    <div class="update-row"><button type="button" class="secondary" data-testid="settings-open-first-steps" onclick={() => { panels.close(); openFirstSteps(); }}>{app.t("settings.openFirstSteps", "Ver los primeros pasos ahora")}</button><button type="button" class="secondary" data-testid="settings-open-advanced-guide" onclick={() => { panels.close(); openFirstSteps("advanced"); }}>{app.t("settings.openAdvancedGuide", "Ver la guía avanzada")}</button></div>
+                    <div class="heading">
+                        <strong>{app.t("settings.filesHeading", "Carpetas y archivos")}</strong>
+                    </div>
+                    <label class="field wide">
+                        <span
+                            >{app.t(
+                                "settings.hereDepth",
+                                "Profundidad de «Aquí»",
+                            )}</span
+                        >
+                        <input
+                            type="number"
+                            min="0"
+                            max="10"
+                            step="1"
+                            bind:value={draft.scriptsHereDepth}
+                        />
+                    </label>
+                    <div class="field-hint">
+                        {app.t("settings.hereDepthHint", "Cuántas carpetas por debajo de la actual recorre «Aquí» en la Biblioteca (0 = solo la actual).")}
+                    </div>
+
+                    {#if (app.appInfo?.fileManagers?.length ?? 0) > 1 || draft.fileManagerId}
+                        <label class="field wide">
+                            <span>{app.t("settings.fileManager", "Gestor de archivos para abrir carpetas")}</span>
+                            <select data-testid="settings-file-manager" bind:value={draft.fileManagerId}>
+                                <option value="">{app.t("settings.fileManagerAuto", "Automático (el del sistema)")}</option>
+                                {#each app.appInfo?.fileManagers ?? [] as manager (manager.id)}
+                                    <option value={manager.id}>{manager.app}</option>
+                                {/each}
+                            </select>
+                        </label>
+                    {/if}
+                    <div class="heading">
+                        <strong>{app.t("settings.lowPowerHeading", "Bajo consumo")}</strong>
+                    </div>
+                    <label class="check"><input data-testid="settings-low-power" type="checkbox" bind:checked={draft.lowPowerMode} /><span><strong>{app.t("settings.lowPowerMode", "Modo de bajo consumo")}</strong><small>{app.t("settings.lowPowerModeHint", "Para equipos modestos: la detección de Dependencias espera a que abras el panel, las comprobaciones de actualizaciones esperan dos minutos y las sondas van de una en una. Se aplica en el próximo arranque.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-low-power-suggest" type="checkbox" bind:checked={draft.lowPowerSuggest} /><span><strong>{app.t("settings.lowPowerSuggest", "Sugerir el modo de bajo consumo")}</strong><small>{app.t("settings.lowPowerSuggestHint", "Con pocos hilos de CPU, poca memoria o un arranque lento, se sugiere el modo de bajo consumo.")}</small></span></label>
+                    <div class="heading" data-testid="settings-privacy-network">
+                        <strong>{app.t("settings.privacyNetwork", "Privacidad y red")}</strong>
+                        <span>{app.t("settings.privacyNetworkHint", "Lo que WTerminal hace por su cuenta. Todo lo demás (instalar, descargar, GitHub, asistentes de IA) solo ocurre cuando tú lo pides.")}</span>
+                    </div>
+                    <label class="check"><input data-testid="settings-suggest-repo-import" type="checkbox" bind:checked={draft.suggestRepositoryImport} /><span><strong>{app.t("settings.suggestRepositoryImport", "Sugerir importar repositorios")}</strong><small>{app.t("settings.suggestRepositoryImportHint", "Si la terminal entra en un repositorio de GitHub que no está en Proyectos, ofrece añadirlo abajo, sin moverlo.")}</small></span></label>
+                    <label class="field">
+                        <span>{app.t("settings.githubSessionMode", "Consultas de Explorar GitHub")}</span>
+                        <select data-testid="settings-github-session-mode" bind:value={draft.githubSessionMode}>
+                            <option value="onExhausted">{app.t("settings.githubSessionOnExhausted", "Públicas y, al agotarse, con mi sesión de gh")}</option>
+                            <option value="always">{app.t("settings.githubSessionAlways", "Siempre con mi sesión de gh")}</option>
+                            <option value="never">{app.t("settings.githubSessionNever", "Solo públicas (60 por hora)")}</option>
+                        </select>
+                        <small>{app.t("settings.githubSessionHint", "Con sesión de GitHub CLI el límite es de 5.000 consultas por hora (30 búsquedas por minuto). WTerminal no lee ni guarda tu token: la consulta la hace gh.")}</small>
+                    </label>
+                    <div class="heading">
+                        <strong>{app.t("settings.updatesHeading", "Actualizaciones")}</strong>
+                    </div>
+                    <label class="check"><input data-testid="settings-check-updates-on-startup" type="checkbox" bind:checked={draft.checkUpdatesOnStartup} /><span><strong>{app.t("settings.checkUpdatesOnStartup", "Buscar versión nueva de WTerminal al arrancar")}</strong><small>{app.t("settings.checkUpdatesOnStartupHint", "Consulta en GitHub si hay una release nueva. Sin esta opción puedes comprobarlo a mano desde Entorno y dependencias.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-check-project-updates-on-startup" type="checkbox" bind:checked={draft.checkProjectUpdatesOnStartup} /><span><strong>{app.t("settings.checkProjectUpdatesOnStartup", "Avisar de versiones nuevas de tus proyectos de GitHub")}</strong><small>{app.t("settings.checkProjectUpdatesOnStartupHint", "Al arrancar mira si las releases que descargaste tienen versión nueva (y ofrece bajar los mismos archivos) y si tus repositorios clonados tienen commits nuevos (git ls-remote, sin tocarlos). No publica ni descarga nada sin que lo pidas.")}</small></span></label>
+                    <label class="check"><input data-testid="settings-check-package-updates-on-startup" type="checkbox" bind:checked={draft.checkPackageUpdatesOnStartup} /><span><strong>{app.t("settings.checkPackageUpdatesOnStartup", "Buscar actualizaciones de programas al arrancar")}</strong><small>{app.t("settings.checkPackageUpdatesOnStartupHint", "Pregunta a todos los orígenes del equipo (WinGet, Microsoft Store, Chocolatey, Scoop, npm, pip, rustup y cargo; en Linux el gestor de la distro, AUR, Flatpak y Snap; en macOS Homebrew y la Mac App Store) qué programas tienen versión nueva, sin instalar nada.")}</small></span></label>
+                    {#if draft.checkPackageUpdatesOnStartup && packageSources?.length !== 0}
+                        <div class="field" data-testid="settings-package-update-sources">
+                            <span>{app.t("settings.packageUpdateSources", "Avisar de estos orígenes")}</span>
+                            <small>{app.t("settings.packageUpdateSourcesHint", "Los que desmarques no salen en el aviso ni se les pregunta al arrancar. Se siguen pudiendo actualizar desde Entorno y dependencias.")}</small>
+                            {#if !packageSources}<small data-testid="settings-package-update-sources-pending">{app.t("deps.checking", "Comprobando…")}</small>{/if}
+                            <div class="source-checks">
+                                {#each packageSources ?? [] as source (source.id)}
+                                    <label class="check"><input data-testid={`settings-package-update-source-${source.id}`} type="checkbox" checked={!mutedSources().includes(source.id)} onchange={(event) => setSourceNotified(source.id, (event.currentTarget as HTMLInputElement).checked)} /><span>{source.label}</span></label>
+                                {/each}
+                            </div>
+                        </div>
+                    {/if}
+                    {#if packageSources?.length !== 0}
+                        <div class="field" data-testid="settings-update-all-sources">
+                            <span>{app.t("settings.updateAllSources", "Incluir en «Actualizar todo»")}</span>
+                            <small>{app.t("settings.updateAllSourcesHint", "«Actualizar todo (todos los orígenes)» se salta los que desmarques. Su botón propio sigue funcionando.")}</small>
+                            {#if !packageSources}<small data-testid="settings-update-all-sources-pending">{app.t("deps.checking", "Comprobando…")}</small>{/if}
+                            <div class="source-checks">
+                                {#each packageSources ?? [] as source (source.id)}
+                                    <label class="check"><input data-testid={`settings-update-all-source-${source.id}`} type="checkbox" checked={!skippedSources().includes(source.id)} onchange={(event) => setSourceInAll(source.id, (event.currentTarget as HTMLInputElement).checked)} /><span>{source.label}</span></label>
+                                {/each}
+                            </div>
+                        </div>
+                    {/if}
+                    <label class="check"><input data-testid="settings-update-reinstall" type="checkbox" bind:checked={draft.updateReinstall} /><span><strong>{app.t("settings.updateReinstall", "Reinstalar lo que no se pueda actualizar")}</strong><small>{app.t("settings.updateReinstallHint", "Si la versión nueva de un programa usa otro tipo de instalador, «Actualizar todo» la descarga, quita la vieja e instala la nueva; si falla, repone la anterior. Algún programa puede perder sus ajustes. Apagado, solo te dice las órdenes.")}</small></span></label>
+                    <label class="field">
+                        <span>{app.t("settings.packageUpdateReminderHours", "Tras «Más tarde», horas sin volver a avisar de programas y proyectos (0: hasta volver a abrir)")}</span>
+                        <input type="number" data-testid="settings-package-update-reminder-hours" min="0" max="720" step="1" bind:value={draft.packageUpdateReminderHours} />
+                    </label>
+                    <label class="field">
+                        <span>{app.t("settings.lowDiskWarnGb", "Confirmar antes de actualizar todo si quedan menos de estos GB (0: nunca)")}</span>
+                        <input type="number" data-testid="settings-low-disk-warn-gb" min="0" max="500" step="1" bind:value={draft.lowDiskWarnGb} />
+                    </label>
                     <div class="heading" data-testid="settings-notices" data-hidden={hiddenNoticeRows.length}>
                         <strong>{app.t("settings.notices", "Avisos")}</strong>
                         <span>{app.t("settings.noticesHint", "Cada aviso de WTerminal tiene «No volver a mostrar». Los que hayas apagado salen aquí: pulsa uno para ir a su ajuste, o vuelve a mostrarlos todos.")}</span>
@@ -3474,64 +3844,8 @@
                 </section>
             {/if}
 
-            {#if section === "shortcuts" || searchingSettings}
-                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{app.t("settings.shortcutsTab", "Atajos")}</h3>{/if}
-                <section>
-                    <div class="heading">
-                        <strong>{app.t("settings.shortcuts", "Atajos de teclado")}</strong>
-                        <span>{app.t("settings.shortcutsHint", "Pulsa una combinación para grabarla. Se capturan antes que la terminal; deja un campo vacío para no asignar ese atajo.")}</span>
-                    </div>
-                    <div class="field-grid">
-                        {#each SHORTCUT_DEFINITIONS as shortcut (shortcut.key)}
-                            <label class="field shortcut-field">
-                                <span>{app.t(shortcut.labelKey, shortcut.fallback)}</span>
-                                <div class="shortcut-control">
-                                    <input
-                                        data-shortcut-input
-                                        data-testid={`shortcut-${shortcut.key}`}
-                                        readonly
-                                        spellcheck="false"
-                                        value={formatShortcut(draft[shortcut.key])}
-                                        placeholder={app.t("settings.shortcutUnset", "Sin asignar")}
-                                        aria-label={app.t(shortcut.labelKey, shortcut.fallback)}
-                                        onkeydown={(event) => captureShortcut(event, shortcut.key)}
-                                    />
-                                    <button
-                                        type="button"
-                                        class="secondary shortcut-clear"
-                                        title={app.t("common.clearFilter", "Borrar")}
-                                        aria-label={`${app.t("common.clearFilter", "Borrar")} ${app.t(shortcut.labelKey, shortcut.fallback)}`}
-                                        onclick={() => {
-                                            if (draft) {
-                                                draft[shortcut.key] = '';
-                                                scheduleAutoSave();
-                                            }
-                                        }}
-                                    >×</button>
-                                </div>
-                                {#if draft[shortcut.key]}
-                                    {@const conflict = shortcutConflicts(shortcut.key, draft)}
-                                    {#if conflict.duplicateOf}
-                                        <small class="shortcut-warning" data-testid={`shortcut-duplicate-${shortcut.key}`}>{app.t("settings.shortcutDuplicate", "También es el atajo de «{other}»: solo funcionará uno.").replace("{other}", app.t(SHORTCUT_DEFINITIONS.find((item) => item.key === conflict.duplicateOf)?.labelKey ?? "", SHORTCUT_DEFINITIONS.find((item) => item.key === conflict.duplicateOf)?.fallback ?? ""))}</small>
-                                    {:else if conflict.shell}
-                                        <small class="shortcut-warning" data-testid={`shortcut-shell-${shortcut.key}`}>{app.t("settings.shortcutShellConflict", "Las shells también usan esta tecla para editar la línea (bash, zsh, PowerShell): dentro de la terminal ganará el atajo.")}</small>
-                                    {/if}
-                                {/if}
-                            </label>
-                        {/each}
-                    </div>
-                    <div class="heading">
-                        <strong>{app.t("settings.manualAliases", "Alias manuales")}</strong>
-                        <span>{app.t("settings.manualAliasesHint", "Uno por línea: nombre=comando. Admite comandos compuestos; Fish los convierte en functions y conserva $argv. Se aplican a pestañas nuevas.")}</span>
-                    </div>
-                    <label class="field wide alias-editor">
-                        <textarea rows="6" spellcheck="false" placeholder={app.t("settings.aliasExample", "serve=npm run dev&#10;gs=git status")} bind:value={draft.manualAliasesText}></textarea>
-                    </label>
-                </section>
-            {/if}
-
             {#if section === "system" || searchingSettings}
-                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{app.t("settings.system", "Sistema")}</h3>{/if}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("system")}</h3>{/if}
                 <section>
                     {#if pathIntegration?.supported}
                         <div class="heading">
@@ -3560,15 +3874,17 @@
                             </span>
                         </label>
                     {/if}
+                    {#if !windowsIntegration && windowsIntegrationPending}
+                        <div class="heading" data-testid="settings-windows-integration-pending">
+                            <strong>{app.t("settings.windowsIntegration", "Integración de Windows")}</strong>
+                            <span>{app.t("deps.checking", "Comprobando…")}</span>
+                        </div>
+                    {/if}
                     {#if windowsIntegration?.supported}
                         <div class="heading">
                             <strong>{app.t("settings.windowsIntegration", "Integración de Windows")}</strong>
-                            <span>{windowsIntegration.note}</span>
+                            <span>{app.t("settings.windowsUserScope", "Es solo para tu usuario, salvo las consolas de administrador: esas se registran para todo el equipo y piden el UAC.")}</span>
                         </div>
-                        <label class="check">
-                            <input type="checkbox" checked={windowsIntegration.contextMenuRegistered} onchange={toggleWindowsIntegration} />
-                            <span><strong>{app.t("settings.windowsContext", "Menús «Abrir con WTerminal», App Paths y protocolo wterminal://")}</strong><small>{app.t("settings.windowsUserScope", "Se registra únicamente en HKCU para el usuario actual.")}</small></span>
-                        </label>
                         <!-- 11-12: abrir desde otros programas, administrador, buscador, scripts y terminal predeterminada. -->
                         <WindowsIntegrationSettings status={windowsIntegration} {draft} onstatus={(next) => (windowsIntegration = next)} />
                         <div class="heading" data-testid="settings-admin">
@@ -3644,49 +3960,17 @@
                             {app.t("settings.windowsSudo", "Sudo de Windows")}: {windowsSudoLabel(windowsIntegration.windowsSudo)}.
                         </div>
                     {/if}
-                    <div class="heading">
-                        <strong>{app.t("settings.profiles", "Perfiles portables")}</strong>
-                        <span>{app.t("settings.profilesHint", "Genera un .sh o .ps1 que detecta la aplicación, la instala desde GitHub si falta y restaura configuración y plugins declarativos. No incluye sesiones, tokens, contraseñas, claves privadas ni binarios.")}</span>
-                    </div>
-                    {#if profiles}
-                        <!-- Una sola carpeta para los perfiles (17-11): la que mira
-                             la sugerencia y la que el desinstalador conserva. -->
-                        <div class="field-hint" data-testid="settings-profiles-dir" data-count={profiles.profiles.length}>
-                            {app.t("settings.profilesDir", "Carpeta de los perfiles: {dir}").replace("{dir}", profiles.dir)}
-                            · {profiles.profiles.length === 0
-                                ? app.t("settings.profilesNone", "todavía no hay ninguno")
-                                : app.t("settings.profilesCount", "Guardados: {count}; el último, {name}")
-                                      .replace("{count}", String(profiles.profiles.length))
-                                      .replace("{name}", profiles.profiles[0].name)}
-                        </div>
+                    {#if app.appInfo?.platform === "windows"}
+                        <label class="field">
+                            <span>{app.t("settings.webview2Missing", "Si falta WebView2")}</span>
+                            <select data-testid="settings-webview2-missing" bind:value={draft.webview2Missing}>
+                                <option value="ask">{app.t("settings.webview2Ask", "Preguntar")}</option>
+                                <option value="download">{app.t("settings.webview2Download", "Descargarlo de Microsoft e instalarlo")}</option>
+                                <option value="never">{app.t("settings.webview2Never", "No descargar nada, solo avisar")}</option>
+                            </select>
+                            <small>{app.t("settings.webview2MissingHint", "WebView2 dibuja la ventana de WTerminal; Windows 11 y Windows 10 actualizado ya lo traen. Si falta, primero se usa un instalador puesto junto al ejecutable, y nada se ejecuta sin comprobar que lo firma Microsoft.")}</small>
+                        </label>
                     {/if}
-                    <div class="update-row">
-                        <button type="button" class="secondary" data-testid="settings-profile-save-now" onclick={saveProfileNow}>{app.t("settings.saveProfileNow", "Guardar perfil ahora")}</button>
-                        <button type="button" class="secondary" onclick={exportProfile}>{app.t("settings.exportProfile", "Exportar perfil")}</button>
-                        <button type="button" class="secondary" onclick={importProfile}>{app.t("settings.importProfile", "Importar perfil")}</button>
-                        <button type="button" class="secondary" data-testid="settings-profiles-open" onclick={openProfilesFolder}>{app.t("settings.openProfilesFolder", "Abrir la carpeta")}</button>
-                    </div>
-                    <label class="check">
-                        <input type="checkbox" data-testid="settings-offer-portable-profile" bind:checked={draft.offerPortableProfile} />
-                        <span>
-                            <strong>{app.t("settings.offerPortableProfile", "Sugerir guardar un perfil si no hay ninguno")}</strong>
-                            <small>{app.t("settings.offerPortableProfileHint", "Si has cambiado ajustes y la carpeta de los perfiles está vacía, sale un aviso abajo para guardar uno.")}</small>
-                        </span>
-                    </label>
-                    <label class="check">
-                        <input type="checkbox" data-testid="settings-offer-profile-update" bind:checked={draft.offerProfileUpdate} />
-                        <span>
-                            <strong>{app.t("settings.offerProfileUpdate", "Ofrecer guardar en el perfil los ajustes que cambies")}</strong>
-                            <small>{app.t("settings.offerProfileUpdateHint", "Al cerrar Ajustes con cambios, si ya tienes un perfil, un aviso ofrece guardarlos en él o en uno nuevo.")}</small>
-                        </span>
-                    </label>
-                    <label class="check">
-                        <input type="checkbox" data-testid="settings-profile-auto-save" bind:checked={draft.profileAutoSave} />
-                        <span>
-                            <strong>{app.t("settings.profileAutoSave", "Guardar mis ajustes en un perfil automático")}</strong>
-                            <small>{app.t("settings.profileAutoSaveHint", "Cada vez que cambias un ajuste, se guarda solo en un perfil fijo de la carpeta de los perfiles: siempre hay una copia de tu configuración más reciente. Tus perfiles van aparte y el aviso de guardar solo cuenta los tuyos.")}</small>
-                        </span>
-                    </label>
                     <div class="heading">
                         <strong>{app.t("settings.plugins", "Plugins")}</strong>
                         <span>{app.t("settings.pluginsHint", "Extensiones declarativas validadas; no cargan código dentro de la aplicación.")}</span>
@@ -3700,7 +3984,7 @@
                         {#each plugins as plugin (plugin.id)}
                             <div class="check">
                                 <input type="checkbox" checked={plugin.enabled} disabled={Boolean(plugin.error)} onchange={() => togglePlugin(plugin)} />
-                                <span><strong>{plugin.name} {plugin.version}</strong><small>{plugin.error ?? plugin.description ?? `${plugin.technologyCount} tecnologías`}</small></span>
+                                <span><strong>{plugin.name} {plugin.version}</strong><small>{plugin.error ?? plugin.description ?? app.t("settings.pluginTechnologies", "Tecnologías: {count}").replace("{count}", String(plugin.technologyCount))}</small></span>
                                 <button type="button" class="secondary" onclick={() => removePlugin(plugin)}>{app.t("settings.removePlugin", "Retirar")}</button>
                             </div>
                         {/each}
@@ -3731,8 +4015,112 @@
                 </section>
             {/if}
 
-            {#if section === "programs"}
-                <ProgramsSettings />
+            {#if section === "profiles" || searchingSettings}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("profiles")}</h3>{/if}
+                <section>
+                    <div class="heading">
+                        <strong>{app.t("settings.profiles", "Perfiles portables")}</strong>
+                        <span>{app.t("settings.profilesHint", "Genera un .sh o .ps1 que detecta la aplicación, la instala desde GitHub si falta y restaura configuración y plugins declarativos. No incluye sesiones, tokens, contraseñas, claves privadas ni binarios.")}</span>
+                    </div>
+                    {#if profiles}
+                        <!-- Una sola carpeta para los perfiles (17-11): la que mira
+                             la sugerencia y la que el desinstalador conserva. -->
+                        <div class="field-hint" data-testid="settings-profiles-dir" data-count={profiles.profiles.length}>
+                            {app.t("settings.profilesDir", "Carpeta de los perfiles: {dir}").replace("{dir}", profiles.dir)}
+                            · {profiles.profiles.length === 0
+                                ? app.t("settings.profilesNone", "todavía no hay ninguno")
+                                : app.t("settings.profilesCount", "Guardados: {count}; el último, {name}")
+                                      .replace("{count}", String(profiles.profiles.length))
+                                      .replace("{name}", profiles.profiles[0].name)}
+                        </div>
+                    {/if}
+                    <div class="update-row">
+                        <button type="button" class="secondary" data-testid="settings-profile-save-now" onclick={saveProfileNow}>{app.t("settings.saveProfileNow", "Guardar perfil ahora")}</button>
+                        <button type="button" class="secondary" onclick={exportProfile}>{app.t("settings.exportProfile", "Exportar perfil")}</button>
+                        <button type="button" class="secondary" data-testid="settings-profiles-open" onclick={openProfilesFolder}>{app.t("settings.openProfilesFolder", "Abrir la carpeta")}</button>
+                        <button type="button" class="secondary" data-testid="profile-import-pick" onclick={() => void profileImport?.pick()}>{app.t("settings.importProfile", "Importar perfil")}</button>
+                    </div>
+                    <!-- Importar por partes (20-12): qué trae el perfil, qué se
+                         restaura y lo que falta (programas para instalar). -->
+                    <ProfileImport bind:this={profileImport} onImported={profileImported} />
+                    <div class="heading">
+                        <strong>{app.t("settings.profileParts", "Qué guarda un perfil")}</strong>
+                        <span>{app.t("settings.profilePartsHint", "Lo usan «Guardar perfil ahora», «Exportar perfil», «Guardar en el perfil actual» y el perfil automático. Al importar se elige otra vez qué restaurar.")}</span>
+                    </div>
+                    <div class="profile-parts" data-testid="settings-profile-parts" data-parts={chosenParts.join(",")}>
+                        {#each PROFILE_PARTS as part (part)}
+                            <label class="check">
+                                <input
+                                    type="checkbox"
+                                    data-testid={`settings-profile-part-${part}`}
+                                    checked={chosenParts.includes(part)}
+                                    disabled={chosenParts.length === 1 && chosenParts.includes(part)}
+                                    onchange={(event) => setProfilePart(part, event.currentTarget.checked)}
+                                />
+                                <span>
+                                    <strong>{app.t(`profile.part.${part}`, PROFILE_PART_LABELS[part].label)}</strong>
+                                    <small>{app.t(`profile.part.${part}Hint`, PROFILE_PART_LABELS[part].hint)}</small>
+                                </span>
+                            </label>
+                        {/each}
+                    </div>
+                    {#if chosenParts.includes("settings")}
+                        <div class="profile-settings-scope" data-testid="settings-profile-settings-scope" data-some={settingsScopeSome ? "true" : "false"}>
+                            <label class="check">
+                                <input type="radio" name="profile-settings-scope" data-testid="settings-profile-settings-all" checked={!settingsScopeSome} onchange={() => setSettingsScope(false)} />
+                                <span><strong>{app.t("settings.profileSettingsAll", "Todos los ajustes")}</strong></span>
+                            </label>
+                            <label class="check">
+                                <input type="radio" name="profile-settings-scope" data-testid="settings-profile-settings-some" checked={settingsScopeSome} onchange={() => setSettingsScope(true)} />
+                                <span>
+                                    <strong>{app.t("settings.profileSettingsSome", "Solo algunos apartados")}</strong>
+                                    <small>{app.t("settings.profileSettingsSomeHint", "Los mismos apartados que «Restablecer». Sin ninguno elegido se guardan todos.")}</small>
+                                </span>
+                            </label>
+                            {#if settingsScopeSome}
+                                <div class="profile-settings-groups">
+                                    {#each RESET_GROUPS as group (group.id)}
+                                        <label class="check">
+                                            <input
+                                                type="checkbox"
+                                                data-testid={`settings-profile-group-${group.id}`}
+                                                checked={chosenSettingsGroups.has(group.id)}
+                                                onchange={(event) => setSettingsGroup(group.id, event.currentTarget.checked)}
+                                            />
+                                            <span>{app.t(`settings.reset.${group.id}`, group.label)}</span>
+                                        </label>
+                                    {/each}
+                                </div>
+                            {/if}
+                        </div>
+                    {/if}
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-offer-portable-profile" bind:checked={draft.offerPortableProfile} />
+                        <span>
+                            <strong>{app.t("settings.offerPortableProfile", "Sugerir guardar un perfil si no hay ninguno")}</strong>
+                            <small>{app.t("settings.offerPortableProfileHint", "Si has cambiado ajustes y la carpeta de los perfiles está vacía, sale un aviso abajo para guardar uno.")}</small>
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-offer-profile-update" bind:checked={draft.offerProfileUpdate} />
+                        <span>
+                            <strong>{app.t("settings.offerProfileUpdate", "Ofrecer guardar en el perfil los ajustes que cambies")}</strong>
+                            <small>{app.t("settings.offerProfileUpdateHint", "Al cerrar Ajustes con cambios, si ya tienes un perfil, un aviso ofrece guardarlos en él o en uno nuevo.")}</small>
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" data-testid="settings-profile-auto-save" bind:checked={draft.profileAutoSave} />
+                        <span>
+                            <strong>{app.t("settings.profileAutoSave", "Guardar mis ajustes en un perfil automático")}</strong>
+                            <small>{app.t("settings.profileAutoSaveHint", "Cada vez que cambias un ajuste, se guarda solo en un perfil fijo de la carpeta de los perfiles: siempre hay una copia de tu configuración más reciente. Tus perfiles van aparte y el aviso de guardar solo cuenta los tuyos.")}</small>
+                        </span>
+                    </label>
+                </section>
+            {/if}
+
+            {#if section === "programs" || searchingSettings}
+                {#if searchingSettings}<h3 class="settings-search-section" data-search-section>{tabLabel("programs")}</h3>{/if}
+                <ProgramsSettings onlist={() => settingsForm && refreshSettingsView(settingsForm, settingsQuery)} />
             {/if}
 
             {#if section === "about"}
@@ -3890,7 +4278,7 @@
                             )}</strong
                         >
                     </div>
-                    <div class="path" title={app.appInfo?.settingsPath ?? ""}>
+                    <div class="path">
                         {app.t("settings.file", "Archivo")}: {app.appInfo
                             ?.settingsPath ?? ""}
                     </div>
@@ -3916,17 +4304,18 @@
     }
 
     .ui-scale-value input {
-        width: 7ch;
+        width: 8em;
     }
 
     .settings-search {
         display: flex;
-        gap: 8px;
+        flex-wrap: wrap;
+        gap: 4px 8px;
         align-items: center;
-        padding: 6px var(--space-min, 6px) 2px;
+        padding: 8px var(--space-min, 6px) 4px;
     }
     .settings-search input {
-        flex: 1 1 auto;
+        flex: 1 1 140px;
         min-width: 0;
         padding: 5px 8px;
         border: 1px solid var(--border);
@@ -3934,12 +4323,12 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
     .settings-search small {
         flex: none;
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
     .settings-index {
         display: flex;
@@ -3954,7 +4343,7 @@
         background: transparent;
         color: var(--muted);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
     .settings-index button:hover {
@@ -3964,7 +4353,7 @@
     .settings-search-section {
         margin: 14px 0 2px;
         color: var(--accent);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         letter-spacing: 0.04em;
         text-transform: uppercase;
     }
@@ -4011,16 +4400,12 @@
     }
     /* Las pestañas viven en la cabecera fija del panel; ya no forman parte del
        contenido desplazable y no pueden dejar pasar controles por detrás. */
-    /* Las pestañas se compactan por el ancho real del panel. En una ventana
-       estrecha se muestran en dos o una columna y el texto puede partirse sin
-       invadir la pestaña vecina ni provocar scroll horizontal. */
-    /* Ninguna columna baja de su palabra más larga: con `minmax(0, 1fr)` y
-       `overflow-wrap: anywhere`, al 150 % o más «Comportamiento» se partía en
-       «Comportamien» / «to» aunque a las otras pestañas les sobrara sitio.
-       `break-word` solo parte una palabra que no cabe ni sola en su fila. */
+    /* Cada categoría ocupa lo que su texto y baja de fila si no cabe, en
+       cualquier idioma y ampliación. Con columnas, o se partían palabras o,
+       al 200 %, la última quedaba fuera de la ventana (28-12). */
     .tabs {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(min-content, 1fr));
+        display: flex;
+        flex-wrap: wrap;
         gap: 4px;
         padding: 7px var(--space-min, 6px);
         border-bottom: 1px solid var(--border);
@@ -4028,7 +4413,8 @@
     }
 
     .tabs button {
-        min-width: 0;
+        flex: 1 1 auto;
+        max-width: 100%;
         padding: 7px 5px;
         line-height: 1.15;
         overflow-wrap: break-word;
@@ -4038,20 +4424,8 @@
         background: transparent;
         color: var(--muted);
         font: inherit;
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
-    }
-
-    @container (max-width: 480px) {
-        .tabs {
-            grid-template-columns: repeat(2, minmax(min-content, 1fr));
-        }
-    }
-
-    @container (max-width: 300px) {
-        .tabs {
-            grid-template-columns: minmax(0, 1fr);
-        }
     }
 
     .tabs button:hover {
@@ -4067,11 +4441,73 @@
         font-weight: 700;
     }
 
+    /* La navegación en columna (panel ancho): categorías una bajo otra, con
+       los apartados de la abierta sangrados justo debajo. */
+    .settings-nav.side {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 4px var(--space-min, 6px) 10px;
+    }
+
+    .settings-nav.side .tabs {
+        display: contents;
+    }
+
+    .settings-nav.side .tabs button {
+        flex: none;
+        padding: 7px 10px;
+        text-align: start;
+        font-size: calc(12px * var(--letters, 1));
+    }
+
+    .settings-nav.side .tabs button.active {
+        border-color: transparent;
+        box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .settings-nav.side .settings-index {
+        flex-direction: column;
+        gap: 0;
+        margin: 0 0 6px 11px;
+        padding: 2px 0;
+        border-inline-start: 1px solid var(--border);
+    }
+
+    .settings-nav.side .settings-index button {
+        padding: 4px 10px;
+        border: 0;
+        border-radius: 0 4px 4px 0;
+        text-align: start;
+    }
+
+    .settings-nav.side .settings-index button:hover {
+        background: var(--surface-hover);
+    }
+
+    .settings-index button[aria-current] {
+        color: var(--text);
+        font-weight: 700;
+    }
+
     section {
         display: flex;
         flex-direction: column;
         gap: 9px;
-        padding: 13px 4px 4px;
+        padding: 6px 4px 4px;
+    }
+
+    /* Cada apartado empieza con su título y una línea: se distinguen al bajar. */
+    section > .heading:not(:first-child),
+    section > .settings-subgroup {
+        margin-top: 14px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+    }
+
+    section > .heading > strong,
+    section > .settings-subgroup > .subgroup-title {
+        font-size: calc(14px * var(--letters, 1));
     }
 
     .heading {
@@ -4081,12 +4517,12 @@
     }
 
     .heading strong {
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .heading span {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     /* Un grupo de ajustes dentro de un apartado (pestañas ocupadas, 26-11). */
@@ -4094,18 +4530,16 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        margin: 4px 0;
-        padding: 10px 0 4px;
-        border-top: 1px solid var(--border);
+        padding-bottom: 4px;
     }
 
     .subgroup-title {
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .subgroup-hint {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     /* Las columnas salen del ancho REAL del panel, no de un numero fijo: con
@@ -4127,7 +4561,7 @@
         border-radius: 7px;
         background: var(--surface-alt);
         color: var(--text);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -4155,7 +4589,7 @@
 
     .theme-card strong {
         overflow: hidden;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         text-overflow: ellipsis;
         white-space: nowrap;
     }
@@ -4175,7 +4609,7 @@
         border-radius: 4px;
         background: transparent;
         color: var(--muted);
-        font-size: 13px;
+        font-size: calc(13px * var(--letters, 1));
         line-height: 1;
         cursor: pointer;
     }
@@ -4187,8 +4621,7 @@
     }
 
     .store-category {
-        margin-top: 8px;
-        padding-top: 6px;
+        padding: 10px 8px 4px;
         border-top: 1px solid var(--border);
     }
 
@@ -4225,68 +4658,34 @@
         padding: 0;
     }
 
-    .custom-theme-save {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-    }
-
-    .custom-theme-save input {
-        flex: 1 1 180px;
-        min-width: 0;
-    }
-
-    .custom-theme-save small {
-        flex-basis: 100%;
-        color: var(--muted);
-    }
-
-    .ansi-grid {
-        display: grid;
-        grid-template-columns: repeat(8, minmax(0, 1fr));
-        gap: 6px;
-    }
-
-    .ansi-color {
-        display: flex;
-        min-width: 0;
-        flex-direction: column;
-        align-items: center;
-        gap: 2px;
-    }
-
-    .ansi-color input {
-        width: 100%;
-        height: 24px;
-        padding: 0;
-    }
-
-    .ansi-color small {
-        overflow: hidden;
-        max-width: 100%;
-        color: var(--muted);
-        font-size: 9px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .ansi-preview {
-        letter-spacing: 2px;
-    }
-
-    .preview {
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        font-family: var(--terminal-font);
-        font-size: 12px;
-    }
-
     .grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
         gap: 12px;
+    }
+
+    .busy-colors {
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    }
+
+    .busy-swatch {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        margin-inline-end: 6px;
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        vertical-align: -1px;
+    }
+
+    /* Por turno: sin un color propio. */
+    .busy-swatch.turn {
+        border-style: dashed;
+    }
+
+    /* Un rótulo de dos líneas no baja su casilla por debajo de las vecinas. */
+    .grid > .field > :last-child {
+        margin-top: auto;
     }
 
     .field {
@@ -4295,16 +4694,16 @@
         flex-direction: column;
         gap: 5px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .field.span-2 {
         grid-column: span 2;
     }
 
-    /* Con el panel estrecho la rejilla ya solo tiene una columna, y pedir dos
-       dejaria el campo desbordando por la derecha. */
-    @container (max-width: 340px) {
+    /* Por debajo de dos columnas de 150 y su hueco la rejilla solo tiene una, y
+       pedir dos dejaria el campo desbordando por la derecha. */
+    @container (max-width: 311.9px) {
         .field.span-2 {
             grid-column: span 1;
         }
@@ -4338,7 +4737,7 @@
 
     .environment-controls {
         display: grid;
-        grid-template-columns: minmax(160px, 1fr) minmax(140px, .65fr) auto auto;
+        grid-template-columns: minmax(160px, 1fr) max-content auto auto;
         gap: 6px;
     }
 
@@ -4366,7 +4765,7 @@
     }
 
     @container (max-width: 580px) {
-        .environment-controls { grid-template-columns: 1fr 1fr; }
+        .environment-controls { grid-template-columns: minmax(0, 1fr) max-content; }
     }
 
     .field :global(input),
@@ -4378,7 +4777,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         transition: border-color 120ms ease, box-shadow 120ms ease;
     }
 
@@ -4400,7 +4799,7 @@
 
     .field-hint {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .check {
@@ -4408,6 +4807,24 @@
         align-items: flex-start;
         gap: 8px;
         cursor: pointer;
+    }
+
+    /* Los orígenes del aviso de actualizaciones, en filas que se ajustan. */
+    .source-checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        margin-top: 4px;
+    }
+
+    /* Una sola línea: la casilla, a la altura de su nombre. */
+    .source-checks .check {
+        align-items: center;
+    }
+
+    .source-checks .check input,
+    .source-checks .check span {
+        margin: 0;
     }
 
     /* La casilla a la que lleva un aviso apagado de «Avisos», resaltada un
@@ -4442,12 +4859,12 @@
     }
 
     .check strong {
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .check small {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .about-card {
@@ -4464,9 +4881,9 @@
         padding: 6px 10px;
         border-radius: 6px;
         background: var(--accent-soft);
-        color: var(--accent);
+        color: var(--accent-on-soft);
         font-family: var(--terminal-font);
-        font-size: 16px;
+        font-size: calc(16px * var(--letters, 1));
     }
 
     .about-card div:last-child {
@@ -4476,7 +4893,7 @@
 
     .about-card span {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     /* Limpieza de lo regenerable (24-11). */
@@ -4490,16 +4907,117 @@
         margin-left: auto;
     }
 
+    /* Qué guarda un perfil (20-12). */
+    .profile-parts,
+    .profile-settings-scope {
+        display: grid;
+        gap: 4px;
+    }
+    .profile-settings-groups {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+        gap: 2px 12px;
+        padding-left: 28px;
+    }
     .update-row {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
     }
 
+    /* El sitio de la vista previa antes de montarla: nada salta al bajar. */
+    .skin-view:empty { aspect-ratio: 1100 / 420; }
+
+    .skins {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+        gap: 10px;
+    }
+
+    .skin-row {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+    }
+
+    .skin-row > .update-row {
+        margin-top: auto;
+    }
+
+    .skin-row.active {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+    }
+
+    .skin-styles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .skin-style {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 9px 4px 5px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: var(--surface-alt);
+        color: var(--text);
+        font: inherit;
+        font-size: calc(11px * var(--letters, 1));
+        cursor: pointer;
+    }
+
+    .skin-style:hover,
+    .skin-style[aria-pressed="true"] {
+        border-color: var(--accent);
+    }
+
+    .skin-style[aria-pressed="true"] {
+        background: var(--accent-soft);
+        font-weight: 700;
+    }
+
+    .skin-style .swatch {
+        width: 18px;
+        height: 18px;
+        border: 1px solid var(--border);
+        border-radius: 50%;
+    }
+
+    .skin-row small {
+        display: block;
+        color: var(--muted);
+    }
+
     /* Las tres formas de abrir WTerminal, una debajo de otra. */
     .admin-modes {
         display: grid;
         gap: 4px;
+    }
+
+    /* Una tabla: el nombre, su tecla y quitarla, en una línea. */
+    .shortcut-field {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(130px, 230px);
+        align-items: center;
+        gap: 2px 12px;
+        padding-bottom: 5px;
+        border-bottom: 1px solid var(--border);
+        color: var(--text);
+    }
+
+    .shortcut-field > .shortcut-warning {
+        grid-column: 1 / -1;
+    }
+
+    .shortcut-group {
+        margin-top: 8px;
+        color: var(--accent);
     }
 
     .shortcut-control {
@@ -4512,7 +5030,7 @@
        impide. */
     .shortcut-warning {
         color: var(--warning, #f5a524);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .shortcut-control :global(input) {
@@ -4534,7 +5052,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -4565,15 +5083,15 @@
         border: 1px solid var(--border);
         border-radius: 6px;
         overflow: hidden;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .store-caption,
     .store-row {
         display: grid;
-        grid-template-columns: minmax(70px, 1fr) minmax(0, 1.6fr) minmax(0, 1fr) auto;
+        grid-template-columns: minmax(16ch, 1fr) minmax(0, 1.5fr) 64px;
         align-items: center;
-        gap: 8px;
+        gap: 0 8px;
         padding: 4px 8px;
     }
 
@@ -4582,7 +5100,7 @@
         justify-content: space-between;
         background: var(--surface-alt);
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .store-row + .store-row {
@@ -4591,12 +5109,18 @@
 
     .store-row code,
     .store-row small {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
+
+    /* De dónde sale, debajo de su variable: en tres columnas se partían las palabras. */
+    .store-row small {
+        grid-area: 2 / 2;
+        overflow-wrap: break-word;
+    }
+
+    .store-row small:empty { display: none; }
 
     .store-row.external {
         grid-template-columns: minmax(0, 1fr) auto;
@@ -4608,15 +5132,13 @@
     }
 
     .store-link {
-        overflow: hidden;
         padding: 0;
         border: 0;
         background: none;
         color: var(--text);
         font: inherit;
         text-align: left;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
         cursor: pointer;
     }
 
@@ -4667,7 +5189,7 @@
         border-radius: 6px;
         background: var(--surface);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         pointer-events: none;
     }
 
@@ -4678,7 +5200,7 @@
     .storage-tip code {
         overflow-wrap: anywhere;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .storage-tip p {
@@ -4693,7 +5215,7 @@
         border-radius: 8px;
         background: var(--surface-alt);
         color: var(--text);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 700;
     }
 
@@ -4714,16 +5236,14 @@
 
     .developer {
         max-width: 100%;
-        overflow: hidden;
         padding: 4px 9px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        text-align: left;
         border: 1px solid var(--border);
         border-radius: 12px;
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -4732,12 +5252,10 @@
     }
 
     .path {
-        overflow: hidden;
         color: var(--muted);
         font-family: var(--terminal-font);
-        font-size: 10px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        font-size: calc(11px * var(--letters, 1));
+        overflow-wrap: anywhere;
     }
 
     .shell-assist-settings {
@@ -4764,7 +5282,7 @@
         margin: 0 0 0 22px;
         padding: 0;
         list-style: none;
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .shell-assist-status li {
@@ -4777,9 +5295,7 @@
     .shell-assist-name {
         flex: 1 1 auto;
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: break-word;
     }
 
     .shell-assist-state {
@@ -4797,7 +5313,7 @@
     .shell-assist-status button {
         flex: 0 0 auto;
         padding: 2px 8px;
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .shell-assist-actions {
@@ -4836,7 +5352,7 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -4865,7 +5381,7 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -4897,6 +5413,12 @@
         min-width: 0;
     }
 
+    /* Los `@container` de los ajustes miden esta columna: el panel entero
+       incluye también la de las categorías. */
+    .settings-form {
+        container-type: inline-size;
+    }
+
     /* Un control al que se llega con Tab no queda pegado al borde de abajo. */
     .settings-form :global(section *) {
         scroll-margin-bottom: 12px;
@@ -4913,7 +5435,7 @@
         border: 1px solid var(--border);
         border-radius: 4px;
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -4933,6 +5455,21 @@
 
     .loading {
         padding: 14px 8px;
+        color: var(--muted);
+    }
+    /* Las opciones del menú del clic derecho (20-12). */
+    .menu-items {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: var(--density-control-gap);
+        margin: 0;
+        padding: var(--space-min) calc(var(--space-min) * 2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+    }
+
+    .menu-items legend {
+        padding: 0 var(--space-min);
         color: var(--muted);
     }
 </style>

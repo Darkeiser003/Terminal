@@ -95,7 +95,15 @@ assert.equal((await run({ names: ['Alpine', 'Ubuntu'] })).result.distro, 'Ubuntu
     assert.ok(log.some((line) => line.includes('no se instaló en Ubuntu') && line.includes('falta espacio')));
 }
 
+// Ubuntu sirve pero ble.sh no se instala en ninguna: falla. Antes la prueba
+// seguía sin bash y salía en verde.
+await assert.rejects(run({
+    names: ['Ubuntu', 'Alpine'],
+    probes: { Alpine: 'falta: awk' },
+    installs: { Ubuntu: 'Permission denied' },
+}), /ninguna distro de WSL \(Ubuntu: Permission denied\)/u);
+
 // Ninguna sirve.
 assert.equal((await run({ names: ['Ubuntu', 'Alpine'], probes: { Ubuntu: 'falta: ps', Alpine: null } })).result, null);
 
-console.log('Elección de distro del E2E de bash verificada: 10 casos sin WSL.');
+console.log('Elección de distro del E2E de bash verificada: 11 casos sin WSL.');

@@ -13,7 +13,7 @@
 > medido. Aquí hay una sola ventana, así que es un único `State` que Tauri
 > inyecta en cada comando.
 
-*Rust · 814 líneas*
+*Rust · 886 líneas*
 
 ## Lo que expone
 
@@ -30,7 +30,10 @@
 | `AppState::visible_repository` | función | — |
 | `AppState::remember_release` | función | — |
 | `AppState::pending_release` | función | — |
+| `AppState::remember_project_release_updates` | función | Guarda lo que encontró la comprobación de releases de proyectos. |
+| `AppState::project_release_update` | función | La release nueva de un proyecto vigilado y los adjuntos emparejados. |
 | `AppState::remember_install_actions` | función | — |
+| `AppState::install_actions_inputs` | función | — |
 | `AppState::install_actions` | función | — |
 | `AppState::install_actions_complete` | función | — |
 | `AppState::begin_install_prefetch` | función | — |
@@ -48,10 +51,11 @@
 | `AppState::inventory` | función | El inventario de entornos. La primera vez detecta solo las shells nativas: la ventana inicial no espera a que arranquen distros WSL en frío ni el daemon de Docker. |
 | `AppState::full_inventory` | función | Devuelve la detección completa ya confirmada, si el hilo de arranque terminó antes de que el usuario abriera el panel de dependencias. |
 | `AppState::wait_for_full_inventory` | función | Si la detección completa del arranque ya está en vuelo, espera un margen corto para reutilizarla. Esto evita que abrir Dependencias justo después de la primera terminal lance una segunda tanda concurrente de WSL/Docker/ADB y multiplique el tiempo del panel. |
-| `AppState::environments` | función | — |
+| `AppState::environments` | función | Los que se pueden abrir: todos menos los ocultos en Ajustes. La interfaz recibe la lista entera, porque ahí se vuelven a activar. |
 | `AppState::refresh_environments` | función | Vuelve a detectar los entornos desde cero, esta vez con todo: WSL, Docker, ADB e intérpretes de lenguajes. |
 | `AppState::start_full_detection` | función | Lanza la detección completa en segundo plano y avisa al frontend cuando termina. La lista de entornos puede crecer sola después del arranque (p. ej. cuando Docker termina de arrancar y aparecen sus imágenes). |
 | `AppState::environment_by_id` | función | — |
+| `AppState::restore_first_tab` | función | Abre la primera pestaña de las que se recuperan y deja las demás a la interfaz. Si el entorno de ninguna se conoce todavía (las IA y Docker se detectan después), abre la de fábrica en su sitio y en su carpeta. |
 | `AppState::default_environment` | función | El entorno con el que nace una pestaña sin elección explícita: el preferido por el usuario si sigue existiendo, si no el de la plataforma. |
 
 ## Eventos
@@ -66,9 +70,9 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/environments/docker.rs`](../environments/docker.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/scripts/mod.rs`](../scripts/mod.rs.md), [`src-tauri/src/terminal/pty.rs`](../terminal/pty.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
+**Usa:** [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/environments/docker.rs`](../environments/docker.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/scripts/mod.rs`](../scripts/mod.rs.md), [`src-tauri/src/terminal/pty.rs`](../terminal/pty.rs.md), [`src-tauri/src/terminal/saved_tabs.rs`](../terminal/saved_tabs.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/agent_control.rs`](agent_control.rs.md), [`src-tauri/src/app/commands.rs`](commands.rs.md), [`src-tauri/src/app/external_open.rs`](external_open.rs.md), [`src-tauri/src/app/panel_commands.rs`](panel_commands.rs.md), [`src-tauri/src/config/store_adopt.rs`](../config/store_adopt.rs.md), [`src-tauri/src/environments/agent_chat.rs`](../environments/agent_chat.rs.md), [`src-tauri/src/lib.rs`](../lib.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/packages/ltools.rs`](../packages/ltools.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md), [`src-tauri/src/updater/commands.rs`](../updater/commands.rs.md)
+**Lo usan:** [`src-tauri/src/app/agent_control.rs`](agent_control.rs.md), [`src-tauri/src/app/commands.rs`](commands.rs.md), [`src-tauri/src/app/external_open.rs`](external_open.rs.md), [`src-tauri/src/app/panel_commands.rs`](panel_commands.rs.md), [`src-tauri/src/config/store_adopt.rs`](../config/store_adopt.rs.md), [`src-tauri/src/environments/agent_chat.rs`](../environments/agent_chat.rs.md), [`src-tauri/src/lib.rs`](../lib.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/packages/install_queue.rs`](../packages/install_queue.rs.md), [`src-tauri/src/packages/ltools.rs`](../packages/ltools.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md), [`src-tauri/src/updater/commands.rs`](../updater/commands.rs.md)
 
 ## Lo que garantizan sus pruebas
 

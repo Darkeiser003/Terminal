@@ -949,6 +949,13 @@ pub fn binary_name() -> String {
 mod tests {
     use super::*;
 
+    /// Un ejecutable nuevo que vale: en Linux se exige que sea ELF.
+    const NUEVO: &str = if cfg!(windows) {
+        "nuevo"
+    } else {
+        "\u{7f}ELF nuevo"
+    };
+
     fn escribir(ruta: &Path, contenido: &str) {
         if let Some(padre) = ruta.parent() {
             std::fs::create_dir_all(padre).unwrap();
@@ -1005,13 +1012,15 @@ mod tests {
         let adjuntos = [
             "WTerminal-Unpacked-1.4.3.zip",
             "LTerminal-1.4.3-x86_64.AppImage",
+            "LTerminal-1.4.3.tar.gz",
             "Source code (zip)",
         ];
         let elegido = asset_for_platform(&adjuntos).unwrap();
         if cfg!(windows) {
             assert_eq!(elegido, "WTerminal-Unpacked-1.4.3.zip");
         } else {
-            assert_eq!(elegido, "LTerminal-1.4.3-x86_64.AppImage");
+            // Las pruebas corren desde una carpeta, no desde una AppImage.
+            assert_eq!(elegido, "LTerminal-1.4.3.tar.gz");
         }
     }
 
@@ -1358,7 +1367,7 @@ mod tests {
         let staged = tempfile::tempdir().unwrap();
         let install = tempfile::tempdir().unwrap();
         preparar_payload_windows(staged.path());
-        escribir(&staged.path().join("app.exe"), "nuevo");
+        escribir(&staged.path().join("app.exe"), NUEVO);
         escribir(&staged.path().join("conpty.dll"), "dll-nueva");
         escribir(&install.path().join("app.exe"), "viejo");
         escribir(
@@ -1371,7 +1380,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(install.path().join("app.exe")).unwrap(),
-            "nuevo"
+            NUEVO
         );
         // El viejo no se borra: en Windows sigue en uso por el proceso vivo.
         assert_eq!(
@@ -1489,7 +1498,7 @@ mod tests {
         let staged = tempfile::tempdir().unwrap();
         let install = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        escribir(&staged.path().join("app.exe"), "nuevo");
+        escribir(&staged.path().join("app.exe"), NUEVO);
         escribir(&install.path().join("app.exe"), "original");
         escribir(&outside.path().join("objetivo"), "no tocar");
         symlink(
@@ -1523,7 +1532,7 @@ mod tests {
         let staged = tempfile::tempdir().unwrap();
         let install = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        escribir(&staged.path().join("app.exe"), "nuevo");
+        escribir(&staged.path().join("app.exe"), NUEVO);
         escribir(&staged.path().join("scripts/evil.txt"), "nuevo fuera");
         escribir(&install.path().join("app.exe"), "original");
         symlink(outside.path(), install.path().join("scripts")).unwrap();
@@ -1542,7 +1551,7 @@ mod tests {
         let staged = tempfile::tempdir().unwrap();
         let install = tempfile::tempdir().unwrap();
         preparar_payload_windows(staged.path());
-        escribir(&staged.path().join("app.exe"), "nuevo");
+        escribir(&staged.path().join("app.exe"), NUEVO);
         escribir(&staged.path().join("locales/es.json"), "{}");
         escribir(&install.path().join("app.exe"), "viejo");
 
@@ -1557,7 +1566,7 @@ mod tests {
         let staged = tempfile::tempdir().unwrap();
         let install = tempfile::tempdir().unwrap();
         preparar_payload_windows(staged.path());
-        escribir(&staged.path().join("app.exe"), "nuevo");
+        escribir(&staged.path().join("app.exe"), NUEVO);
         escribir(&install.path().join("app.exe"), "viejo");
 
         apply(staged.path(), install.path(), "app.exe").unwrap();

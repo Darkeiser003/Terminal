@@ -51,6 +51,7 @@ La tabla sale de `src/lib/shortcuts.ts` (`SHORTCUT_DEFINITIONS`) y de
 | `Ctrl+Alt+-` | Reducir el tamaño de la interfaz | `shortcutUiScaleDown` |
 | `Ctrl+Alt+0` | Tamaño de la interfaz al 100 % | `shortcutUiScaleReset` |
 | `Ctrl+Shift+W` | Cerrar la pestaña | `shortcutCloseTab` |
+| `Ctrl+Shift+Z` | Volver a abrir la última pestaña cerrada | `shortcutReopenTab` |
 | — | Renombrar la pestaña | `shortcutRenameTab` |
 | — | Copiar la salida de la última orden | `shortcutCopyLastOutput` |
 | — | Guardar la salida en un archivo | `shortcutSaveTerminalOutput` |

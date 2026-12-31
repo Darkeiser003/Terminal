@@ -164,9 +164,9 @@ queda registrado para el usuario. Ahora (`WINGET_UPGRADE_ALL`):
   nueva «no se aplica a su sistema o requisitos» (su manifiesto solo trae un
   instalador para el usuario, y estaba instalado para todo el equipo); no había
   ningún pin. Ahora se lee la tabla del principio y lo que no llega a intentarse
-  se nombra en amarillo con esa orden, sin cambiar el veredicto (es decisión de
-  WinGet) y sin forzarlo (podría saltarse un pin del usuario o una
-  actualización que el paquete pide hacer a mano).
+  se pide por su Id, sin forzarlo: un pin del usuario se respeta. Si la versión
+  nueva usa otro tipo de instalador, se reinstala (`updateReinstall`, 29-12);
+  si no sirve para el equipo, se queda la que hay y se dice.
 - La cabecera enseña la orden de WinGet y no el guion: un guion que empieza por
   `<# orden #>` enseña esa orden (`command_preview`).
 - Prueba real en la VM (11-12, 18 actualizaciones pendientes, desde el botón
@@ -205,7 +205,8 @@ instalados, pero ninguno añade su carpeta `bin` al PATH: `mariadb`, `psql` o
 (`lang:mariadb`, `lang:r`…) no salían y la sonda de la build los daba por no
 instalados. Les pasaba lo mismo a MySQL, Make (GnuWin32), Maxima, SWI-Prolog
 y 7-Zip. Ahora WTerminal busca cada uno por la carpeta que registró su
-instalador en «Aplicaciones instaladas», por su sitio en la carpeta propia
+instalador en «Aplicaciones instaladas» (OpenVPN, 7-Zip y VirtualBox la
+apuntan en su propia clave del registro, `OWN_KEYS`), por su sitio en la carpeta propia
 (`programas<id>`) y por Program Files, y pone su carpeta DETRÁS del PATH
 de todo lo que lanza (`packages::program_paths`): no tapa nada de lo que el
 PATH ya encuentra y no toca el PATH del sistema, como dejan sus instaladores.
@@ -214,7 +215,10 @@ que lo que se acaba de instalar se puede usar en la pestaña siguiente. La
 instalación real del catálogo (`real-install`) ya no da por buena una
 instalación solo porque se detecte: pulsa su «Ver versión» en una pestaña
 nueva y tiene que acabar con ✔. Con `E2E_REAL_INSTALL_VERIFY_INSTALLED=1`
-lo hace también con todo lo que ya estaba instalado. Así salió otro fallo: «Ver
+lo hace también con todo lo que ya estaba instalado, y con
+`E2E_REAL_INSTALL_ADOPT=GHCup` acaba con «Traer lo ya instalado» de los
+programas cuyo nombre lo contiene (copia, unión en su sitio y comprobación de
+que apunta a la carpeta de programas). Así salió otro fallo: «Ver
 versión de R» era `R --version` y la acción corre en PowerShell, donde `r` es
 el alias de `Invoke-History` («No se encuentra el historial»); ahora es
 `R.exe --version`, y una prueba de Rust impide que una orden de PowerShell del

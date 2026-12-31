@@ -21,8 +21,11 @@ async function killTree(pid) {
     }
 }
 
-/** Última línea útil de la salida: el «E2E ... OK» final o el error. */
-export function scenarioSummaryLine(text) {
+/** Última línea útil de la salida: el «E2E ... OK» final o el error. Con
+ *  `failure` (el escenario ha fallado) manda su motivo: un «OK» seguido de una
+ *  comprobación final en rojo salía como «FALLO … OK» (26-12). */
+export function scenarioSummaryLine(text, failure = '') {
+    if (failure) return failure.replace(/\s+/gu, ' ').slice(0, 400);
     const lines = String(text ?? '').split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
     const error = lines.find((line) => /^Error: /u.test(line));
     if (error) return error.slice(0, 400);
@@ -95,7 +98,7 @@ export async function runSmokeScenario({ projectRoot, binary, id, env = {}, time
         status: timedOut ? 'timeout' : (passed ? 'passed' : 'failed'),
         exitCode,
         durationMs,
-        summary: timedOut ? `Superó el límite de ${Math.round(timeoutMs / 60000)} min` : scenarioSummaryLine(output),
+        summary: timedOut ? `Superó el límite de ${Math.round(timeoutMs / 60000)} min` : scenarioSummaryLine(output, passed ? '' : report?.error),
         reportPath,
         logPath,
         mainLogPath,

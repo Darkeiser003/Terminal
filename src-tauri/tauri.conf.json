@@ -53,6 +53,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "publisher": "Darkeiser003",
     "copyright": "Copyright © 2026 Darkeiser003",
     "category": "DeveloperTool",
     "shortDescription": "Terminal multipestaña y centro local de herramientas",

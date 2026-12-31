@@ -6,6 +6,18 @@
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $env:Path = "$userPath;$machinePath"
+# 21-12: también las variables nuevas del usuario y de la máquina. Swift deja
+# MIMALLOC_DISABLE_REDIRECT=1 en el usuario; sin ella su `clang` y `swift`
+# se cierran dentro de mimalloc y la sonda los daba por rotos.
+foreach ($scope in 'Machine', 'User') {
+    $variables = [Environment]::GetEnvironmentVariables($scope)
+    foreach ($name in $variables.Keys) {
+        if ($name -ieq 'Path' -or $name -ieq 'PSModulePath') { continue }
+        if ($null -eq [Environment]::GetEnvironmentVariable($name, 'Process')) {
+            [Environment]::SetEnvironmentVariable($name, [string]$variables[$name], 'Process')
+        }
+    }
+}
 
 $probes = @(
     @{ Name = 'cmd'; Exe = $env:ComSpec; Args = @('/d', '/c', 'exit 0') },
@@ -65,6 +77,27 @@ $probes = @(
 )
 
 $missing = [System.Collections.Generic.List[string]]::new()
+function Get-WTerminalProgramRoots {
+    # 21-12: fuera de una pestaña de WTerminal no hay WTERMINAL_PROGRAMS, y un
+    # programa instalado con la carpeta propia (winget --location) que no
+    # registra su carpeta (OpenVPN) no se encontraba. Se leen las mismas
+    # preferencias que usa config::toolchain_store.
+    $roots = @()
+    if ($env:WTERMINAL_PROGRAMS) { $roots += $env:WTERMINAL_PROGRAMS }
+    $settingsFile = Join-Path $env:APPDATA 'WTerminal\settings.json'
+    if (Test-Path -LiteralPath $settingsFile -PathType Leaf) {
+        try {
+            $settings = Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($pair in ("$($settings.toolchainStoreCategoryDirs)" -split '[;\r\n]')) {
+                if ($pair -match '^\s*programs\s*=\s*(.+?)\s*$') { $roots += $Matches[1] }
+            }
+            if ($settings.toolchainStoreDir) { $roots += (Join-Path "$($settings.toolchainStoreDir)" 'programas') }
+        } catch { }
+    }
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'WTerminal\entornos\programas') }
+    @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
+}
+
 $failed = [System.Collections.Generic.List[string]]::new()
 $passed = [System.Collections.Generic.List[string]]::new()
 foreach ($probe in $probes) {
@@ -79,9 +112,9 @@ foreach ($probe in $probes) {
             'MariaDB' { @('C:\Program Files\MariaDB*\bin\mariadb.exe', 'C:\Program Files (x86)\MariaDB*\bin\mariadb.exe') }
             'Julia' { @((Join-Path $env:LOCALAPPDATA 'Programs\Julia-*\bin\julia.exe'), 'C:\Julia*\bin\julia.exe', 'C:\Program Files\Julia*\bin\julia.exe') }
             'R' { @('C:\Program Files\R\R-*\bin\x64\R.exe', 'C:\Program Files\R\R-*\bin\R.exe', 'C:\Program Files (x86)\R\R-*\bin\R.exe') }
-            'OpenVPN' { @('C:\Program Files\OpenVPN\bin\openvpn.exe', 'C:\Program Files (x86)\OpenVPN\bin\openvpn.exe') }
+            'OpenVPN' { @("$((Get-ItemProperty 'HKLM:\SOFTWARE\OpenVPN' -ErrorAction SilentlyContinue).'(default)')\bin\openvpn.exe", 'C:\Program Files\OpenVPN\bin\openvpn.exe', 'C:\Program Files (x86)\OpenVPN\bin\openvpn.exe') }
             'QEMU' { @('C:\Program Files\qemu\qemu-system-x86_64.exe', 'C:\Program Files\QEMU\qemu-system-x86_64.exe') }
-            'VirtualBox' { @('C:\Program Files\Oracle\VirtualBox\VBoxManage.exe', 'C:\Program Files (x86)\Oracle\VirtualBox\VBoxManage.exe') }
+            'VirtualBox' { @("$((Get-ItemProperty 'HKLM:\SOFTWARE\Oracle\VirtualBox' -ErrorAction SilentlyContinue).InstallDir)\VBoxManage.exe", 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe', 'C:\Program Files (x86)\Oracle\VirtualBox\VBoxManage.exe') }
             default { @() }
         }
         foreach ($pattern in $patterns) {
@@ -111,7 +144,7 @@ foreach ($probe in $probes) {
                 if ($_.InstallLocation) { "$($_.InstallLocation)".Trim('"') }
                 if ($_.DisplayIcon) { $icon = Split-Path ("$($_.DisplayIcon)" -split ',')[0].Trim('"'); $icon; Split-Path $icon }
             })
-            if ($env:WTERMINAL_PROGRAMS) { $roots += Get-ChildItem -LiteralPath $env:WTERMINAL_PROGRAMS -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName }
+            foreach ($programRoot in (Get-WTerminalProgramRoots)) { $roots += Get-ChildItem -LiteralPath $programRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName }
             foreach ($root in ($roots | Where-Object { $_ })) {
                 foreach ($candidate in @((Join-Path $root "bin\$exeName"), (Join-Path $root $exeName))) {
                     if (Test-Path -LiteralPath $candidate -PathType Leaf) { $resolved = $candidate; break }

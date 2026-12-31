@@ -10,7 +10,7 @@
 > `Serialize` del backend; los nombres son camelCase porque así viajaban ya en
 > la versión Electron y así los serializa serde (`rename_all = "camelCase"`).
 
-*TypeScript · 1494 líneas*
+*TypeScript · 1797 líneas*
 
 ## Lo que expone
 
@@ -31,15 +31,24 @@
 | `LanguageOption` | interfaz | — |
 | `Preferences` | interfaz | — |
 | `TranslationCatalog` | interfaz | — |
+| `Skin` | interfaz | Un tema instalable (`src-tauri/src/config/skins.rs`). |
+| `SkinShell` | interfaz | — |
+| `SkinStyle` | interfaz | — |
+| `BarOrder` | interfaz | — |
+| `PartStyle` | interfaz | — |
+| `SkinEntry` | interfaz | — |
 | `PreferencesPayload` | interfaz | — |
 | `ProfileTransferResult` | interfaz | — |
+| `ProfileProgramsOutcome` | interfaz | Los programas de un perfil al importarlo. `missing` es `null` mientras la comprobación de Dependencias no haya terminado. |
+| `ProfileSummary` | interfaz | Qué trae un perfil antes de importarlo (`profile_inspect`, 20-12). |
 | `ProfileEntry` | interfaz | Un perfil portable de su carpeta (`profile_status`). |
 | `ProfileStatus` | interfaz | La carpeta de los perfiles portables (`<carpeta propia>/configuracion/perfiles`), los que hay y si hay algo propio que guardar. |
 | `PluginInfo` | interfaz | — |
 | `DesktopIntegrationStatus` | interfaz | «Abrir con LTerminal» en el gestor de archivos de Linux: una entrada de escritorio del usuario con `MimeType=inode/directory` (17-11). |
 | `WindowsSudoStatus` | interfaz | El sudo de Windows (11 24H2+): si existe y su modo de `sudo config`. |
 | `WindowsIntegrationStatus` | interfaz | — |
-| `ScriptAssociation` | interfaz | Una extensión de script y sus verbos (`platform/windows_shell_extras.rs`). |
+| `AssociationOpener` | tipo | Quién abre una extensión con doble clic, según Windows. |
+| `ScriptAssociation` | interfaz | Una extensión y lo que tiene puesto (`platform/script_associations.rs`). |
 | `DefaultTerminalChoice` | tipo | — |
 | `DefaultTerminalStatus` | interfaz | — |
 | `DefaultTerminalHandoff` | interfaz | WTerminal como terminal predeterminada de Windows (15-12, `platform/default_terminal.rs`). |
@@ -50,7 +59,8 @@
 | `ShellAssistShell` | interfaz | — |
 | `AgentControlRequest` | interfaz | Una orden de una IA con `wterminal --ctl` (`app::agent_control`). |
 | `ShellAssistStatus` | interfaz | — |
-| `AiKeyOffer` | interfaz | Respuesta de `ai_key_offer` (`environments::ai_keys::AiKeyOffer`). |
+| `WslVirtualizationNotice` | interfaz | Lo que impide virtualizar a WSL, visto al abrir su pestaña (21-12, `wsl_virtualization_check`). |
+| `AiKeyOffer` | interfaz | — |
 | `AiKeyStored` | interfaz | Una clave de IA guardada (`ai_key_list`): la variable y quién la usa. |
 | `AgentChatAgent` | interfaz | Un agente del chat lateral (`environments::agent_chat::ChatAgent`). |
 | `AgentChatFailureHelp` | interfaz | Qué ofrecer tras un fallo (`agent_chat::FailureHelp`). |
@@ -70,9 +80,9 @@
 | `InternalCommand` | interfaz | — |
 | `AppInfo` | interfaz | — |
 | `ScriptType` | tipo | Cómo se ejecuta (o se abre) un archivo. No es lo mismo que su extensión: un archivo sin extensión con shebang `#!/bin/bash` es `shell`. |
-| `FileCategory` | tipo | El grupo con el que el panel filtra. Varios tipos comparten categoría: Ruby, PHP, Perl, Lua y R caben todos en "otros scripts". |
 | `ScriptEntry` | interfaz | — |
-| `FilterOption` | interfaz | — |
+| `FileType` | interfaz | Una casilla de «Tipos de archivo». Salen todas del backend, de la misma tabla que la integración con Windows y `wterminal run`. |
+| `FileGroup` | interfaz | — |
 | `ScanStopReason` | tipo | Por qué se paró un escaneo antes de terminar. |
 | `ScanInfo` | interfaz | — |
 | `ScriptsPanel` | interfaz | — |
@@ -138,14 +148,22 @@
 | `LToolsAction` | interfaz | Acción declarativa publicada por LTools. `args` es argv, nunca una cadena que LTerminal deba dividir o interpretar como shell. |
 | `LToolsActionList` | interfaz | — |
 | `UpdateStatus` | interfaz | — |
-| `PackageUpdateStatus` | interfaz | Actualizaciones detectadas por el gestor nativo; solo informa, no instala. |
+| `PackageUpdateSource` | interfaz | Lo pendiente en un origen de programas (WinGet, Chocolatey, AUR…). |
+| `PackageUpdateSourceInfo` | interfaz | Un origen de programas de este equipo, para elegir de cuáles avisar. |
+| `PackageUpdateStatus` | interfaz | — |
+| `ProjectReleaseUpdate` | interfaz | Release nueva de un proyecto cuya release ya está descargada (21-12). |
+| `ProjectCloneUpdate` | interfaz | Repositorio clonado con commits nuevos en su rama remota. |
+| `ProjectUpdates` | interfaz | — |
 | `UpdateProgress` | interfaz | — |
 | `UpdateResult` | interfaz | — |
 | `DataEvent` | interfaz | — |
 | `CommandResizeEvent` | interfaz | Geometría solicitada por una acción de panel antes de escribir su comando. |
 | `ExitEvent` | interfaz | — |
-| `TabIdEvent` | interfaz | — |
+| `ClearEvent` | interfaz | — |
 | `TabClosedEvent` | interfaz | — |
+| `SavedTab` | interfaz | Lo que se recuerda de una pestaña (`terminal/saved_tabs.rs`). |
+| `ShownTab` | interfaz | Sin `id`, una recuperada que espera a que se detecte su entorno. |
+| `RestoringTabs` | interfaz | Las pestañas de la última vez, con la que ya abrió el arranque. |
 | `ToolSuggestion` | interfaz | La shell dijo que no conoce un comando de una herramienta que la app sabe instalar. `actionId` es la acción del panel de dependencias, o null si en este sistema no hay instalación automática. |
 | `CommandNotFoundEvent` | interfaz | — |
 | `EnvChangedEvent` | interfaz | — |
@@ -157,8 +175,8 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`uiScale`
+`fastfetchColor`, `terminalCursorColor`, `themeParts`, `themeShells`, `uiDangerColor`, `uiFavoriteColor`, `uiOnlineColor`, `uiScale`, `uiSuccessColor`, `uiWarningColor`
 
 ## Relaciones
 
-**Lo usan:** [`src/App.svelte`](../App.svelte.md), [`src/components/AgentChat.svelte`](../components/AgentChat.svelte.md), [`src/components/CommandPalette.svelte`](../components/CommandPalette.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md), [`src/components/GithubAdmin.svelte`](../components/GithubAdmin.svelte.md), [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md), [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md), [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/SettingsResetDialog.svelte`](../components/SettingsResetDialog.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md), [`src/components/TabBar.svelte`](../components/TabBar.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/Toolbar.svelte`](../components/Toolbar.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md), [`src/lib/api.ts`](api.ts.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md), [`src/lib/command-palette.ts`](command-palette.ts.md), [`src/lib/dependency-check.ts`](dependency-check.ts.md), [`src/lib/ltools-selection.ts`](ltools-selection.ts.md), [`src/lib/profile-update.ts`](profile-update.ts.md), [`src/lib/theme.ts`](theme.ts.md), [`src/lib/windows-integration.ts`](windows-integration.ts.md)
+**Lo usan:** [`src/App.svelte`](../App.svelte.md), [`src/components/AgentChat.svelte`](../components/AgentChat.svelte.md), [`src/components/ColorFields.svelte`](../components/ColorFields.svelte.md), [`src/components/CommandPalette.svelte`](../components/CommandPalette.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md), [`src/components/GithubAdmin.svelte`](../components/GithubAdmin.svelte.md), [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md), [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md), [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md), [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/SettingsResetDialog.svelte`](../components/SettingsResetDialog.svelte.md), [`src/components/SkinEditor.svelte`](../components/SkinEditor.svelte.md), [`src/components/SkinPreview.svelte`](../components/SkinPreview.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md), [`src/components/StyleParts.svelte`](../components/StyleParts.svelte.md), [`src/components/TabBar.svelte`](../components/TabBar.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/ThemeEditor.svelte`](../components/ThemeEditor.svelte.md), [`src/components/Toolbar.svelte`](../components/Toolbar.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md), [`src/lib/api.ts`](api.ts.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md), [`src/lib/command-palette.ts`](command-palette.ts.md), [`src/lib/dependency-check.ts`](dependency-check.ts.md), [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md), [`src/lib/ltools-selection.ts`](ltools-selection.ts.md), [`src/lib/profile-update.ts`](profile-update.ts.md), [`src/lib/script-types.ts`](script-types.ts.md), [`src/lib/skin-labels.ts`](skin-labels.ts.md), [`src/lib/skin-parts.ts`](skin-parts.ts.md), [`src/lib/skin.ts`](skin.ts.md), [`src/lib/theme.ts`](theme.ts.md), [`src/lib/windows-integration.ts`](windows-integration.ts.md)

@@ -20,7 +20,7 @@
 > (`agentChatRestore`), y el botón del reloj abre la lista de chats
 > guardados para buscarlos, reabrirlos, renombrarlos o borrarlos.
 
-*Svelte 5 · 946 líneas*
+*Svelte 5 · 960 líneas*
 
 ## Eventos
 
@@ -30,11 +30,11 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`agentChatForgetNative`, `agentChatHelpMaxDays`, `agentChatHelpMaxMessages`, `agentChatHistory`, `agentChatPinHelp`, `agentChatRestore`
+`agentChatForgetNative`, `agentChatHelpMaxDays`, `agentChatHelpMaxMessages`, `agentChatHistory`, `agentChatMaxOpen`, `agentChatPinHelp`, `agentChatRestore`
 
 ## Relaciones
 
-**Usa:** [`src/components/AgentChat.svelte`](AgentChat.svelte.md), [`src/lib/agent-chat-history.ts`](../lib/agent-chat-history.ts.md), [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md)
+**Usa:** [`src/components/AgentChat.svelte`](AgentChat.svelte.md), [`src/components/BarItems.svelte`](BarItems.svelte.md), [`src/components/ControlFace.svelte`](ControlFace.svelte.md), [`src/lib/agent-chat-history.ts`](../lib/agent-chat-history.ts.md), [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md)
 
 **Lo usan:** [`src/App.svelte`](../App.svelte.md)
 

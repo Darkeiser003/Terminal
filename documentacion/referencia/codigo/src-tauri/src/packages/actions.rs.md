@@ -33,7 +33,7 @@
 > orden no dependen del idioma, que es lo que el resto del sistema usa para
 > identificar una acción.
 
-*Rust · 10438 líneas*
+*Rust · 11731 líneas*
 
 ## Lo que expone
 
@@ -41,28 +41,51 @@
 |---|---|---|
 | `DetectionStatus` | enumeración | Estado de una sonda que no pudo concluir. Se serializa para que el panel pueda dejar la acción visible, pero deshabilitada, sin presentarla como una instalación pendiente. |
 | `GROUP_ORDER` | estática | Orden en el que se pintan los apartados del panel. Es fijo a propósito: depende solo de qué apartados existen en este sistema, no del orden en que se hayan ido añadiendo acciones al catálogo. Lo que no esté aquí va al final, alfabéticamente. |
+| `WSL_BASE_ID` | constante | «Activar WSL», una distribución (`wsl-distro-debian`) y un programa para dentro de las elegidas (`wsl-tool-git`). |
+| `WSL_DISTRO` | constante | — |
+| `WSL_TOOL` | constante | — |
 | `InstallAction` | estructura | Una acción del panel. `shell` es la shell que el comando necesita para funcionar (`powershell` o ninguna en particular); quien la ejecuta se encarga de adaptarla a la shell de la pestaña. |
 | `windows_command_needs_admin` | función | Órdenes de Windows que solo funcionan como administrador. Se deduce del comando, no se marca a mano, para que ninguna acción nueva se quede fuera (21-11: «Instalar cliente SSH» fallaba sin decir por qué). |
+| `english_phrase` | función | La frase entera o, si lleva una de las coletillas que se añaden a otras («… · seguridad de GitHub Actions (winget)», «… Necesita Node.js y npm»: empiezan por un espacio), por partes. |
+| `command_in` | función | Una orden con sus mensajes en el idioma del usuario: en español como está, en los demás en inglés, como las explicaciones del catálogo. |
 | `InstallAction::new` | función | — |
 | `InstallAction::translated` | función | Traducción de una acción concreta del panel. Port de `translateAction` de `electron/main/i18n.js`; vive aquí, y no en `i18n`, porque el catálogo de traducciones no tiene por qué conocer el tipo de una acción: la dependencia va en un único sentido. |
+| `InstallAction::name` | función | Cómo se llama lo que instala, sin el verbo ni el origen: «Go», no «Instalar Go (winget)». |
 | `InstallContext` | estructura | Contexto del sistema que necesita el catálogo para no ofrecer nada imposible. Lo calcula quien atiende `install_list` e `install_run`, igual en los dos, para que la acción que se ejecuta sea exactamente la que se mostró. |
-| `WINGET_UPGRADE_ALL` | constante | «Actualizar todo con winget». WinGet no se eleva solo cuando un MSIX pide administrador: ChatGPT (`OpenAI.ChatGPT`) fallaba con 0x80073D28 («hacen falta privilegios de administrador») y la acción acababa en error (07-12). La pasada normal sigue sin elevar, para que lo instalado para el usuario se quede del usuario. Su salida se lee línea a línea (WinGet la escribe sin barras de progreso y en la página de códigos de la consola, la misma con que la lee PowerShell): cada paquete se anuncia con su `[Id]` y los que fallan por administrador (0x80073D28 de MSIX, 1925 de MSI) se reintentan elevados, solo ellos y por su Id, con gsudo, el sudo de Windows en línea o, si no hay ninguno, una ventana de administrador cuya salida se copia aquí. `upgrade --all` solo dice «terminó con fallos» (0x8A15002C), así que, tras el reintento, lo reintentado vale por lo que responde WinGet elevado, y del resto se mira si sigue con una actualización pendiente (`winget list --id … --upgrade-available`): si no, ✔. Lo reintentado no se mira en la lista: un MSIX abierto (ChatGPT) queda preparado y WinGet responde «Reinicie la aplicación para completar la actualización»; hasta reiniciarlo, la lista lo sigue dando por pendiente y la acción acababa en ✘ aunque se había actualizado (07-12, en el equipo de Romen). La tabla del principio también se lee: lo que WinGet lista pero no llega a intentar (QuickLook, cuya versión nueva «no se aplica a su sistema o requisitos») acababa en «completado» sin una palabra; ahora se nombra, con la orden que dice por qué (08-12). Y desde el 11-12 (prueba real en la VM, 18 pendientes): el veredicto se da siempre que algo no acabe limpio, no solo tras reintentar elevado (si nada pedía administrador acababa en ✘ sin una palabra); dice qué sigue pendiente, por qué y dónde está el registro de su instalador; lo que espera a reiniciarse («Reinicie la aplicación», PowerShell 7 en uso) cuenta como hecho; y un MSI para el usuario que falla porque su carpeta se creó elevada (1603 con 1304, 1310, 1926… en su registro: MongoDB Shell) se reintenta elevado como los MSIX. El comentario del principio es lo que enseña la cabecera. |
+| `safe_id` | función | Identificador estable a partir de un nombre libre (el de una distro WSL). Solo minúsculas, dígitos y guiones, sin guiones sueltos en los extremos. |
+| `installer_of` | función | Con qué se instala un programa que falta: el nombre de la herramienta y el id de su acción. Sale del catálogo, así que cada herramienta nueva se ofrece sola cuando su orden no se encuentra. |
+| `WINGET_UPGRADE_ALL` | constante | «Actualizar todo con winget». WinGet no se eleva solo cuando un MSIX pide administrador: ChatGPT (`OpenAI.ChatGPT`) fallaba con 0x80073D28 («hacen falta privilegios de administrador») y la acción acababa en error (07-12). La pasada normal sigue sin elevar, para que lo instalado para el usuario se quede del usuario. Su salida se lee línea a línea (WinGet la escribe sin barras de progreso y en la página de códigos de la consola, la misma con que la lee PowerShell): cada paquete se anuncia con su `[Id]` y los que fallan por administrador (0x80073D28 de MSIX, 1925 de MSI) se reintentan elevados, solo ellos y por su Id, con gsudo, el sudo de Windows en línea o, si no hay ninguno, una ventana de administrador cuya salida se copia aquí. `upgrade --all` solo dice «terminó con fallos» (0x8A15002C), así que, tras el reintento, lo reintentado vale por lo que responde WinGet elevado, y del resto se mira si sigue con una actualización pendiente (`winget list --id … --upgrade-available`): si no, ✔. Lo reintentado no se mira en la lista: un MSIX abierto (ChatGPT) queda preparado y WinGet responde «Reinicie la aplicación para completar la actualización»; hasta reiniciarlo, la lista lo sigue dando por pendiente y la acción acababa en ✘ aunque se había actualizado (07-12, en el equipo de Romen). La tabla del principio también se lee: lo que WinGet lista pero no llega a intentar (QuickLook, cuya versión nueva «no se aplica a su sistema o requisitos») acababa en «completado» sin una palabra; ahora se pide por su Id y, si la versión nueva usa otro tipo de instalador, se reinstala (Romen, 29-12: «si pedí actualizar todo y sabe hacerlo, ¿por qué no hacerlo?»; se apaga con `updateReinstall`, ver `winget_upgrade_all`). Y desde el 11-12 (prueba real en la VM, 18 pendientes): el veredicto se da siempre que algo no acabe limpio, no solo tras reintentar elevado (si nada pedía administrador acababa en ✘ sin una palabra); dice qué sigue pendiente, por qué y dónde está el registro de su instalador; lo que espera a reiniciarse («Reinicie la aplicación», PowerShell 7 en uso) cuenta como hecho; y un MSI para el usuario que falla porque su carpeta se creó elevada (1603 con 1304, 1310, 1926… en su registro: MongoDB Shell) se reintenta elevado como los MSIX. El comentario del principio es lo que enseña la cabecera. |
 | `linux_tool_executables` | función | Ejecutables que una distro WSL debe sondear para poder reutilizar este catálogo. WSL no debe tener una lista paralela de lenguajes y herramientas: cuando Linux incorpora una entrada, Windows la ve automáticamente dentro de la distro Linux. `paru` y `yay` no son herramientas del catálogo de usuario; se incluyen aparte porque habilitan los paquetes AUR. |
+| `wsl_distro_unattended` | función | La distribución `slug` sin abrirla al acabar: abrirla pregunta el usuario y la contraseña de Linux, y en la cola nadie contesta. Los pide la primera pestaña que se abra en ella. |
+| `wsl_installer_actions` | función | Lo de WSL que ofrece el instalador, que no puede preguntar a WSL: las distribuciones y los programas de Linux, que van en las elegidas. ble.sh no está: es del usuario de la distribución, que aún no existe. |
+| `wsl_actions` | función | Todo WSL vive bajo un único apartado; dentro, cada bloque (la plataforma, el catálogo de distribuciones y cada distro instalada) es un subgrupo plegable. Antes cada bloque era un apartado de primer nivel y en un Windows con dos o tres distros el panel se convertía en una lista interminable de cabeceras "WSL · ...". |
+| `UPGRADE_EVERYTHING_ID` | constante | Id de «Actualizar todo (todos los orígenes)». |
 | `get_install_actions` | función | — |
+| `windows_shells` | función | Los programas del apartado «Shells» en Windows, sin los que solo elevan. |
+
+## Ajustes que lee
+
+Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
+
+`updateReinstall`
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/environments/ai.rs`](../environments/ai.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/packages/commands.rs`](commands.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/environments/ai.rs`](../environments/ai.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/packages/commands.rs`](commands.rs.md), [`src-tauri/src/packages/system_profile.rs`](system_profile.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/store_adopt.rs`](../config/store_adopt.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/packages/commands.rs`](commands.rs.md)
+**Lo usan:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/programs.rs`](../config/programs.rs.md), [`src-tauri/src/config/store_adopt.rs`](../config/store_adopt.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/packages/command_not_found.rs`](command_not_found.rs.md), [`src-tauri/src/packages/commands.rs`](commands.rs.md), [`src-tauri/src/packages/install_queue.rs`](install_queue.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md), [`src-tauri/src/platform/handoff_banner.rs`](../platform/handoff_banner.rs.md), [`src-tauri/src/platform/script_associations.rs`](../platform/script_associations.rs.md), [`src-tauri/src/terminal/aliases.rs`](../terminal/aliases.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-150 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+165 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - Cargo reintenta con un rust mas nuevo
 - Una instalacion fallida explica lo que dijo windows installer
 - Virtualbox se instala en su carpeta y los demas reintentan sin la propia
+- Los permisos se adaptan a root doas y run0
+- Un gestor que no se penso para el catalogo sirve por su fila
+- Con la raiz de solo lectura y homebrew las herramientas van a brew
+- En nixos no se ofrece el apt de respaldo
 - Actualizar y desinstalar con chocolatey piden su paquete y no cualquier copia
 - Ninguna orden de powershell empieza por un alias que tape un programa
 - Cada herramienta de windows ofrece su ciclo de vida completo
@@ -96,6 +119,8 @@
 - Los programas y acciones de compatibilidad se traducen
 - La compatibilidad windows de linux no se mezcla con windows nativo
 - La virtualizacion nativa de windows no se presenta como compatibilidad
+- Ninguna ayuda se repite en la misma tarjeta
+- Un apartado no se explica con uno de sus programas
 - Cada editor conserva su nombre dentro del submenu
 - Las cuatro acciones de una herramienta comparten plegable
 - Windows ofrece virtualizacion nativa y no confunde wsl con linux
@@ -114,6 +139,8 @@
 - Instalar con winget tiene sintaxis powershell valida en todo el catalogo
 - Instalar con winget va a la carpeta de programas con un winget simulado
 - Actualizar todo reintenta elevado solo lo que pide administrador
+- Actualizar todo reinstala lo que cambia de instalador sin dejarte sin el
+- Antes de actualizar el desinstalador queda en silencio
 - Los comandos de virtualizacion y sus scripts elevados tienen sintaxis powershell valida
 - Desinstalar con winget no abre el asistente del programa
 - La accion de chocolatey no rompe cmd con comillas internas
@@ -172,6 +199,9 @@
 - El catalogo de ecosistemas cubre las familias principales
 - Python no ofrece frameworks sin declarar la capacidad de pip
 - Ninguna orden del catalogo de windows usa comillas simples en cmd
+- Lean se instala con una version y se quita con todas
+- Ver la version de standard ml no deja el repl abierto
+- Lo que ejecuta archivos y esta en winget se puede instalar
 - Go install nombra el ejecutable sin el sufijo de version
 - Swift deja mimalloc sin redireccion al instalar
 - Cabal trae el indice de hackage antes de instalar
@@ -187,6 +217,7 @@
 - Los frameworks conservan un hijo estable dentro de su ecosistema
 - Todas las acciones de frameworks conservan su categoria padre
 - Pip usa el paquete de la distribucion y no un nombre generico
+- Cada programa que se ofrece tiene su accion en el catalogo
 - Elixir comprueba public key antes de ofrecer herramientas hex
 - Windows y linux mantienen la misma matriz de frameworks
 - Windows y linux comparten las utilidades de desarrollo portables
@@ -199,8 +230,11 @@
 - Los ids a los que apunta la sugerencia de comando no encontrado siguen existiendo
 - Actualizar los repositorios clonados nunca reescribe historia
 - El catalogo se traduce al generarlo sin cambiar ids ni comandos
+- En ingles ninguna accion se queda con palabras en espanol
 - Ninguna etiqueta traducida deja un parametro sin resolver
 - La traduccion por id alcanza a las acciones escritas a mano
+- Lo que escriben las ordenes tambien se traduce
+- Cada ayuda es la suya y esta traducida
 - Las cabeceras plegables de wsl no se quedan en espanol
 - Las etiquetas y ayudas dinamicas del panel se traducen
 - Una etiqueta sin traducir se queda en espanol en vez de en su clave

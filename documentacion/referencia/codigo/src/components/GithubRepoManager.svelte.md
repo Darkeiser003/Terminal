@@ -12,7 +12,7 @@
 > repositorios del listado de la cuenta; lo que puede pedir credenciales
 > (push, pull, publicar rama) va a una pestaña visible.
 
-*Svelte 5 · 1045 líneas*
+*Svelte 5 · 1046 líneas*
 
 ## Relaciones
 

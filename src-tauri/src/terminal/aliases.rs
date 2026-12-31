@@ -362,6 +362,12 @@ fn initialization_done_command(kind: ShellKind, app_name: &str) -> String {
     }
 }
 
+/// Final de una macro de doskey cuya orden no lleva argumentos. Sin `$*`,
+/// doskey tira lo que se escriba detrás: `cls & dir` solo limpiaba (27-12).
+/// `break` no hace nada y pasa por alto sus argumentos, así que `cls algo`
+/// tampoco da error.
+pub const DOSKEY_REST: &str = " ^& @break $*";
+
 /// Redefine clear/cls en la shell. En PowerShell hay que forzar los alias: la
 /// resolución de comandos da prioridad a los alias integrados
 /// (`clear` -> `Clear-Host`) sobre cualquier función que definamos.
@@ -381,7 +387,9 @@ fn clear_alias_lines(
             transport,
             app_name,
         );
-        return vec![format!("doskey cls={body}"), format!("doskey clear={body}")];
+        return ["cls", "clear"]
+            .map(|name| format!("doskey {name}={body}{DOSKEY_REST}"))
+            .to_vec();
     }
     let body = clear_command_with_toggle(
         kind,
@@ -438,7 +446,8 @@ fn clear_command_with_toggle(
     // Tras el banner, el mismo hueco que en el arranque (`banner_gap_command`).
     let gap = banner_gap_command(kind).map_or(String::new(), |gap| format!("; {gap}"));
     let print_banner = match kind {
-        ShellKind::Cmd => format!("if exist \"{flag}\" @type \"{banner}\""),
+        // Entre paréntesis: lo que va detrás con `&` no depende del `if`.
+        ShellKind::Cmd => format!("(if exist \"{flag}\" @type \"{banner}\")"),
         ShellKind::Powershell => format!(
             "if (Test-Path -LiteralPath '{flag}') {{ Write-Host (Get-Content -Raw -Encoding UTF8 '{banner}') -NoNewline{gap} }}"
         ),
@@ -544,8 +553,8 @@ fn sysinfo_alias_line(
     let display_path = banner_clear_path.or(banner_path);
     if kind == ShellKind::Cmd {
         return match display_path {
-            Some(banner) => format!("doskey sysinfo=type \"{banner}\""),
-            None => "doskey sysinfo=systeminfo".to_string(),
+            Some(banner) => format!("doskey sysinfo=type \"{banner}\"{DOSKEY_REST}"),
+            None => "doskey sysinfo=systeminfo $*".to_string(),
         };
     }
     if kind == ShellKind::Powershell {
@@ -1227,8 +1236,15 @@ fn render_internal(lines: &mut Vec<String>, t: &Translator, app_name: &str) {
             ),
         ),
         (
-            ":theme [list|<id>]",
+            ":style [list|<id>]",
             t.t("help.int.theme", "Enumera o aplica un tema de interfaz."),
+        ),
+        (
+            ":theme [list|<id>|default|style <id>]",
+            t.t(
+                "help.int.skin",
+                "Enumera, prueba o quita (default) un tema instalable, que cambia la interfaz entera, o elige su estilo (recolor).",
+            ),
         ),
         (
             ":font [list|<id>]",
@@ -1324,7 +1340,7 @@ fn render_internal(lines: &mut Vec<String>, t: &Translator, app_name: &str) {
             "help.int.examples",
             &[(
                 "list",
-                ":shell powershell · :panel settings · :theme ocean · :terminal font-size 14 · :set actionCommandsAtOnce on · :panes 2 · :ui-scale 125 · :keys"
+                ":shell powershell · :panel settings · :style ocean · :terminal font-size 14 · :set actionCommandsAtOnce on · :panes 2 · :ui-scale 125 · :keys"
                     .to_string()
             )],
             "Ejemplos: {list}"
@@ -1659,7 +1675,7 @@ fn help_alias_line(
         };
         let message = format!("Alias fijos: {fixed} -- Scripts de Biblioteca: {scripts}");
         return match kind {
-            ShellKind::Cmd => format!("doskey ayuda=echo {message}"),
+            ShellKind::Cmd => format!("doskey ayuda=echo {message}{DOSKEY_REST}"),
             ShellKind::Powershell => format!(
                 "function ayuda {{ Write-Host {} -ForegroundColor Cyan }}",
                 quote_windows_double(&message)
@@ -1759,20 +1775,6 @@ fn is_reserved_for(kind: ShellKind, name: &str) -> bool {
         return is_reserved(&normalized);
     }
     is_reserved(name)
-}
-
-/// ¿Puede esta sesión leer los archivos temporales que genera la app?
-///
-/// Los contenedores no ven el sistema de archivos del host (y pueden caer a sh
-/// aunque se prefiera bash), la shell de un móvil por ADB tampoco, y el cmd.exe
-/// de Wine solo ve el prefijo como `Z:\...`, no la ruta POSIX del temporal. En
-/// esos tres transportes no se escribe inicialización ninguna: ni alias ni
-/// `sysinfo`; el backend entrega el banner como salida PTY al primer resize.
-///
-/// Importa fuera de este módulo para centralizar la decisión de si el
-/// transporte puede cargar los archivos temporales del host.
-pub fn transport_loads_host_files(transport: Transport) -> bool {
-    transport.loads_host_files()
 }
 
 pub struct InitOptions<'a> {
@@ -2007,12 +2009,17 @@ pub fn build_init_script(
 
     // install / update / upgrade / uninstall / remove sobre el gestor de
     // paquetes real de este entorno.
-    lines.extend(package_aliases::build_package_alias_lines(
-        kind,
-        options.platform,
-        options.windows_manager,
-        options.transport,
-    ));
+    let language = crate::i18n::active_language();
+    lines.extend(
+        package_aliases::build_package_alias_lines(
+            kind,
+            options.platform,
+            options.windows_manager,
+            options.transport,
+        )
+        .iter()
+        .map(|line| crate::packages::actions::command_in(&language, line)),
+    );
 
     if let Some(line) = nsudo_alias_line(kind, options.nsudo_path, options.transport) {
         lines.push(line);
@@ -2413,6 +2420,10 @@ mod tests {
         assert!(init.find("doskey /macrofile").unwrap() > init.find("@cls").unwrap());
         assert!(macros.lines().any(|line| line.starts_with("cls=")));
         assert!(macros.lines().any(|line| line.starts_with("ls=")));
+        // Una macro sin `$*` se come el resto de la línea (`cls & dir`).
+        for line in macros.lines() {
+            assert!(line.contains("$*"), "{line}");
+        }
         // En el archivo de macros no hay pasada de `%%` -> `%` ni de `^&` -> `&`
         // como en un .cmd.
         assert!(macros.contains("%RANDOM%") && !macros.contains("%%"));

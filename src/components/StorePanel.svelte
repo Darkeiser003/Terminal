@@ -457,13 +457,13 @@
 
     h3 {
         margin: 0;
-        font-size: 13px;
+        font-size: calc(13px * var(--letters, 1));
     }
 
     .hint,
     small {
-        color: var(--text-muted, #9a9a9a);
-        font-size: 11px;
+        color: var(--muted);
+        font-size: calc(11px * var(--letters, 1));
         margin: 0;
     }
 
@@ -489,7 +489,7 @@
     }
 
     .path {
-        font-family: var(--mono-font, monospace);
+        font-family: var(--terminal-font);
     }
 
     .actions {
@@ -524,7 +524,7 @@
         padding: 6px 8px;
         border: 1px solid var(--border);
         border-radius: 4px;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .warning,

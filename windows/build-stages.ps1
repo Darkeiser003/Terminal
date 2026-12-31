@@ -10,11 +10,14 @@
 
     0. comprobar (con -CheckFirst): npm run check:local y cargo test; si
        fallan, no se compila nada;
+       github (siempre; -NoGitHubSuite lo salta): los trabajos de Windows de
+       la suite GitHub sobre una copia limpia, como los hará GitHub al subir
+       el commit (npm run ci:github -- --no-linux); si fallan, tampoco;
     1. compilar: windows/build.ps1 -FullTests -NoFocusedTests (comprobaciones,
-       clippy, pruebas, binario, instalador, portable, firma y los E2E de la
-       carpeta y del portable), sin las suites;
+       clippy, pruebas, binario, instalador, firma y los E2E de la
+       carpeta), sin las suites;
     2. una suite cada vez con scripts/run-e2e-suite.mjs sobre lo ya firmado
-       (por defecto focused, video, downloads, dependency-audit e installer);
+       (por defecto focused, video, downloads, dependency-catalog e installer);
     3. veredicto: si algo falló, release\NO-PUBLICAR.txt.
     4. informe (sin pedirlo; -NoReport lo salta): scripts/build-report.mjs
        deja en artifacts\release-report\<etiqueta> el informe de la versión
@@ -23,7 +26,8 @@
        ajustes, pruebas, código, commits y lo que no tiene commit, leído al
        empezar en artifacts\build-stages\<etiqueta>\cambios.json; -ReportBase
        fija el commit o la etiqueta con que comparar) y cómo se ha validado.
-       Notas escritas a mano: WTERMINAL_REPORT_NOTES=<archivo.json>.
+       Notas escritas a mano: WTERMINAL_REPORT_NOTES=<archivo.json>. Lo
+       que falte se rellena con npm run report:fill -- --label <etiqueta>.
 
   Con -ResumeAfterReboot deja apuntada la orden en
   artifacts\build-stages\pendiente.txt; windows/build-stages-resume.ps1 (que
@@ -44,8 +48,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Label,
     [string]$Description = '',
     [string]$KeysDir = '',
-    [string[]]$Suites = @('focused', 'video', 'downloads', 'dependency-audit', 'installer'),
+    [string[]]$Suites = @('focused', 'video', 'downloads', 'dependency-catalog', 'installer'),
     [switch]$CheckFirst,
+    [switch]$NoGitHubSuite,
     [switch]$SkipWsl,
     [switch]$Restart,
     [switch]$ResumeAfterReboot,
@@ -105,7 +110,7 @@ if (Test-Path -LiteralPath $stateFile) {
 # la 86 se paró en `cargo fmt --check` y, arreglado, el relanzamiento daba la
 # compilación por hecha y no pasaba de ahí). Las suites no: su fallo queda
 # para el veredicto y se repiten aparte sobre el mismo binario.
-foreach ($stage in @('comprobar', 'compilar')) {
+foreach ($stage in @('comprobar', 'github', 'compilar')) {
     if ($done.ContainsKey($stage) -and $done[$stage] -ne 0) {
         Write-Host "La etapa $stage falló la vez anterior (código $($done[$stage])): se repite."
         $done.Remove($stage)
@@ -177,6 +182,7 @@ if ($ResumeAfterReboot) {
     # Lo que relanza build-stages-resume.ps1: esta misma orden.
     $again = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Label', $Label, '-Suites', ($Suites -join ','), '-ResumeAfterReboot')
     if ($SkipWsl) { $again += '-SkipWsl' }
+    if ($NoGitHubSuite) { $again += '-NoGitHubSuite' }
     if ($NoSign) { $again += '-NoSign' }
     if ($NoReport) { $again += '-NoReport' }
     if ($ReportCoauthor) { $again += @('-ReportCoauthor', ($ReportCoauthor -join ',')) }
@@ -201,9 +207,20 @@ try {
         if ($code -eq 0) {
             $code = Invoke-Logged 'comprobar: cargo test' { node scripts/run-rust-tool.mjs cargo test --manifest-path src-tauri/Cargo.toml --lib }
         }
+        if ($code -eq 0) {
+            $code = Invoke-Logged 'comprobar: el Explorador de verdad' { node scripts/test-windows-shell.mjs }
+        }
         Write-Stage 'comprobar' $code
         $done['comprobar'] = $code
         if ($code -ne 0) { throw 'La comprobación previa falló: no se compila nada.' }
+    }
+
+    # Si ya compiló (reanudada), llega tarde para evitar una build en balde.
+    if (-not $NoGitHubSuite -and -not $done.ContainsKey('github') -and -not $done.ContainsKey('compilar')) {
+        $code = Invoke-Logged 'github: lo que hará GitHub al subir el commit' { node scripts/github-suite.mjs --no-linux }
+        Write-Stage 'github' $code
+        $done['github'] = $code
+        if ($code -ne 0) { throw 'La suite GitHub falló: no se compila nada. La tabla está en artifacts\github-suite\resumen.md (o en WTERMINAL_CI_DIR).' }
     }
 
     if (-not $done.ContainsKey('compilar')) {
@@ -218,7 +235,7 @@ try {
         $done['compilar'] = $code
     }
     # build.ps1 sale con 1 también cuando compiló y firmó pero falló una
-    # validación del portable. Si la release está entera, las suites se pasan
+    # validación. Si la release está entera, las suites se pasan
     # igual y el fallo queda en el veredicto; solo se para si no hay nada.
     # La release tiene que ser de ESTA compilación: la 84 se paró en la
     # comprobación de espacio y, como la release de la 83 tenía menos de 12 h,
@@ -302,9 +319,13 @@ if (-not $NoReport) {
         if ($reportPage) {
             $pendingMatch = [regex]::Match((Get-Content -LiteralPath $reportPage.FullName -Raw -Encoding utf8), '<meta name="wterminal-report-pending" content="(\d+)">')
             if ($pendingMatch.Success -and [int]$pendingMatch.Groups[1].Value -gt 0) {
-                $pendingLine = "AVISO: el informe tiene $($pendingMatch.Groups[1].Value) campos por rellenar (documentacion\versiones\<versión>.json). Rellénalos y después: npm run report:build -- --label $Label --solo-pagina, y para la release, --release."
+                $pendingLine = "AVISO: el informe tiene $($pendingMatch.Groups[1].Value) campos por rellenar (documentacion\versiones\<versión>.json). Rellénalos con preguntas: npm run report:fill -- --label $Label (o a mano y después npm run report:build -- --label $Label --solo-pagina); para la release, --release."
                 Write-Host $pendingLine -ForegroundColor Yellow
                 Add-Content -LiteralPath $log -Value "$pendingLine $(Get-Date -Format s)" -Encoding utf8
+            } elseif ($exitCode -eq 0 -and ($keys = Resolve-KeysDir)) {
+                # En verde y firmada, el informe va solo a release\ (26-12), como en build.ps1.
+                $code = Invoke-Logged 'informe a release\' { node scripts/build-report.mjs --label $Label --release --keys-dir $keys }
+                Write-Host $(if ($code -eq 0) { 'Informe copiado a release\ y SHA256SUMS firmado con él.' } else { "No se pudo copiar el informe a release\ (código $code); el detalle está en $log." })
             }
         }
     } else {

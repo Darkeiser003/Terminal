@@ -4,6 +4,8 @@ pub mod handoff_server;
 mod path;
 pub mod webview2;
 
+pub(crate) use path::expand_env_vars;
+
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -141,6 +143,10 @@ impl PathPlatform for WindowsPlatform {
     fn persistent_path_entries(&self) -> Vec<String> {
         path::persistent_path_entries()
     }
+
+    fn persistent_new_variables(&self) -> Vec<(String, String)> {
+        path::persistent_new_variables()
+    }
 }
 
 impl HostPlatform for WindowsPlatform {
@@ -158,7 +164,7 @@ pub fn run_wsl(args: &[&str], timeout: std::time::Duration) -> Option<std::proce
 }
 
 pub fn probe_virtualization() -> Option<String> {
-    const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
     // La tercera línea es la de Device Guard (`AvailableSecurityProperties`
     // con 1, «virtualización base»): la única que distingue una VM de VMware
     // sin virtualización anidada, donde las otras dos dan `True` (29-11).
@@ -166,7 +172,8 @@ pub fn probe_virtualization() -> Option<String> {
                   $c = Get-CimInstance Win32_ComputerSystem; \
                   Write-Output $p.VirtualizationFirmwareEnabled; \
                   Write-Output $c.HypervisorPresent; \
-                  try { $g = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop; Write-Output ('virtualizacion-base=' + (@($g.AvailableSecurityProperties) -contains 1)) } catch { }";
+                  try { $g = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop; Write-Output ('virtualizacion-base=' + (@($g.AvailableSecurityProperties) -contains 1)) } catch { }; \
+                  try { $f = Get-CimInstance Win32_OptionalFeature -Filter \"Name='VirtualMachinePlatform'\" -ErrorAction Stop; if ($f) { Write-Output ('plataforma-vm=' + ($f.InstallState -eq 1)) } } catch { }";
     crate::process::output_text(
         "powershell",
         &["-NoProfile", "-NonInteractive", "-Command", script],

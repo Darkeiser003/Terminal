@@ -216,6 +216,7 @@ tests_menu() {
         printf '  5. Batería E2E sobre un ejecutable ya compilado\n'
         printf '  6. Comprobar herramientas/shells disponibles en el host\n'
         printf '  7. Ejecutar cualquier script npm/pnpm del proyecto\n'
+        printf '  8. Suite GitHub: lo mismo que hará GitHub al subir el commit\n'
         printf '  0. Volver\n'
         read -r -p 'Elige una opción: ' choice || return
         case "$choice" in
@@ -246,6 +247,7 @@ tests_menu() {
                 ;;
             6) run_action 'Probando las herramientas del host' bash linux/exercise-host.sh ;;
             7) run_action 'Abriendo el selector dinámico de scripts' node scripts/package-scripts.mjs menu ;;
+            8) run_action 'Ensayando las comprobaciones de GitHub' node scripts/package-scripts.mjs run ci:github ;;
             0) return ;;
             *) printf 'Opción no válida.\n' ;;
         esac
@@ -432,7 +434,7 @@ test_build_menu() {
     [[ -f "$binary" ]] || { printf 'No existe: %s\n' "$binary"; pause_menu; return 0; }
     what="$(read_option 'Paso 2 · Qué pruebas' \
         'Regresiones enfocadas (focused)' 'Recorrido completo (full)' \
-        'Las que alguna vez fallaron, 5 veces (intermitentes)' 'Pruebas nuevas en rodaje (nuevas)' \
+        'Las que fallan a ratos, 3 veces (intermitentes)' 'Pruebas nuevas en rodaje (nuevas)' \
         'Escenarios concretos, N veces')"
     case "$what" in
         5)

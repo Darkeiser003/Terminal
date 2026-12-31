@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { packageManager } from './package-manager.mjs';
+import { COUNT_OPTION } from './lib/check-count.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -21,9 +22,11 @@ function runScript(name, args = []) {
     }
     if (args[0] === '--') args = args.slice(1);
     const commandArgs = ['run', name, ...(args.length ? ['--', ...args] : [])];
+    const inherited = process.env.NODE_OPTIONS ?? '';
+    const env = { ...process.env, NODE_OPTIONS: inherited.includes(COUNT_OPTION) ? inherited : `${inherited} ${COUNT_OPTION}`.trim() };
     const result = process.platform === 'win32'
-        ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', [executable, ...commandArgs].map(quote).join(' ')], { cwd: root, stdio: 'inherit' })
-        : spawnSync(executable, commandArgs, { cwd: root, stdio: 'inherit' });
+        ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', [executable, ...commandArgs].map(quote).join(' ')], { cwd: root, stdio: 'inherit', env })
+        : spawnSync(executable, commandArgs, { cwd: root, stdio: 'inherit', env });
     return result.status ?? 1;
 }
 

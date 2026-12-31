@@ -12,6 +12,10 @@ añade justo debajo una ayuda visible: escribe `1 2 + . cr` y debe mostrar `3`, 
 tanto que esa ayuda aparece antes de escribir como el resultado calculado, no
 solo que el proceso haya arrancado.
 
+No salen en el selector los lenguajes que se instalan pero no tienen una consola
+que se quede abierta: Swift, Scala CLI, PureScript y Lean, que solo compila
+archivos. Sus archivos sí se ejecutan.
+
 Al abrir cualquier programa, ConPTY pregunta antes dónde está el cursor y qué
 sabe hacer la terminal, y espera unos 3 segundos la respuesta. En las shells
 contesta la app durante el arranque. En los REPL, desde el 24-11, también: la

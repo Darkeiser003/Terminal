@@ -50,6 +50,9 @@ pub struct ProgramSetting {
     /// El valor que usa el programa cuando no hay nada guardado.
     pub default_value: String,
     pub options: Vec<SettingOption>,
+    /// Mínimo y máximo de un número.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,11 +91,13 @@ fn setting(
         value: String::new(),
         default_value: default_value.to_string(),
         options,
+        range: None,
     }
 }
 
 // ---------------------------------------------------------------- cmd ----
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const CMD_PROCESSOR_KEY: &str = r"Software\Microsoft\Command Processor";
 
 fn cmd_settings() -> Vec<ProgramSetting> {
@@ -105,7 +110,7 @@ fn cmd_settings() -> Vec<ProgramSetting> {
             "",
             vec![
                 option("", "El de siempre: C:\\carpeta>"),
-                option("$P$_$G", "En dos líneas: la carpeta arriba y «>» debajo"),
+                option("$P$_$G", "En dos líneas: carpeta y «>» debajo"),
                 option("$T$H$H$H $P$G", "Con la hora: 19:05 C:\\carpeta>"),
                 option("$P$G$S", "Con un espacio tras «>»"),
             ],
@@ -277,7 +282,7 @@ pub fn ps_integration_script() -> String {
         "}",
         "",
     ];
-    lines.join("\r\n")
+    crate::packages::actions::command_in(&crate::i18n::active_language(), &lines.join("\r\n"))
 }
 
 /// Escribe (o pone al día) el perfil `.ps1` de WTerminal, con BOM para que
@@ -323,7 +328,48 @@ fn powershell_line(id: &str, value: &str) -> Option<String> {
             "if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {{ try {{ Set-PSReadLineOption {option} }} catch {{}} }}"
         )
     };
+    // Las teclas van después de «editMode», que las reinicia: el bloque se
+    // escribe por orden alfabético de ajuste.
+    let key = |keys: &[(&str, &str)]| {
+        let set: Vec<String> = keys
+            .iter()
+            .map(|(key, function)| {
+                format!("Set-PSReadLineKeyHandler -Key {key} -Function {function}")
+            })
+            .collect();
+        format!(
+            "if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {{ try {{ {} }} catch {{}} }}",
+            set.join("; ")
+        )
+    };
     match id {
+        "tabCompletion" if matches!(value, "TabCompleteNext" | "MenuComplete" | "Complete") => {
+            Some(key(&[("Tab", value)]))
+        }
+        "historySearchArrows" if value == "true" => Some(key(&[
+            ("UpArrow", "HistorySearchBackward"),
+            ("DownArrow", "HistorySearchForward"),
+        ])),
+        "historySearchCursorMovesToEnd" | "showToolTips" if matches!(value, "true" | "false") => {
+            Some(psrl(&format!("-{id}:${value}")))
+        }
+        "historySaveStyle"
+            if matches!(value, "SaveIncrementally" | "SaveAtExit" | "SaveNothing") =>
+        {
+            Some(psrl(&format!("-HistorySaveStyle {value}")))
+        }
+        "predictionSource" if matches!(value, "None" | "History" | "HistoryAndPlugin") => {
+            Some(psrl(&format!("-PredictionSource {value}")))
+        }
+        "predictionViewStyle" if matches!(value, "InlineView" | "ListView") => {
+            Some(psrl(&format!("-PredictionViewStyle {value}")))
+        }
+        "hideProgress" if value == "true" => {
+            Some("$ProgressPreference = 'SilentlyContinue'".to_string())
+        }
+        "errorView" if matches!(value, "ConciseView" | "NormalView" | "DetailedView") => {
+            Some(format!("$ErrorView = '{value}'"))
+        }
         "editMode" if matches!(value, "Windows" | "Emacs" | "Vi") => Some(psrl(&format!("-EditMode {value}"))),
         "historyNoDuplicates" if matches!(value, "true" | "false") => {
             Some(psrl(&format!("-HistoryNoDuplicates:${value}")))
@@ -434,6 +480,7 @@ pub fn refreshed_profile(profile: &str) -> Option<String> {
 
 /// `profile.ps1` de «todos los hosts» del usuario: Windows PowerShell 5 en
 /// `Documentos\WindowsPowerShell`, PowerShell 7 en `Documentos\PowerShell`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn powershell_profile_path(pwsh: bool) -> Option<PathBuf> {
     let documents = dirs::document_dir()?;
     Some(
@@ -478,8 +525,8 @@ fn git_settings() -> Vec<ProgramSetting> {
             SettingKind::Choice,
             "true",
             vec![
-                option("true", "Convertir (CRLF en Windows, LF en el repositorio)"),
-                option("input", "Solo LF al guardar en el repositorio"),
+                option("true", "CRLF aquí y LF al guardar"),
+                option("input", "LF al guardar"),
                 option("false", "No convertir nada"),
             ],
         ),
@@ -506,6 +553,26 @@ fn git_settings() -> Vec<ProgramSetting> {
     ]
 }
 
+/// `git config --list -z`: clave, salto de línea y valor; sin valor, es un sí.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_git_list(text: &str) -> BTreeMap<String, String> {
+    text.split('\0')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.split_once('\n').unwrap_or((entry, "true")))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// Git admite yes, on y 1 por true: la casilla enseña lo mismo.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn git_shown(kind: SettingKind, raw: &str) -> String {
+    match (kind, raw.to_ascii_lowercase().as_str()) {
+        (SettingKind::Toggle, "yes" | "on" | "1") => "true".into(),
+        (SettingKind::Toggle, "no" | "off" | "0") => "false".into(),
+        _ => raw.to_string(),
+    }
+}
+
 fn valid_git_value(id: &str, value: &str) -> Result<(), String> {
     if value.contains(['\n', '\r']) {
         return Err("El valor no puede tener saltos de línea.".into());
@@ -528,15 +595,18 @@ fn valid_git_value(id: &str, value: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------ comunes ----
 
-fn valid_value(program: &str, id: &str, value: &str) -> Result<(), String> {
-    let known = sections_template()
+pub(super) fn find_setting(program: &str, id: &str) -> Option<ProgramSetting> {
+    sections_template()
         .into_iter()
-        .find(|section| section.id == program)
-        .ok_or_else(|| format!("Programa desconocido: {program}"))?
+        .find(|section| section.id == program)?
         .settings
         .into_iter()
         .find(|setting| setting.id == id)
-        .ok_or_else(|| format!("Ajuste desconocido: {id}"))?;
+}
+
+fn valid_value(program: &str, id: &str, value: &str) -> Result<(), String> {
+    let known =
+        find_setting(program, id).ok_or_else(|| format!("Ajuste desconocido: {program} {id}"))?;
     if value.is_empty() {
         return Ok(());
     }
@@ -553,8 +623,10 @@ fn valid_value(program: &str, id: &str, value: &str) -> Result<(), String> {
             Err("Número fuera de rango (100 a 32767).".into())
         }
         SettingKind::Number if !matches!(program, "powershell" | "pwsh") => {
-            let (min, max) =
-                super::programs_more::number_range(program, id).unwrap_or((0, u32::MAX));
+            let (min, max) = known
+                .range
+                .or_else(|| super::programs_more::number_range(program, id))
+                .unwrap_or((0, u32::MAX));
             match value.parse::<u32>() {
                 Ok(number) if (min..=max).contains(&number) => Ok(()),
                 _ => Err(format!("Número fuera de rango ({min} a {max}).")),
@@ -588,7 +660,7 @@ pub fn sections_template() -> Vec<ProgramSection> {
             can_undo: false,
             settings,
         };
-    vec![
+    let mut sections: Vec<ProgramSection> = vec![
         section(
             "cmd",
             "Símbolo del sistema (cmd)",
@@ -620,7 +692,12 @@ pub fn sections_template() -> Vec<ProgramSection> {
     ]
     .into_iter()
     .chain(super::programs_more::sections_template())
-    .collect()
+    .collect();
+    for section in &mut sections {
+        let more = super::programs_catalog::more_settings(&section.id);
+        section.settings.extend(more);
+    }
+    sections
 }
 
 // -------------------------------------------------- deshacer (común) ----
@@ -674,7 +751,45 @@ mod system {
         }
     }
 
+    /// Todos los valores de un programa, con una sola orden donde se puede.
+    pub fn read_all(section: &ProgramSection) -> BTreeMap<String, String> {
+        let bulk = match section.id.as_str() {
+            "git" => Some(git_values()),
+            "pip" | "gh" => Some(super::super::programs_more::read_all(&section.id)),
+            _ => None,
+        };
+        section
+            .settings
+            .iter()
+            .map(|setting| {
+                let value = match &bulk {
+                    // Git guarda sus claves en minúsculas.
+                    Some(all) if section.id == "git" => all
+                        .get(&setting.id.to_ascii_lowercase())
+                        .map(|raw| git_shown(setting.kind, raw))
+                        .unwrap_or_default(),
+                    Some(all) => all.get(&setting.id).cloned().unwrap_or_default(),
+                    None => read(&section.id, &setting.id),
+                };
+                (setting.id.clone(), value)
+            })
+            .collect()
+    }
+
+    fn git_values() -> BTreeMap<String, String> {
+        hidden("git")
+            .args(["config", "--global", "--list", "-z"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| parse_git_list(&String::from_utf8_lossy(&output.stdout)))
+            .unwrap_or_default()
+    }
+
     pub fn read(program: &str, id: &str) -> String {
+        if super::super::programs_more::is_env_id(id) {
+            return super::super::programs_more::user_env_get(program, id);
+        }
         match program {
             "cmd" => match id {
                 "prompt" => RegKey::predef(HKEY_CURRENT_USER)
@@ -699,18 +814,21 @@ mod system {
                 .and_then(|path| std::fs::read_to_string(path).ok())
                 .map(|text| profile_block_values(&text).remove(id).unwrap_or_default())
                 .unwrap_or_default(),
-            "git" => hidden("git")
-                .args(["config", "--global", "--get", id])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            "git" => git_values()
+                .remove(&id.to_ascii_lowercase())
+                .map(|raw| {
+                    let kind = find_setting(program, id).map_or(SettingKind::Text, |s| s.kind);
+                    git_shown(kind, &raw)
+                })
                 .unwrap_or_default(),
             other => super::super::programs_more::read(other, id),
         }
     }
 
     pub fn write(program: &str, id: &str, value: &str) -> Result<(), String> {
+        if super::super::programs_more::is_env_id(id) {
+            return super::super::programs_more::user_env_write(program, id, value);
+        }
         match program {
             "cmd" => match id {
                 "prompt" => {
@@ -752,7 +870,7 @@ mod system {
             "powershell" | "pwsh" => {
                 let path = powershell_profile_path(program == "pwsh")
                     .ok_or("No se encontró la carpeta Documentos.")?;
-                let current = std::fs::read_to_string(&path).unwrap_or_default();
+                let current = super::super::programs_more::text_to_edit(&path)?;
                 let mut values = profile_block_values(&current);
                 if value.is_empty() {
                     values.remove(id);
@@ -779,10 +897,12 @@ mod system {
                 let output = if value.is_empty() {
                     hidden("git")
                         .args(["config", "--global", "--unset", id])
+                        .stderr(std::process::Stdio::piped())
                         .output()
                 } else {
                     hidden("git")
                         .args(["config", "--global", id, value])
+                        .stderr(std::process::Stdio::piped())
                         .output()
                 }
                 .map_err(|error| format!("No se pudo ejecutar git: {error}"))?;
@@ -842,6 +962,11 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
+    use super::*;
+
+    pub fn read_all(_section: &ProgramSection) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     pub fn refresh_profile_blocks() {}
     pub fn program_available(_id: &str) -> bool {
         false
@@ -901,7 +1026,9 @@ pub fn pending_recommended(
 /// Aplica los recomendados de los programas instalados. Uno que aún no está
 /// instalado se queda pendiente y se aplica cuando lo esté.
 pub fn apply_recommended() {
-    if !crate::preferences::current().apply_program_defaults {
+    if !crate::preferences::current().apply_program_defaults
+        || !crate::platform::first_run::decided()
+    {
         return;
     }
     let path = applied_path();
@@ -942,8 +1069,9 @@ fn read_section(mut section: ProgramSection, undo: &UndoLog) -> ProgramSection {
         .get(&section.id)
         .is_some_and(|items| !items.is_empty());
     if section.available {
+        let mut values = system::read_all(&section);
         for setting in &mut section.settings {
-            setting.value = system::read(&section.id, &setting.id);
+            setting.value = values.remove(&setting.id).unwrap_or_default();
         }
     }
     section
@@ -993,10 +1121,14 @@ fn patch_cache(updated: &[ProgramSection]) {
 /// la pestaña Programas abre ya al día.
 pub fn warm_up() {
     std::thread::sleep(std::time::Duration::from_secs(45));
-    // Es el bloque de WTerminal, no una preferencia: se pone al día aunque
-    // los recomendados estén apagados.
-    system::refresh_profile_blocks();
-    apply_recommended();
+    // Una copia de prueba usa su propia carpeta de datos: su ruta no puede acabar
+    // en el `profile.ps1` del usuario ni en la configuración de sus programas.
+    if !crate::platform::windows_integration::automated() {
+        // Es el bloque de WTerminal, no una preferencia: se pone al día aunque
+        // los recomendados estén apagados.
+        system::refresh_profile_blocks();
+        apply_recommended();
+    }
     let _ = list();
 }
 
@@ -1072,16 +1204,47 @@ pub fn undo(program: &str) -> Result<Vec<ProgramSection>, String> {
     Ok(only(program))
 }
 
+/// Los textos en el idioma del usuario (inglés si no es español). Van en
+/// `locales/actions/en.json`, con los de Entorno y dependencias: hasta el
+/// 27-12 la pestaña entera salía siempre en español.
+fn localized(mut sections: Vec<ProgramSection>, language: &str) -> Vec<ProgramSection> {
+    if language == "es" {
+        return sections;
+    }
+    let translate = |text: &mut String| {
+        if let Some(english) = crate::packages::actions::english_phrase(text) {
+            *text = english;
+        }
+    };
+    for section in &mut sections {
+        translate(&mut section.name);
+        translate(&mut section.source);
+        section.note.iter_mut().for_each(translate);
+        for setting in &mut section.settings {
+            translate(&mut setting.label);
+            translate(&mut setting.description);
+            for option in &mut setting.options {
+                translate(&mut option.label);
+            }
+        }
+    }
+    sections
+}
+
+fn shown(sections: Vec<ProgramSection>) -> Vec<ProgramSection> {
+    localized(sections, &crate::i18n::active_language())
+}
+
 #[tauri::command(async)]
 pub fn programs_cached() -> Vec<ProgramSection> {
-    cached()
+    shown(cached())
 }
 
 #[tauri::command(async)]
 pub fn programs_list() -> Vec<ProgramSection> {
     // Un programa instalado después de arrancar recibe aquí sus recomendados.
     apply_recommended();
-    list()
+    shown(list())
 }
 
 #[tauri::command(async)]
@@ -1090,17 +1253,299 @@ pub fn programs_set(
     id: String,
     value: String,
 ) -> Result<Vec<ProgramSection>, String> {
-    set(&program, &id, &value)
+    set(&program, &id, &value).map(shown)
 }
 
 #[tauri::command(async)]
 pub fn programs_undo(program: String) -> Result<Vec<ProgramSection>, String> {
-    undo(&program)
+    undo(&program).map(shown)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lo que quede igual en inglés tiene que ser un nombre o un valor, no una frase.
+    #[test]
+    fn cada_texto_de_los_programas_esta_traducido() {
+        let texts = |sections: &[ProgramSection]| -> Vec<String> {
+            sections
+                .iter()
+                .flat_map(|section| {
+                    let mut texts = vec![section.name.clone(), section.source.clone()];
+                    texts.extend(section.note.clone());
+                    for setting in &section.settings {
+                        texts.extend([setting.label.clone(), setting.description.clone()]);
+                        // Una opción que se enseña tal cual se escribe es un valor.
+                        let shown = |option: &&SettingOption| option.label != option.value;
+                        texts.extend(
+                            setting
+                                .options
+                                .iter()
+                                .filter(shown)
+                                .map(|option| option.label.clone()),
+                        );
+                    }
+                    texts
+                })
+                .collect()
+        };
+        let spanish = sections_template();
+        let english = texts(&localized(spanish.clone(), "en"));
+        let same = [
+            "Git",
+            "Git Bash",
+            "GitHub CLI",
+            "WSL",
+            "Docker",
+            "uv (Python)",
+            "Rust (Cargo)",
+            "Go",
+            ".NET",
+            "Gradle",
+            "AWS CLI",
+            "Azure CLI",
+            "Ollama",
+            "Gemini CLI",
+            "Deno",
+            "Fable",
+            "bat",
+            "eza",
+            "fzf",
+            "zoxide",
+            "No",
+            "Normal",
+            "Vim",
+            "HTTPS",
+            "JSON",
+            "YAML",
+            "ISO 8601",
+            "ISO (2026-12-27 19:05)",
+            "2026-12-27 19:05",
+            "12-27 19:05",
+            "1 GB",
+            "2 GB",
+            "4 GB",
+            "8 GB",
+            "CommonJS (require)",
+            "VS Code",
+            "Cursor",
+            "Windsurf",
+            "gh config set (%APPDATA%\\GitHub CLI\\config.yml)",
+            r"~\.wslconfig",
+            r"~\.gradle\gradle.properties",
+            r"~\.aws\config ([default])",
+            r"~\.gemini\settings.json",
+            "npm",
+            "pip (Python)",
+            "WinGet",
+            "Python",
+            "Node.js",
+            "Claude Code",
+            "Codex",
+            "PowerShell 7",
+            "Windows PowerShell 5",
+            "Windows",
+            "Emacs",
+            "Vi",
+            "Editor",
+            "main",
+            "master",
+            "develop",
+            "Haiku",
+            "Opus",
+            "Sonnet",
+            "HISTCONTROL=ignoreboth.",
+            "git config --global (~/.gitconfig)",
+            r"npm config --location=user (~\.npmrc)",
+            r"pip config --user (%APPDATA%\pip\pip.ini)",
+            r"~\.claude\settings.json",
+            r"~\.codex\config.toml",
+            r"%LOCALAPPDATA%\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\settings.json",
+        ];
+        let missing: std::collections::BTreeSet<_> = texts(&spanish)
+            .into_iter()
+            .zip(english)
+            .filter(|(before, after)| before == after && !same.contains(&before.as_str()))
+            .map(|(before, _)| before)
+            .collect();
+        let list: Vec<_> = missing.iter().map(String::as_str).collect();
+        assert!(
+            missing.is_empty(),
+            "{} textos sin traducir:\n{}",
+            missing.len(),
+            list.join("\n")
+        );
+        assert_eq!(localized(spanish.clone(), "es"), spanish);
+    }
+
+    /// El criterio del catálogo, para cada ajuste de cada programa: se explica,
+    /// su valor de fábrica es uno de los suyos, el número tiene límites, no hay
+    /// dos iguales y lo que lleva una línea de perfil la tiene.
+    #[test]
+    fn cada_ajuste_del_catalogo_cumple_el_criterio() {
+        let sections = sections_template();
+        let mut ids = std::collections::BTreeSet::new();
+        for section in &sections {
+            assert!(ids.insert(section.id.clone()), "{} repetido", section.id);
+            let mut seen = std::collections::BTreeSet::new();
+            for setting in &section.settings {
+                let name = format!("{} › {}", section.id, setting.id);
+                assert!(seen.insert(&setting.id), "{name} repetido");
+                assert!(
+                    !setting.label.is_empty() && !setting.description.is_empty(),
+                    "{name}"
+                );
+                let accepts = |value: &str| valid_value(&section.id, &setting.id, value);
+                assert_eq!(accepts(""), Ok(()), "{name}: volver a lo de fábrica");
+                match setting.kind {
+                    SettingKind::Toggle => {
+                        assert!(
+                            matches!(setting.default_value.as_str(), "true" | "false"),
+                            "{name}"
+                        );
+                        assert!(accepts("quizá").is_err(), "{name}");
+                    }
+                    SettingKind::Choice => {
+                        assert!(
+                            setting.options.len() > 1,
+                            "{name}: una sola opción no se elige"
+                        );
+                        assert!(
+                            setting.default_value.is_empty()
+                                || setting
+                                    .options
+                                    .iter()
+                                    .any(|o| o.value == setting.default_value),
+                            "{name}: «{}» no está entre sus opciones",
+                            setting.default_value
+                        );
+                        assert!(accepts("; rm -rf ~").is_err(), "{name}");
+                    }
+                    SettingKind::Number => {
+                        assert!(accepts("4000000000").is_err(), "{name}: sin límite");
+                        assert!(accepts("-1").is_err() && accepts("1; x").is_err(), "{name}");
+                    }
+                    SettingKind::Text => assert!(accepts("dos\nlíneas").is_err(), "{name}"),
+                }
+                let line = match section.id.as_str() {
+                    "powershell" | "pwsh" => powershell_line as fn(&str, &str) -> Option<String>,
+                    "gitbash" => super::super::programs_more::gitbash_line,
+                    _ => continue,
+                };
+                if !super::super::programs_more::is_env_id(&setting.id) {
+                    let value = match setting.kind {
+                        SettingKind::Toggle => "true",
+                        SettingKind::Number => "5000",
+                        _ => &setting.options[0].value,
+                    };
+                    assert!(
+                        line(&setting.id, value).is_some(),
+                        "{name}: no escribe nada"
+                    );
+                    for option in &setting.options {
+                        assert!(
+                            line(&setting.id, &option.value).is_some(),
+                            "{name} {}",
+                            option.value
+                        );
+                    }
+                }
+            }
+        }
+        // Los programas que WTerminal instala y se ajustan desde la terminal.
+        for id in [
+            "cmd",
+            "powershell",
+            "pwsh",
+            "gitbash",
+            "git",
+            "gh",
+            "wsl",
+            "docker",
+            "npm",
+            "pip",
+            "uv",
+            "cargo",
+            "go",
+            "dotnet",
+            "winget",
+            "claude",
+            "codex",
+            "gemini",
+            "ollama",
+        ] {
+            assert!(ids.contains(id), "falta {id}");
+        }
+    }
+
+    #[test]
+    fn la_documentacion_nombra_cada_programa_y_cada_ajuste() {
+        let doc = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../documentacion/uso/configuracion/programas-cmd-powershell-y-git.md"),
+        )
+        .unwrap();
+        let rows: Vec<&str> = doc.lines().filter(|line| line.starts_with("| ")).collect();
+        let sections = sections_template();
+        let total: usize = sections.iter().map(|section| section.settings.len()).sum();
+        assert!(
+            doc.contains(&format!(
+                "Son {} programas y {total} ajustes",
+                sections.len()
+            )),
+            "{} programas y {total} ajustes",
+            sections.len()
+        );
+        for section in &sections {
+            let row = rows
+                .iter()
+                .find(|row| row.starts_with(&format!("| {} |", section.name)))
+                .unwrap_or_else(|| panic!("falta {}", section.name));
+            for setting in &section.settings {
+                assert!(
+                    row.contains(&setting.label),
+                    "{}: falta «{}»",
+                    section.name,
+                    setting.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn las_teclas_de_powershell_van_despues_del_modo_de_edicion() {
+        let block = profile_with_block(
+            "",
+            &values(&[
+                ("tabCompletion", "MenuComplete"),
+                ("editMode", "Emacs"),
+                ("historySearchArrows", "true"),
+            ]),
+        );
+        let at = |text: &str| {
+            block
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}\n{block}"))
+        };
+        assert!(at("-EditMode Emacs") < at("-Key UpArrow"));
+        assert!(at("-EditMode Emacs") < at("-Key Tab -Function MenuComplete"));
+    }
+
+    #[test]
+    fn la_lista_de_git_se_lee_de_una_vez() {
+        let all = parse_git_list(
+            "user.name\nRomen\0core.longpaths\nyes\0fetch.prune\0alias.x\n!f() {\n}\0",
+        );
+        assert_eq!(all["user.name"], "Romen");
+        assert_eq!(all["fetch.prune"], "true");
+        assert_eq!(all["alias.x"], "!f() {\n}");
+        assert_eq!(
+            git_shown(SettingKind::Toggle, &all["core.longpaths"]),
+            "true"
+        );
+        assert_eq!(git_shown(SettingKind::Text, "1"), "1");
+    }
 
     fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs

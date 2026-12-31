@@ -5,7 +5,7 @@
 ## gsudo: encontrarlo y repararlo
 
 Cómo se decide si gsudo está, y qué hace «Instalar gsudo» cuando WinGet lo da
-por instalado sin que estén sus archivos (el caso de Christian, 11-12).
+por instalado sin que estén sus archivos.
 
 ```mermaid
 flowchart TD

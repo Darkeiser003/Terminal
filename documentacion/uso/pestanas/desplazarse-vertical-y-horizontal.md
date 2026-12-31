@@ -7,8 +7,10 @@
 La rueda del ratón desplaza verticalmente el scrollback de xterm. Para recorrer
 una línea larga sin partirla, mantener pulsado `Shift` mientras se gira la rueda
 desplaza horizontalmente el panel; el indicador `›` avisa cuando todavía hay
-contenido hacia la derecha. Al escribir o recibir salida, el cursor vuelve a
-mantenerse visible automáticamente.
+contenido hacia la derecha. Al escribir, la vista vuelve sola al cursor.
+
+Mientras se lee, la vista no se mueve: ni al llegar más salida, ni al cambiar
+de pestaña o de ventana y volver.
 
 ---
 

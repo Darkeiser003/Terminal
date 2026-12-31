@@ -20,3 +20,4 @@
 | [Wine puede ejecutar el frontend y aun así mostrar una ventana negra](wine-puede-ejecutar-el-frontend-y-aun-asi-mostrar-una.md) | En la auditoría, WebView2 llegó a `frontend.mounted` y `app.ready-for-input`, creó `cmd.exe` y respondió al handshake, pero la superficie visible siguió… |
 | [El REPL de Elm no contesta y se queda al 100 % de CPU](el-repl-de-elm-no-contesta-y-se-queda-al-100-de-cpu.md) | Escribes una expresión en el REPL de Elm (`lang:elm`), pulsas Intro y no sale nada: |
 | [Un agente del chat no contesta, tarda o contesta vacío](un-agente-del-chat-no-contesta-tarda-o-contesta-vacio.md) | El chat lateral solo lanza la CLI del agente y enseña lo que escribe: |
+| [Defender marca WTerminal como troyano](defender-marca-wterminal-como-troyano.md) | `Trojan:Win32/Bearfoos.B!ml`: el modelo de aprendizaje automático de Defender desconfía de un ejecutable recién compilado y sin firma de código. |

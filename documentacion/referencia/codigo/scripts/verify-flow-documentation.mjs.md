@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Anclas de flujos y cobertura individual de archivos fuente en este mapa.
 
-*JavaScript (Node) · 274 líneas · lo ejecuta `npm run check:flows`*
+*JavaScript (Node) · 325 líneas · lo ejecuta `npm run check:flows`*
 
 ## Eventos
 
@@ -12,4 +12,4 @@
 
 ## Relaciones
 
-**Usa:** [`scripts/lib/docs.mjs`](lib/docs.mjs.md)
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md), [`scripts/lib/docs.mjs`](lib/docs.mjs.md)

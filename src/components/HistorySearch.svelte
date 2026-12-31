@@ -117,6 +117,7 @@
 >
     <div
         class="history"
+        data-part="dialog"
         role="dialog"
         aria-modal="true"
         aria-label={app.t('history.title', 'Órdenes escritas')}
@@ -198,7 +199,7 @@
         background: var(--surface);
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .history-input {
@@ -207,10 +208,11 @@
         padding: 10px 12px;
         border: 0;
         border-bottom: 1px solid var(--border);
+        border-radius: 0;
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 13px;
+        font-size: calc(13px * var(--letters, 1));
         outline: none;
     }
 
@@ -254,7 +256,7 @@
         padding: 6px 12px;
         border-top: 1px solid var(--border);
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .history-status.error {

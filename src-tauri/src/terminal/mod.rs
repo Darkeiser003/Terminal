@@ -10,6 +10,7 @@ pub mod internal_commands;
 pub mod links;
 pub mod powershell;
 pub mod pty;
+pub mod saved_tabs;
 pub mod semantic_zones;
 pub mod session_files;
 pub mod shell_assist;

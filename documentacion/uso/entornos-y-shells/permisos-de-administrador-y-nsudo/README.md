@@ -16,14 +16,14 @@ y la app usa sola la que haya:
 |---|---|---|---|
 | Reiniciar como administrador / Iniciar siempre como administrador | Toda la app pasa a administrador y NSudo se abre directo | Sí | Nada; se acepta el UAC |
 | gsudo + NSudo | Solo esa pestaña pide el UAC (`gsudo NSudoLC.exe -U:T …`) | Sí | gsudo (Entorno y dependencias → Shells → gsudo, `winget install gerardog.gsudo`) |
-| sudo de Windows + NSudo | Lo mismo que gsudo, con el sudo de Windows 11 24H2 | Solo en modo «En línea» | Activarlo o desactivarlo en Ajustes › Sistema › Integración de Windows («Activar sudo en línea» / «Desactivar sudo de Windows», con el UAC) o en Configuración → Sistema → Para programadores |
+| sudo de Windows + NSudo | Lo mismo que gsudo, con el sudo de Windows 11 24H2 | Solo en modo «En línea» | Activarlo o desactivarlo en Ajustes › Integración › Integración de Windows («Activar sudo en línea» / «Desactivar sudo de Windows», con el UAC) o en Configuración → Sistema → Para programadores |
 
 ## Contenido
 
 | Página | De qué trata |
 |---|---|
 | [Orden de elección](orden-de-eleccion.md) | Orden de elección (`environments::nsudo_launcher`): |
-| [En Ajustes](en-ajustes.md) | En **Ajustes → Comportamiento → Permisos de administrador** se ve el estado (si WTerminal es administrador, por dónde se abre NSudo y qué hay de NSudo,… |
+| [En Ajustes](en-ajustes.md) | En **Ajustes → Sistema → Permisos de administrador** se ve el estado (si WTerminal es administrador, por dónde se abre NSudo y qué hay de NSudo,… |
 | [Al abrir WTerminal](al-abrir-wterminal.md) | sí (elegir una quita la otra): |
 | [La carpeta al entrar y salir de NSudo](la-carpeta-al-entrar-y-salir-de-nsudo.md) | NSudo no hereda la carpeta del proceso que lo lanza: |
 | [Shells de administrador con gsudo](shells-de-administrador-con-gsudo.md) | Con gsudo instalado y WTerminal sin ser administrador, el selector ofrece además **«CMD · administrador (gsudo)»** y **«PowerShell · administrador… |

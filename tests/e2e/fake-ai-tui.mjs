@@ -126,12 +126,15 @@ function send() {
     }, 30);
 }
 
-if (alt) out.write(`${CSI}?1049h${CSI}2J`);
+// Como Crush: cambia el fondo de la terminal (OSC 11) y se va sin devolverlo.
+if (alt) out.write(`${process.argv.includes('--keep-colors') ? '' : '\x1b]11;#3a1a4a\x07'}${CSI}?1049h${CSI}2J`);
 log('start', { alt });
 render();
 const timer = setInterval(render, FRAME_MS);
 out.on('resize', () => {
     log('resize');
+    // Como vim, htop o Amp: al cambiar de tamaño se borra y se dibuja entera.
+    if (alt) out.write(`${CSI}2J`);
     render();
 });
 

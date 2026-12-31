@@ -8,8 +8,8 @@
     enlaces y automatizaciones que siempre quieren la última:
 
         WTerminal-Latest-x64-setup.exe
-        WTerminal-Latest-Portable.exe
         WTerminal-Unpacked-Latest.zip
+        WTerminal-Latest-Portable.exe   (solo si la release se hizo con -SingleFile)
 
     El script copia esos archivos desde una release (por defecto release\, la
     última que dejó la build), comprueba antes sus sumas, calcula las nuevas en
@@ -86,7 +86,7 @@ if (Test-Path -LiteralPath (Join-Path $source 'NO-PUBLICAR.txt')) {
 $sourceManifest = Join-Path $source 'SHA256SUMS.txt'
 if (-not (Test-Path -LiteralPath $sourceManifest -PathType Leaf)) { throw "Falta SHA256SUMS.txt en $source" }
 
-# Los tres archivos versionados. La versión sale del nombre del instalador.
+# Los archivos versionados. La versión sale del nombre del instalador.
 $setup = Get-ChildItem -LiteralPath $source -File | Where-Object { $_.Name -match '^WTerminal-(.+)-x64-setup\.exe$' -and $Matches[1] -ne 'Latest' } | Select-Object -First 1
 if (-not $setup) { throw "No hay instalador versionado (WTerminal-<versión>-x64-setup.exe) en $source" }
 $null = $setup.Name -match '^WTerminal-(.+)-x64-setup\.exe$'
@@ -103,6 +103,7 @@ $present = [ordered]@{}
 foreach ($name in $pairs.Keys) {
     $path = Join-Path $source $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        if ($name -like '*-Portable.exe') { continue }
         Write-Warn "No está $name en el origen; la Latest saldrá sin él."
         continue
     }

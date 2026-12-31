@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readdir, readFile } from 'node:fs/promises';
 import process from 'node:process';
 import { packageManager, packageManagerArgs } from './package-manager.mjs';
 
@@ -32,3 +33,13 @@ if (skipChecks) {
     await run(['exec', '--', 'svelte-check', '--tsconfig', './tsconfig.json']);
 }
 await run(['exec', '--', 'vite', 'build']);
+
+// Vite quita los estilos de un componente del que solo se usan sus `{#snippet}`:
+// se ve sin colocar y nada avisa. Cada clase de Svelte del código tiene que
+// estar en alguna hoja.
+const assets = `${process.env.VITE_OUT_DIR || 'dist'}/assets/`;
+const names = await readdir(assets);
+const textOf = async (kind) => (await Promise.all(names.filter((name) => name.endsWith(kind)).map((name) => readFile(assets + name, 'utf8')))).join('\n');
+const [code, sheets] = await Promise.all([textOf('.js'), textOf('.css')]);
+const unstyled = [...new Set(code.match(/(?<=class="[^"]*)\bsvelte-[a-z0-9]{5,8}(?=[ "])/gu) ?? [])].filter((name) => !sheets.includes(`.${name}`));
+if (unstyled.length) throw new Error(`Componentes sin sus estilos en lo compilado: ${unstyled.join(', ')}`);

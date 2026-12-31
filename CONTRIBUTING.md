@@ -20,6 +20,8 @@ details. Security reports belong in the private process described in
 4. Run `npm run check:local` for the repository's static checks and focused
    regression tests. Run the relevant platform build and E2E tests when your
    change affects runtime behavior; note any environment limitation in the PR.
+   `npm run ci:github` rehearses locally the same jobs GitHub runs on the PR
+   (see [La suite GitHub](documentacion/desarrollo/pruebas/la-suite-github.md)).
 5. Update the documentation in [`documentacion/`](documentacion/README.md)
    for behavior, build, release, or test changes: the page of the feature, its
    flow in [`documentacion/flujos/`](documentacion/flujos/README.md) and, when a

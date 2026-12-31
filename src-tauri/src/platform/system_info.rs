@@ -59,7 +59,7 @@ fn format_uptime(seconds: u64) -> String {
 
 #[allow(dead_code)]
 fn format_now() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// Quita adornos que no aportan (emojis, tildes decorativas de los nombres
@@ -594,7 +594,7 @@ fn preferred_gpu_name(primary: &str, fallback: &str) -> String {
 
 // El esquema 3 invalida las cachés que aún contienen nombres técnicos de GPU
 // como `NVidia Corporation TU116s`.
-const HARDWARE_CACHE_SCHEMA: u32 = 3;
+const HARDWARE_CACHE_SCHEMA: u32 = 4;
 const DISK_CACHE_SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1366,16 +1366,22 @@ fn plain_rows(display_name: &str, sections: &[&Vec<(String, String)>], width: us
 /// que solo se leen puntos suspensivos.
 #[allow(dead_code)]
 fn clean_cpu_model(raw: &str) -> String {
-    let s = raw
-        .replace("Processor", "")
-        .replace("Core(TM)", "")
-        .replace("Core", "")
-        .replace("CPU", "")
-        .replace("8-Core", "")
-        .replace("16-Thread", "")
-        .replace("AuthenticAMD", "AMD")
-        .replace("GenuineIntel", "Intel");
-    let cleaned = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Por palabras: quitar «Core» de «8-Core» dejaba «5800X3D 8-» (26-12).
+    let cleaned = raw
+        .split_whitespace()
+        .filter(|word| {
+            !matches!(*word, "Processor" | "Core(TM)" | "Core" | "CPU")
+                && !word.ends_with("-Core")
+                && !word.ends_with("-Cores")
+                && !word.ends_with("-Thread")
+        })
+        .map(|word| match word {
+            "AuthenticAMD" => "AMD",
+            "GenuineIntel" => "Intel",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     if cleaned.is_empty() {
         raw.to_string()
     } else {
@@ -1463,59 +1469,101 @@ pub fn build_banner(
         app_name.trim()
     };
 
-    // Las pruebas unitarias deben ser reproducibles y no depender del
-    // settings.json del usuario que lanza `cargo test` (la E2E cambia esas
-    // preferencias deliberadamente). El binario real sigue leyendo siempre
-    // la configuración persistente.
-    // La imagen del banner tiene sus propias pruebas
-    // (`build_banner_with`); las demás miden el texto sin margen.
+    build_banner_with(
+        &banner_preferences(),
+        &BannerFacts::read(),
+        env_label,
+        display_name,
+        columns,
+        rows,
+        t,
+    )
+}
+
+/// Las preferencias del banner. Las pruebas unitarias deben ser reproducibles y
+/// no depender del settings.json del usuario que lanza `cargo test`; la imagen
+/// tiene las suyas (`build_banner_with`) y las demás miden el texto sin margen.
+pub fn banner_preferences() -> crate::preferences::Preferences {
     #[cfg(test)]
-    let prefs = crate::preferences::Preferences {
+    return crate::preferences::Preferences {
         banner_image: false,
         ..crate::preferences::Preferences::default()
     };
     #[cfg(not(test))]
-    let prefs = crate::preferences::current();
-    build_banner_with(&prefs, env_label, display_name, columns, rows, t)
+    crate::preferences::current()
 }
 
-/// `build_banner` con unas preferencias concretas.
+/// Lo que cuenta el banner de este equipo. Leerlo es lo que tarda; componer el
+/// texto para un tamaño, no.
+pub struct BannerFacts {
+    hardware: StaticHardware,
+    os_name: String,
+    host: Option<String>,
+    kernel: Option<String>,
+    total_memory: u64,
+    used_memory: u64,
+    logical_cpus: usize,
+    physical_cores: usize,
+    disks: Vec<DiskRow>,
+    uptime: u64,
+}
+
+impl BannerFacts {
+    pub fn read() -> BannerFacts {
+        let mut system = System::new();
+        system.refresh_memory();
+        system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+        let present = |value: &String| !value.trim().is_empty();
+        let logical_cpus = system.cpus().len();
+        BannerFacts {
+            hardware: banner_hardware(),
+            os_name: clean_os_name(&os_identity().name),
+            host: System::host_name().filter(present),
+            kernel: System::kernel_version().filter(present),
+            total_memory: system.total_memory(),
+            used_memory: system
+                .total_memory()
+                .saturating_sub(system.available_memory()),
+            logical_cpus,
+            physical_cores: System::physical_core_count().unwrap_or(logical_cpus),
+            disks: cached_disks()
+                .into_iter()
+                .filter(|disk| disk.total >= 1_000_000_000)
+                .collect(),
+            uptime: System::uptime(),
+        }
+    }
+}
+
+/// `build_banner` con unas preferencias y unos datos concretos.
 pub fn build_banner_with(
     prefs: &crate::preferences::Preferences,
+    facts: &BannerFacts,
     env_label: &str,
     display_name: &str,
     columns: u16,
     rows: u16,
     t: &Translator,
 ) -> String {
-    let accent = hex_to_ansi(&prefs.fastfetch_color);
-    let hardware = banner_hardware();
+    let accent = hex_to_ansi(&crate::config::skins::banner_accent(prefs));
+    let hardware = &facts.hardware;
     let show = |item: &str| banner_item_enabled(&prefs.banner_hidden_items, item);
-
-    let mut system = System::new();
-    system.refresh_memory();
-    system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
-
     let cpu_model = &hardware.cpu_model;
-
-    let total_memory = system.total_memory();
-    let used_memory = total_memory.saturating_sub(system.available_memory());
-
-    let identity = os_identity();
-    let os_name = clean_os_name(&identity.name);
+    let (total_memory, used_memory) = (facts.total_memory, facts.used_memory);
 
     let mut system_rows: Vec<(String, String)> = Vec::new();
     if show("system") {
-        system_rows.push((t.t("banner.system", "Sistema"), os_name));
+        system_rows.push((t.t("banner.system", "Sistema"), facts.os_name.clone()));
     }
     if show("host") {
-        if let Some(host) = System::host_name().filter(|value| !value.trim().is_empty()) {
-            system_rows.push((t.t("banner.pc", "Equipo"), host));
+        if let Some(host) = &facts.host {
+            system_rows.push((t.t("banner.pc", "Equipo"), host.clone()));
         }
     }
     if show("kernel") {
-        let kernel = System::kernel_version()
-            .filter(|value| !value.trim().is_empty())
+        let kernel = facts
+            .kernel
+            .clone()
             .unwrap_or_else(|| t.t("banner.unknown", "No disponible"));
         system_rows.push((t.t("banner.kernel", "Kernel"), kernel));
     }
@@ -1533,8 +1581,7 @@ pub fn build_banner_with(
         hardware_rows.push((t.t("banner.motherboard", "Placa"), mobo));
     }
 
-    let logical_cpus = system.cpus().len();
-    let physical_cores = System::physical_core_count().unwrap_or(logical_cpus);
+    let (physical_cores, logical_cpus) = (facts.physical_cores, facts.logical_cpus);
     let cpu_desc = if physical_cores > 0 && physical_cores != logical_cpus {
         format!("{cpu_model} ({physical_cores}C/{logical_cpus}T)")
     } else {
@@ -1580,13 +1627,9 @@ pub fn build_banner_with(
     // /dev/... o el punto de montaje entero. Con cuatro paneles o poca altura
     // se usa un único resumen para que el banner no empuje el prompt fuera de
     // la zona visible.
-    let disks: Vec<_> = cached_disks()
-        .into_iter()
-        .filter(|disk| disk.total >= 1_000_000_000)
-        .collect();
-    if show("storage") && !disks.is_empty() {
+    if show("storage") && !facts.disks.is_empty() {
         hardware_rows.extend(storage_rows(
-            &disks,
+            &facts.disks,
             // El banner usa un único perfil en todas las casillas. Resumir los
             // discos evita que una máquina con varias unidades vuelva a crear
             // una variante más alta en una de las ventanas.
@@ -1632,7 +1675,7 @@ pub fn build_banner_with(
     if show("uptime") {
         session_rows.push((
             t.t("banner.uptime", "Tiempo activo"),
-            format_uptime(System::uptime()),
+            format_uptime(facts.uptime),
         ));
     }
     if show("datetime") {
@@ -1838,6 +1881,32 @@ mod tests {
             motherboard: "Placa de prueba".to_string(),
             gpu: "GPU de prueba (8 GB)".to_string(),
             ram: "DDR5 6000 MHz".to_string(),
+        }
+    }
+
+    #[test]
+    fn el_modelo_de_cpu_se_lee_entero_y_sin_relleno() {
+        for (raw, shown) in [
+            (
+                "AMD Ryzen 7 5800X3D 8-Core Processor",
+                "AMD Ryzen 7 5800X3D",
+            ),
+            ("AMD Ryzen 9 7950X 16-Core Processor", "AMD Ryzen 9 7950X"),
+            (
+                "AMD Ryzen Threadripper PRO 5995WX 64-Cores",
+                "AMD Ryzen Threadripper PRO 5995WX",
+            ),
+            (
+                "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz",
+                "Intel(R) i7-9700K @ 3.60GHz",
+            ),
+            (
+                "Intel(R) Core(TM)2 Duo CPU E8400",
+                "Intel(R) Core(TM)2 Duo E8400",
+            ),
+            ("Processor", "Processor"),
+        ] {
+            assert_eq!(clean_cpu_model(raw), shown);
         }
     }
 
@@ -2320,7 +2389,8 @@ mod tests {
             banner_image_columns: 20,
             ..crate::preferences::Preferences::default()
         };
-        let banner = build_banner_with(&prefs, "cmd.exe", "WTerminal", 120, 40, &t);
+        let facts = BannerFacts::read();
+        let banner = build_banner_with(&prefs, &facts, "cmd.exe", "WTerminal", 120, 40, &t);
         let lines: Vec<String> = banner
             .split("\r\n")
             .filter(|line| !line.is_empty())
@@ -2339,7 +2409,7 @@ mod tests {
             assert!(line.chars().count() <= 120, "{line:?}");
         }
         // Sin sitio para el texto, sin margen.
-        let narrow = build_banner_with(&prefs, "cmd.exe", "WTerminal", 50, 40, &t);
+        let narrow = build_banner_with(&prefs, &facts, "cmd.exe", "WTerminal", 50, 40, &t);
         assert!(crate::current_dir::strip_ansi(&narrow).starts_with("WTerminal"));
     }
 

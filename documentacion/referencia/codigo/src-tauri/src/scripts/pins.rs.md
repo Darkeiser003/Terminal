@@ -20,7 +20,7 @@
 > Un anclado conserva su carpeta (`rel_dir`), su tipo y su origen, así que el
 > panel puede seguir agrupándolos igual que a los demás.
 
-*Rust · 233 líneas*
+*Rust · 232 líneas*
 
 ## Lo que expone
 

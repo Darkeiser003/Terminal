@@ -7,6 +7,8 @@
 import * as api from './api';
 import defaultBannerLogo from '../assets/banner/logo.png';
 import { rememberCommand } from './command-history';
+import { formatShortcut } from './command-palette';
+import { fillShortcuts } from './first-steps';
 import { createKeyedSerialQueue } from './keyed-serial-queue';
 import { platformBrandText } from './localization';
 import {
@@ -19,6 +21,10 @@ export const MAX_PANES = 4;
 
 /** Una pestaña mide como mucho 220 px: un nombre más largo no se llegaría a ver. */
 export const MAX_TAB_NAME = 60;
+
+/** Lo que dura la prueba de un tema instalable si nadie lo conserva: uno que
+ *  deje la ventana inservible se quita solo. */
+const SKIN_TRIAL_SECONDS = 20;
 
 /** Los colores que se pueden poner a una pestaña. Se leen bien sobre los temas
  *  claros y oscuros porque solo pintan el borde izquierdo, no el texto. */
@@ -46,6 +52,26 @@ export interface BusyTab {
     status: 'running' | 'ok' | 'failed';
 }
 
+/** El popup de «falta una herramienta» (20-12): qué falta y por qué se pide. */
+export interface ToolPrompt {
+    suggestion: ToolSuggestion;
+    /** El error que lo provocó, tal cual lo dio el backend. */
+    reason: string;
+}
+
+export interface Question {
+    /** Para las pruebas y los registros: `paste`, `close-tab`… */
+    id: string;
+    title: string;
+    text: string;
+    /** Lo que se va a pegar, a cortar… tal cual. */
+    detail?: string;
+    /** El botón que sigue adelante. */
+    yes: string;
+    /** Lo que hace «No volver a preguntar»; sin él, la casilla no sale. */
+    never?: () => void;
+}
+
 export interface CommandDoneNotice {
     id: number;
     tabId: string;
@@ -53,11 +79,14 @@ export interface CommandDoneNotice {
     failed: boolean;
 }
 
-/** Lo que dura la marca de «terminado» en la pestaña. */
-const BUSY_DONE_MARK_MS = 8000;
-/** Lo que dura el aviso de que otra pestaña terminó. */
-const COMMAND_DONE_NOTICE_MS = 12000;
-import { applyTheme } from './theme';
+/** De fábrica: lo que dura la marca de «terminado» en la pestaña
+ *  (`busyDoneMarkSeconds`) y el aviso de que otra pestaña terminó
+ *  (`commandDoneNoticeSeconds`; 0: hasta cerrarlo). */
+const BUSY_DONE_MARK_SECONDS = 8;
+const COMMAND_DONE_NOTICE_SECONDS = 12;
+import { applySkin, shellPreferences, skinPreferences, USER_STYLE } from './skin';
+import { COLOR_VARS, shellFamily, skinDraft } from './skin-parts';
+import { applyTheme, systemContrastColors, TERMINAL_CONTRAST } from './theme';
 import type {
     AppInfo,
     Environment,
@@ -67,6 +96,11 @@ import type {
     LanguageOption,
     Preferences,
     PreferencesPayload,
+    SavedTab,
+    ShownTab,
+    Skin,
+    SkinEntry,
+    TabClosedEvent,
     TabSummary,
     ThemePreset,
     ToolSuggestion,
@@ -76,11 +110,71 @@ import type {
 class AppStore {
     tabs = $state<TabSummary[]>([]);
     activeTabId = $state<string | null>(null);
-    environments = $state<Environment[]>([]);
+    /** Todos los detectados, también los ocultos: Ajustes los vuelve a activar. */
+    detectedEnvironments = $state<Environment[]>([]);
     preferences = $state<Preferences | null>(null);
+    environments = $derived.by(() => {
+        const hidden = new Set(this.preferences?.hiddenEnvironmentIds.split(','));
+        return this.detectedEnvironments.filter((environment) => !hidden.has(environment.id));
+    });
     /** Los valores de fábrica, para poder enseñar de qué se está saliendo. */
     defaults = $state<Preferences | null>(null);
     themes = $state<ThemePreset[]>([]);
+    skins = $state<SkinEntry[]>([]);
+    /** El tema instalable que se está probando, aún sin guardar. */
+    skinTrial = $state<{ id: string; style: string; seconds: number } | null>(null);
+    private skinTrialTimer: number | undefined;
+    /** El tema que se hace en el editor de Ajustes. Está aquí para no perderlo
+     *  al cerrar Ajustes. `saved`: cómo se guardó; `live`: se ve en la ventana. */
+    skinDraft = $state<{ skin: Skin; saved: string; first: string; isNew: boolean; style: string; live: boolean } | null>(null);
+    /** El tema instalable que se ve ahora. */
+    skin = $derived.by(() => {
+        if (this.skinDraft?.live) return { builtin: false, ...this.skinDraft.skin };
+        const id = this.skinTrial?.id ?? this.preferences?.skinId;
+        const found = this.skins.find((skin) => skin.id === id);
+        return found ? this.inLanguage(found) : null;
+    });
+    /** Los de fábrica llevan en su archivo sus nombres en español. */
+    inLanguage(skin: SkinEntry): SkinEntry {
+        return skin.builtin ? { ...skin, menus: Object.fromEntries(Object.entries(skin.menus).map(([id, menu]) => [id, { ...menu, label: this.t(`skin.menu.${id}`, menu.label) }])), styles: skin.styles.map((style) => ({ ...style, name: this.t(`skin.style.${style.id}`, style.name) })) } : skin;
+    }
+    /** Su estilo: vacío, el original; `user`, los colores del usuario. */
+    skinStyle = $derived.by(() => (this.skinDraft?.live ? this.skinDraft.style : undefined) ?? this.skinTrial?.style ?? this.preferences?.skinStyle ?? '');
+    /** Las preferencias con las que se pinta: encima, los colores del tema. */
+    painted = $derived.by(() => {
+        if (!this.preferences) return this.preferences;
+        const painted = skinPreferences(this.preferences, this.skin, this.skinStyle, this.themes);
+        return this.contrast ? { ...painted, ...this.contrast, themeHighContrast: false } : painted;
+    });
+
+    /** Los colores del tema de contraste de Windows, si hay uno puesto. */
+    private systemColors = $state<ReturnType<typeof systemContrastColors>>(null);
+    /** Los mismos, si se usan (`systemContrast`). */
+    private contrast = $derived(this.preferences?.systemContrast === false ? null : this.systemColors);
+    /** Con ellos ningún tema mete los colores fijos de sus piezas, igual que en
+     *  alto contraste. */
+    private unpainted = $derived.by(() => this.preferences && (this.contrast
+        ? { ...this.preferences, themeHighContrast: true, themeParts: {}, themeShells: {} }
+        : this.preferences));
+
+    /** Windows dice que hay un lector de pantalla. */
+    private screenReader = $state(false);
+    readonly readsAloud = $derived.by(() => {
+        const mode = this.preferences?.screenReader ?? 'auto';
+        return mode === 'auto' ? this.screenReader : mode === 'on';
+    });
+    readonly terminalContrast = $derived(this.contrast ? TERMINAL_CONTRAST.aaa : TERMINAL_CONTRAST[this.preferences?.terminalContrast ?? 'aa']);
+
+    /** Lo de accesibilidad que manda Windows. Puede cambiar con la ventana
+     *  abierta: se vuelve a mirar al entrar en ella. */
+    async readSystemAccessibility(): Promise<void> {
+        const colors = systemContrastColors();
+        if (JSON.stringify(colors) !== JSON.stringify(this.systemColors)) {
+            this.systemColors = colors;
+            this.paint();
+        }
+        this.screenReader = await api.screenReaderActive().catch(() => false);
+    }
     fonts = $state<FontFamily[]>([]);
     languages = $state<LanguageOption[]>([]);
     catalog = $state<TranslationCatalog>({ language: 'es', strings: {} });
@@ -174,7 +268,13 @@ class AppStore {
     /** Traduce una clave con su respaldo en español escrito en el propio
      *  componente, igual que hacía `t()` en el backend. */
     t(key: string, fallback: string): string {
-        const text = this.catalog.strings[key] ?? fallback;
+        let text = this.catalog.strings[key] ?? fallback;
+        // Los atajos se cambian en Ajustes: un texto que los nombre lleva
+        // `{shortcutNewTab}` y enseña el que tiene el usuario (27-12).
+        if (this.preferences && text.includes('{shortcut')) {
+            text = fillShortcuts(text, this.preferences as unknown as Record<string, unknown>, formatShortcut,
+                this.catalog.strings['firstSteps.noShortcut'] ?? 'sin atajo');
+        }
         // Los catálogos son compartidos, pero la identidad es bidireccional:
         // Windows tampoco debe heredar LTerminal de un texto común.
         return platformBrandText(text, this.appInfo?.platform, this.appInfo?.name);
@@ -190,15 +290,6 @@ class AppStore {
         this.tabs = list.tabs;
         this.activeTabId = list.activeTabId;
         this.appInfo = info;
-        // El HTML inicial es compartido por las dos builds. La identidad real
-        // llega del backend, así que el título del documento también debe
-        // seguir la plataforma: LTerminal en Linux y WTerminal en
-        // Windows.
-        if (typeof document !== 'undefined') {
-            document.title = info.processElevated
-                ? `${this.t('app.adminTitle', 'Administrador:')} ${info.name}`
-                : info.name;
-        }
         await this.syncWindowDecorations(prefs.preferences);
         this.applyPayload(prefs);
         // El tamaño inicial es una preferencia de arranque, no una orden que
@@ -206,6 +297,8 @@ class AppStore {
         void api.setWindowMaximized(prefs.preferences.startMaximized).catch((error) => {
             console.debug('[AppStore] no se pudo aplicar el tamaño inicial', error);
         });
+
+        await this.restoreTabs();
 
         // La detección de entornos habla con el sistema (`where`, el PATH del
         // registro) y puede tardar. No se espera: las pestañas ya funcionan.
@@ -217,7 +310,7 @@ class AppStore {
         try {
             const inventory = await api.listEnvironments(this.activeTabId ?? undefined);
             if (request !== this.environmentRequest) return;
-            this.environments = inventory.envs;
+            this.detectedEnvironments = inventory.envs;
             this.environmentsLoaded = true;
         } catch (error) {
             if (request === this.environmentRequest) {
@@ -235,7 +328,7 @@ class AppStore {
             try {
                 const inventory = await api.refreshEnvironments(this.activeTabId ?? undefined);
                 if (request !== this.environmentRequest) return;
-                this.environments = inventory.envs;
+                this.detectedEnvironments = inventory.envs;
                 this.environmentsLoaded = true;
             } catch (error) {
                 if (request === this.environmentRequest) {
@@ -257,11 +350,145 @@ class AppStore {
      *  Docker, ADB, lenguajes) termina en segundo plano. */
     applyInventory(inventory: Inventory): void {
         this.inventory = inventory;
-        this.environments = inventory.envs;
+        this.detectedEnvironments = inventory.envs;
         this.environmentsLoaded = true;
         const waiters = this.inventoryWaiters;
         this.inventoryWaiters = [];
         for (const resolve of waiters) resolve();
+        void this.openWaitingTabs();
+    }
+
+    // ---- Las pestañas de la última vez (`restoreTabs`) ----
+
+    /** Las que aún no se han abierto: esperan a que se detecte su entorno. */
+    private waitingTabs = $state<Array<SavedTab & { at: number }>>([]);
+    /** El puesto que tenía cada una, para dejarlas en su orden. */
+    private savedOrder = new Map<string, number>();
+    private savedPanes: number[] = [];
+
+    private async restoreTabs(): Promise<void> {
+        const saved = await api.restoringTabs();
+        if (!saved) return;
+        this.savedPanes = saved.panes;
+        this.waitingTabs = saved.tabs
+            .map((tab, at) => ({ ...tab, at }))
+            .filter(({ at }) => at !== saved.opened || saved.standIn);
+        this.settleTab(saved.openedId, { ...saved.tabs[saved.opened], at: saved.opened });
+        void this.openWaitingTabs();
+    }
+
+    private settleTab(id: string, saved: SavedTab & { at: number }): void {
+        this.savedOrder.set(id, saved.at);
+        if (saved.name) this.renameTab(id, saved.name);
+        if (saved.color) this.setTabColor(id, saved.color as TabColor);
+    }
+
+    /** Abre, detrás de la que se usa, las que ya se pueden. Su shell no
+     *  arranca hasta que se miran: recuperar veinte no retrasa la ventana. */
+    private openWaitingTabs(): Promise<void> {
+        return this.enqueueTabLifecycle(async () => {
+            for (const saved of [...this.waitingTabs]) {
+                const known = !saved.envId || this.environments.some(({ id }) => id === saved.envId);
+                if (!known) continue;
+                const standIn = [...this.savedOrder].find(([, at]) => at === saved.at)?.[0];
+                if (standIn && this.tabs.some(({ id }) => id === standIn) && !this.usedTabs.has(standIn)) {
+                    // Le guardaba el sitio la shell de fábrica.
+                    this.waitingTabs = this.waitingTabs.filter(({ at }) => at !== saved.at);
+                    void this.switchEnvironment(standIn, saved.envId!);
+                    continue;
+                }
+                const split = this.savedPanes.includes(saved.at) ? this.savedPanes.length : undefined;
+                const created = await api.createTab(saved.envId ?? undefined, split, saved.cwd);
+                if (!created) continue;
+                this.settleTab(created.id, saved);
+                const place = (id: string) => this.savedOrder.get(id) ?? Number.MAX_SAFE_INTEGER;
+                this.tabs = [...this.tabs, created].sort((a, b) => place(a.id) - place(b.id));
+                this.waitingTabs = this.waitingTabs.filter(({ at }) => at !== saved.at);
+                if (this.activeTabId) await api.activateTab(this.activeTabId);
+            }
+            const panes = this.savedPanes.map((at) => [...this.savedOrder].find(([, place]) => place === at)?.[0]);
+            if (panes.length < 2 || !panes.every((id) => this.tabs.some((tab) => tab.id === id))) return;
+            this.savedPanes = [];
+            // Si mientras tanto dividió la vista a su gusto, se queda la suya.
+            if (this.panes.length < 2) this.panes = panes as string[];
+        });
+    }
+
+    /** Lo que hay que recordar, en el orden de la barra. */
+    get shownTabs(): ShownTab[] {
+        const panes = this.panes.length > 1 ? this.panes : [];
+        return [
+            ...this.tabs.map(({ id, envId }) => ({
+                id,
+                // Solo para que el guardado se entere del cambio de entorno: el
+                // bueno, con su carpeta, lo pone el backend.
+                envId,
+                name: this.tabNames[id] ?? null,
+                color: this.tabColors[id] ?? null,
+                split: panes.includes(id),
+                active: id === this.activeTabId,
+            })),
+            ...this.waitingTabs.map(({ at, ...saved }) => ({
+                ...saved,
+                id: null,
+                split: this.savedPanes.includes(at),
+                active: false,
+            })),
+        ];
+    }
+
+    /** Las cerradas en esta ventana, la última al final. */
+    closedTabs = $state<SavedTab[]>([]);
+
+    /** Vuelve a abrir la última, donde estaba y con su nombre y su color. */
+    async reopenTab(): Promise<boolean> {
+        const saved = this.closedTabs.at(-1);
+        if (!saved) return false;
+        this.closedTabs = this.closedTabs.slice(0, -1);
+        const id = await this.createTab(saved.envId ?? undefined, undefined, saved.cwd);
+        if (!id) return this.reopenTab();
+        this.renameTab(id, saved.name ?? '');
+        this.setTabColor(id, saved.color as TabColor | null);
+        return true;
+    }
+
+    // ---- Órdenes en marcha (`closeWarning`) ----
+
+    /** La orden que corre en cada pestaña, según las marcas de su shell. */
+    private readonly running = new Map<string, string>();
+    /** En las que ya se ha escrito alguna orden. */
+    private readonly usedTabs = new Set<string>();
+
+    noteRunning(tabId: string, command: string | null): void {
+        const changed = this.running.has(tabId) !== (command !== null);
+        if (command === null) this.running.delete(tabId);
+        else {
+            this.running.set(tabId, command);
+            this.usedTabs.add(tabId);
+        }
+        if (changed) void api.tabRunning(tabId, command !== null);
+    }
+
+    private askToCut(id: string, title: string, commands: string[]): Promise<boolean> {
+        return this.ask({
+            id,
+            title,
+            text: this.t('close.askText', 'Lo que está en marcha se cortará:'),
+            detail: commands.join('\n'),
+            yes: this.t('queue.closeAnyway', 'Cerrar de todas formas'),
+            never: () => void this.savePreferences({ closeWarning: false }),
+        });
+    }
+
+    /** La ventana se quiere cerrar con órdenes en marcha. */
+    async askCloseWindow(): Promise<void> {
+        const commands = this.tabs
+            .filter(({ id }) => this.running.has(id))
+            .map((tab) => `${this.tabTitle(tab)}: ${this.running.get(tab.id)}`);
+        const title = this.t('close.windowTitle', '¿Cerrar WTerminal?');
+        if (await this.askToCut('close-window', title, commands)) await api.closeWindow();
+        // La próxima vez se vuelve a preguntar.
+        else await api.keepInstallQueueOpen();
     }
 
     /** Resuelve cuando llega el primer inventario detectado (con las IA y los
@@ -300,6 +527,92 @@ class AppStore {
     dismissSuggestion(tabId: string): void {
         const { [tabId]: _removed, ...rest } = this.suggestions;
         this.suggestions = rest;
+    }
+
+    /** La herramienta que falta para lo que se acaba de pedir desde un panel
+     *  (clonar sin Git, entrar en GitHub sin gh…): se pregunta con un popup
+     *  que la instala directamente (20-12, Romen: «no solo informar al
+     *  usuario, si no aparecer un popup, con las opciones de siempre, sí, no,
+     *  más tarde y no volver a mostrar, ofreciendo instalar dicha herramienta
+     *  directamente, para no buscarla»). */
+    toolPrompt = $state<ToolPrompt | null>(null);
+    /** «Más tarde»: no se vuelve a preguntar por esa herramienta en esta sesión. */
+    private toolPromptLater = new Set<string>();
+
+    /** `true` si se abrió el popup. No se abre si el aviso está apagado, si
+     *  ya se dejó para luego o si ya hay otro abierto. */
+    offerToolInstall(suggestion: ToolSuggestion, reason = '', asked = false): boolean {
+        if (this.toolPrompt) return false;
+        // `asked`: lo pidió el usuario con un botón; entonces no cuenta lo
+        // que se dejó para luego ni el aviso apagado.
+        if (!asked && (this.preferences?.suggestMissingTools === false || this.toolPromptLater.has(suggestion.tool))) return false;
+        this.toolPrompt = { suggestion, reason };
+        return true;
+    }
+
+    /** Instalaciones lanzadas desde la app que aún no han terminado: pestaña
+     *  → acción. Al acabar su orden se repite la detección de esa herramienta
+     *  y de los entornos (20-12, Romen: «al instalar cualquier cosa, desde
+     *  entorno y dependencias, programar automáticamente una detección, pues
+     *  a falta de git, aunque lo instales, no lo usará la terminal hasta que
+     *  no repitas la detección y lo añada a la lista de herramientas»). */
+    private pendingInstalls = new Map<string, string>();
+    /** La herramienta que se está volviendo a detectar ahora mismo, o null. */
+    redetecting = $state<string | null>(null);
+
+    trackInstall(tabId: string, actionId: string): void {
+        this.pendingInstalls.set(tabId, actionId);
+    }
+
+    /** Terminó una orden en `tabId`. Si era una instalación de la app, se
+     *  vuelve a detectar lo que cambió (salvo que se haya apagado en Ajustes). */
+    noteCommandFinished(tabId: string, exitCode: number | null = null): void {
+        const actionId = this.pendingInstalls.get(tabId);
+        if (!actionId) return;
+        this.pendingInstalls.delete(tabId);
+        window.dispatchEvent(new CustomEvent(api.INSTALL_FINISHED_EVENT, { detail: { tabId, actionId, exitCode } }));
+        if (this.preferences?.autoDetectAfterInstall === false) return;
+        void this.redetectAfterInstall(actionId);
+    }
+
+    /** La comprobación de la familia de la acción (PATH persistente, carpetas
+     *  de programas y búsquedas de `which` al día) y la lista de entornos. Es
+     *  lo que hace «Repetir detección» para esa herramienta, sin repasar todo
+     *  el catálogo. */
+    async redetectAfterInstall(actionId: string): Promise<void> {
+        this.redetecting = actionId;
+        try {
+            await api.checkInstallAction(actionId);
+            await this.refreshEnvironments();
+            window.dispatchEvent(new CustomEvent(api.INSTALL_REDETECTED_EVENT, { detail: { actionId } }));
+        } catch {
+            // Sin detección nueva se queda como estaba: «Repetir detección»
+            // en Entorno y dependencias sigue a mano.
+        } finally {
+            if (this.redetecting === actionId) this.redetecting = null;
+        }
+    }
+
+    /** La pregunta a la vista (`ConfirmDialog`), o null. */
+    question = $state<(Question & { answer: (yes: boolean) => void }) | null>(null);
+
+    /** Pregunta y espera la respuesta. Una pregunta nueva cancela la anterior. */
+    ask(question: Question): Promise<boolean> {
+        this.question?.answer(false);
+        return new Promise((resolve) => {
+            this.question = {
+                ...question,
+                answer: (yes) => {
+                    this.question = null;
+                    resolve(yes);
+                },
+            };
+        });
+    }
+
+    closeToolPrompt(later = false): void {
+        if (later && this.toolPrompt) this.toolPromptLater.add(this.toolPrompt.suggestion.tool);
+        this.toolPrompt = null;
     }
 
     /** Las pestañas que se están viendo ahora mismo: las casillas de la rejilla
@@ -508,9 +821,9 @@ class AppStore {
         this.panes = vivas.length < 2 ? [] : vivas;
     }
 
-    async createTab(envId?: string, paneCount?: number): Promise<string | null> {
+    async createTab(envId?: string, paneCount?: number, cwd?: string | null): Promise<string | null> {
         return this.enqueueTabLifecycle(async () => {
-            const created = await api.createTab(envId, paneCount);
+            const created = await api.createTab(envId, paneCount, cwd);
             if (!created) return null;
             const previousActiveTabId = this.activeTabId;
             this.tabs = [...this.tabs, created];
@@ -551,6 +864,15 @@ class AppStore {
         await this.activateTab(tabId);
     }
 
+    /** Una pestaña que creó el backend, sin quitar de delante la que se usa: lo
+     *  que se esté tecleando sigue yendo a su sitio. */
+    async addTabBehind(tabId: string): Promise<void> {
+        const list = await api.listTabs();
+        this.tabs = list.tabs;
+        if (this.activeTabId) await api.activateTab(this.activeTabId);
+        else await this.activateTab(tabId);
+    }
+
     async activateTab(tabId: string): Promise<void> {
         if (this.activeTabId === tabId) return;
         this.activeTabId = tabId;
@@ -558,6 +880,11 @@ class AppStore {
     }
 
     async closeTab(tabId: string): Promise<void> {
+        const command = this.running.get(tabId);
+        if (command && this.preferences?.closeWarning !== false) {
+            const title = this.t('close.tabTitle', '¿Cerrar la pestaña?');
+            if (!await this.askToCut('close-tab', title, [command])) return;
+        }
         await this.enqueueTabLifecycle(async () => {
             await api.closeTab(tabId);
         });
@@ -568,6 +895,17 @@ class AppStore {
     tabTitle(tab: TabSummary): string {
         const busy = this.busyTabs[tab.id];
         return this.tabNames[tab.id] ?? (busy?.status === 'running' && busy.label ? busy.label : tab.label);
+    }
+
+    /** La clase de terminal de una pestaña (`SHELLS`), para su parte del tema. */
+    shellOf(tabId: string): string {
+        const envId = this.tabs.find((tab) => tab.id === tabId)?.envId ?? '';
+        return shellFamily(this.detectedEnvironments.find(({ id }) => id === envId)?.kind, envId);
+    }
+
+    /** `painted` con los colores que el tema da a la terminal de esa pestaña. */
+    paintedFor(tabId: string): Preferences | null {
+        return this.painted && shellPreferences(this.painted, this.unpainted!, this.skin, this.skinStyle, this.shellOf(tabId));
     }
 
     /** El color que se enseña: el puesto a mano manda sobre el de la orden. */
@@ -613,7 +951,7 @@ class AppStore {
         this.busyTimers.set(tabId, setTimeout(() => {
             this.busyTimers.delete(tabId);
             if (this.busyTabs[tabId]?.status !== 'running') this.dropBusyTab(tabId);
-        }, BUSY_DONE_MARK_MS));
+        }, (this.preferences?.busyDoneMarkSeconds ?? BUSY_DONE_MARK_SECONDS) * 1000));
         const prefs = this.preferences;
         if (prefs?.busyTabUngroup === false || !this.watchSet.has(tabId)) return;
         const wait = Math.max(0, Number(prefs?.busyTabUngroupSeconds ?? 5)) * 1000;
@@ -702,7 +1040,8 @@ class AppStore {
     pushCommandDone(tabId: string, text: string, failed: boolean): void {
         const id = ++this.noticeSeq;
         this.commandDoneNotices = [...this.commandDoneNotices.filter((notice) => notice.tabId !== tabId), { id, tabId, text, failed }].slice(-3);
-        setTimeout(() => this.dismissCommandDone(id), COMMAND_DONE_NOTICE_MS);
+        const seconds = this.preferences?.commandDoneNoticeSeconds ?? COMMAND_DONE_NOTICE_SECONDS;
+        if (seconds > 0) setTimeout(() => this.dismissCommandDone(id), seconds * 1000);
     }
 
     dismissCommandDone(id: number): void {
@@ -717,7 +1056,7 @@ class AppStore {
     }
 
     recordCommand(command: string): void {
-        this.commandHistory = rememberCommand(this.commandHistory, command);
+        this.commandHistory = rememberCommand(this.commandHistory, command, this.preferences?.commandHistoryMax);
     }
 
     /** `null` devuelve la pestaña a su aspecto normal. */
@@ -739,7 +1078,12 @@ class AppStore {
 
     /** Lo llama el evento `tab-closed`: el backend es quien decide de verdad
      *  cuándo desaparece una pestaña. */
-    handleTabClosed(tabId: string, activeTabId: string | null): void {
+    handleTabClosed({ tabId, activeTabId, closed }: TabClosedEvent): void {
+        if (closed) {
+            const own = { name: this.tabNames[tabId] ?? null, color: this.tabColors[tabId] ?? null };
+            this.closedTabs = [...this.closedTabs, { ...closed, ...own }].slice(-20);
+        }
+        this.running.delete(tabId);
         this.tabs = this.tabs.filter((tab) => tab.id !== tabId);
         this.activeTabId = activeTabId;
         this.renameTab(tabId, '');
@@ -815,12 +1159,15 @@ class AppStore {
             if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
             if (!this.preferences) return;
             const before = this.preferences;
-            const payload = await api.savePreferences({ ...this.preferences, ...patch });
+            const payload = await api.savePreferences({ ...this.preferences, ...patch, ...this.ownColorsStyle(patch) });
             const after = payload.preferences;
             // La imagen cambia el margen del banner: hay que recomponerlo.
             const bannerChanged = before.showSystemBanner !== after.showSystemBanner
                 || before.bannerHiddenItems !== after.bannerHiddenItems
                 || before.fastfetchColor !== after.fastfetchColor
+                || before.skinId !== after.skinId
+                || before.skinStyle !== after.skinStyle
+                || before.themeHighContrast !== after.themeHighContrast
                 || before.bannerImage !== after.bannerImage
                 || before.bannerImageColumns !== after.bannerImageColumns;
             await this.syncWindowDecorations(after, before);
@@ -836,6 +1183,118 @@ class AppStore {
             console.error('[AppStore] preference save failed', error);
         });
         return operation;
+    }
+
+    /** Elegir un tema de siempre o cambiar un color con un tema instalable puesto
+     *  no se vería: su estilo pasa a «Tus colores». */
+    private ownColorsStyle(patch: Partial<Preferences>): Partial<Preferences> {
+        const now = this.preferences;
+        if (!now || !this.skin || 'skinId' in patch || 'skinStyle' in patch || 'themeRecolorAll' in patch) return {};
+        const changed = (Object.keys(patch) as (keyof Preferences)[]).some((key) => (['themeId', 'terminalAnsiColors', 'themeParts', 'themeShells'].includes(key) || key in COLOR_VARS)
+            && JSON.stringify(patch[key]) !== JSON.stringify(now[key]));
+        if (!changed) return {};
+        if (this.skinDraft?.live) return {};
+        if (this.skinTrial) {
+            this.skinTrial.style = USER_STYLE;
+            return {};
+        }
+        return { skinStyle: USER_STYLE };
+    }
+
+    private paint(): void {
+        applySkin(this.skin, this.skinStyle, this.unpainted);
+        if (this.painted) applyTheme(this.painted, this.themes, this.fonts);
+    }
+
+    /** Pone un tema instalable a prueba: solo se guarda si se conserva. */
+    async trySkin(id: string, style = this.preferences?.skinId === id ? this.preferences.skinStyle : ''): Promise<void> {
+        // Una versión nueva del que ya se usa también está por probar.
+        if (this.preferences?.skinId === id) await this.savePreferences({ skinId: '' });
+        window.clearInterval(this.skinTrialTimer);
+        if (this.skinDraft) this.skinDraft.live = false;
+        this.skinTrial = { id, style, seconds: SKIN_TRIAL_SECONDS };
+        this.paint();
+        this.skinTrialTimer = window.setInterval(() => {
+            if (!this.skinTrial) return;
+            this.skinTrial.seconds -= 1;
+            if (this.skinTrial.seconds <= 0) void this.endSkinTrial(false);
+        }, 1000);
+    }
+
+    async endSkinTrial(keep: boolean): Promise<void> {
+        const { id, style } = this.skinTrial ?? {};
+        window.clearInterval(this.skinTrialTimer);
+        // Guardar antes de soltarlo evita un fotograma con el tema anterior.
+        if (keep && id) await this.savePreferences({ skinId: id, skinStyle: style });
+        this.skinTrial = null;
+        this.paint();
+    }
+
+    /** Abre el editor con un tema en blanco, uno tuyo, o la copia de otro. */
+    editSkin(from: SkinEntry | null, name: string): void {
+        const own = from && !from.builtin;
+        const { builtin: _, ...source } = from ? this.inLanguage(from) : { builtin: false };
+        const skin = own ? $state.snapshot(source) as Skin : skinDraft(name, this.skins.map(({ id }) => id), from && $state.snapshot(source) as Skin);
+        this.skinDraft = { skin, saved: own ? JSON.stringify(skin) : '', first: JSON.stringify(skin), isNew: !own, style: '', live: true };
+        this.paint();
+    }
+
+    /** Al salir del editor sin nada por guardar, o sin haber tocado nada, el
+     *  borrador no se queda ni en la lista ni en la ventana. */
+    closeSkinEditor(): void {
+        const now = JSON.stringify(this.skinDraft?.skin);
+        if (!this.skinDraft || (now !== this.skinDraft.saved && now !== this.skinDraft.first)) return;
+        this.showSkinDraft(false);
+        this.skinDraft = null;
+    }
+
+    async saveSkinDraft(): Promise<void> {
+        const draft = this.skinDraft;
+        if (!draft) return;
+        const skin = $state.snapshot(draft.skin) as Skin;
+        [, this.skins] = await api.saveSkin(skin, !draft.isNew);
+        draft.isNew = false;
+        draft.saved = JSON.stringify(skin);
+        this.paint();
+    }
+
+    /** Vuelve a pintar tras un cambio en el editor, si se ve en la ventana. */
+    showSkinDraft(live = this.skinDraft?.live ?? false): void {
+        if (!this.skinDraft || (!live && !this.skinDraft.live)) return;
+        this.skinDraft.live = live;
+        this.paint();
+    }
+
+    /** Deja de usar el tema instalable, esté a prueba o guardado. */
+    async clearSkin(): Promise<void> {
+        if (this.skinDraft) this.skinDraft.live = false;
+        await this.endSkinTrial(false);
+        if (this.preferences?.skinId) await this.savePreferences({ skinId: '', skinStyle: '' });
+    }
+
+    /** Cambia el estilo del tema instalable en uso. Solo son colores, así que no
+     *  hace falta probarlo: a prueba, cambia la prueba; guardado, se guarda. */
+    async setSkinStyle(style: string): Promise<void> {
+        const shown = this.skinDraft?.live ? this.skinDraft : this.skinTrial;
+        if (!shown) return this.savePreferences({ skinStyle: style });
+        shown.style = style;
+        this.paint();
+    }
+
+    /** Los estilos de un tema con colores suyos: el original, los otros y el del
+     *  usuario. Sin colores suyos no hay nada que elegir: usa el del usuario. */
+    skinStyles(skin: SkinEntry): { id: string; label: string }[] {
+        if (!skin.styles.length && !Object.keys(skin.colors).length) return [];
+        return [
+            { id: '', label: this.t('skin.style.original', 'Original') },
+            ...this.inLanguage(skin).styles.map(({ id, name }) => ({ id, label: name })),
+            { id: USER_STYLE, label: this.t('skin.style.user', 'Tus colores') },
+        ];
+    }
+
+    /** El nombre de un tema instalable; los de ejemplo, traducidos. */
+    skinText(skin: SkinEntry, field: 'name' | 'description'): string {
+        return skin.builtin ? this.t(`skin.${skin.id}${field === 'name' ? '' : 'Hint'}`, skin[field]) : skin[field];
     }
 
     /** El marco nativo también forma parte del modo limpio; aplicarlo antes
@@ -912,14 +1371,30 @@ class AppStore {
     }
 
     private applyPayload(payload: PreferencesPayload): void {
+        const languageChanged = this.preferences !== null && this.catalog.language !== payload.catalog.language;
         void this.syncBannerImage(payload.preferences.bannerImagePath ?? '');
         this.preferences = payload.preferences;
         this.defaults = payload.defaults;
         this.themes = payload.themes;
+        this.skins = payload.skins;
         this.fonts = payload.fonts;
         this.languages = payload.languages;
         this.catalog = payload.catalog;
-        applyTheme(payload.preferences, payload.themes, payload.fonts);
+        api.setMessageLanguage(payload.catalog.language);
+        this.paint();
+        // El HTML inicial es compartido por las dos builds. La identidad real
+        // llega del backend, así que el título del documento también debe
+        // seguir la plataforma: LTerminal en Linux y WTerminal en Windows.
+        if (typeof document !== 'undefined' && this.appInfo) {
+            document.title = this.appInfo.processElevated
+                ? `${this.t('app.adminTitle', 'Administrador:')} ${this.appInfo.name}`
+                : this.appInfo.name;
+        }
+        if (languageChanged) {
+            // Los avisos que el backend manda ya escritos se vuelven a pedir.
+            void api.getAppInfo().then((info) => { this.appInfo = info; }).catch(() => undefined);
+            void this.refreshEnvironments().catch(() => undefined);
+        }
     }
 }
 

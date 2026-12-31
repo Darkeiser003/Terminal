@@ -8,4 +8,4 @@
 
 > Catálogo, descargas y acciones sobre proyectos GitHub.
 
-*Rust · 11 líneas*
+*Rust · 12 líneas*

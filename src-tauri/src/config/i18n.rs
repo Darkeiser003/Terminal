@@ -57,43 +57,26 @@ pub static LANGUAGES: Lazy<Vec<Language>> = Lazy::new(|| {
 
 // Los catálogos viven en JSON junto al código en vez de incrustados en él: son
 // datos, cambian sin tocar lógica, y así se pueden validar con un script.
-const ES_CATALOG: &str = include_str!("../../locales/es.json");
-const EN_CATALOG: &str = include_str!("../../locales/en.json");
-const FR_CATALOG: &str = include_str!("../../locales/fr.json");
-const DE_CATALOG: &str = include_str!("../../locales/de.json");
-const IT_CATALOG: &str = include_str!("../../locales/it.json");
-const PT_CATALOG: &str = include_str!("../../locales/pt.json");
-const RU_CATALOG: &str = include_str!("../../locales/ru.json");
-const ZH_CATALOG: &str = include_str!("../../locales/zh.json");
-const JA_CATALOG: &str = include_str!("../../locales/ja.json");
-const KO_CATALOG: &str = include_str!("../../locales/ko.json");
-const UK_CATALOG: &str = include_str!("../../locales/uk.json");
-const PL_CATALOG: &str = include_str!("../../locales/pl.json");
-const RO_CATALOG: &str = include_str!("../../locales/ro.json");
-const AR_CATALOG: &str = include_str!("../../locales/ar.json");
-const HI_CATALOG: &str = include_str!("../../locales/hi.json");
-
 type Catalog = HashMap<String, String>;
 
-static CATALOGS: Lazy<HashMap<&'static str, Catalog>> = Lazy::new(|| {
-    let mut catalogs = HashMap::new();
-    catalogs.insert("es", parse_catalog("es", ES_CATALOG));
-    catalogs.insert("en", parse_catalog("en", EN_CATALOG));
-    catalogs.insert("fr", parse_catalog("fr", FR_CATALOG));
-    catalogs.insert("de", parse_catalog("de", DE_CATALOG));
-    catalogs.insert("it", parse_catalog("it", IT_CATALOG));
-    catalogs.insert("pt", parse_catalog("pt", PT_CATALOG));
-    catalogs.insert("ru", parse_catalog("ru", RU_CATALOG));
-    catalogs.insert("zh", parse_catalog("zh", ZH_CATALOG));
-    catalogs.insert("ja", parse_catalog("ja", JA_CATALOG));
-    catalogs.insert("ko", parse_catalog("ko", KO_CATALOG));
-    catalogs.insert("uk", parse_catalog("uk", UK_CATALOG));
-    catalogs.insert("pl", parse_catalog("pl", PL_CATALOG));
-    catalogs.insert("ro", parse_catalog("ro", RO_CATALOG));
-    catalogs.insert("ar", parse_catalog("ar", AR_CATALOG));
-    catalogs.insert("hi", parse_catalog("hi", HI_CATALOG));
-    catalogs
-});
+macro_rules! catalogs {
+    ($($id:literal),*) => {
+        [$(($id, Lazy::new(|| parse_catalog($id, include_str!(concat!("../../locales/", $id, ".json")))))),*]
+    };
+}
+
+/// Cada idioma se lee la primera vez que hace falta: leerlos todos al arrancar
+/// eran 3,6 MB de JSON para usar uno y el español de respaldo.
+static CATALOGS: [(&str, Lazy<Catalog>); 15] = catalogs!(
+    "es", "en", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "uk", "pl", "ro", "ar", "hi"
+);
+
+fn catalog(language: &str) -> Option<&'static Catalog> {
+    CATALOGS
+        .iter()
+        .find(|(id, _)| *id == language)
+        .map(|(_, entries)| &**entries)
+}
 
 fn parse_catalog(language: &str, raw: &str) -> Catalog {
     serde_json::from_str(raw).unwrap_or_else(|error| {
@@ -105,7 +88,7 @@ fn parse_catalog(language: &str, raw: &str) -> Catalog {
 }
 
 fn has_catalog(language: &str) -> bool {
-    CATALOGS.contains_key(language)
+    CATALOGS.iter().any(|(id, _)| *id == language)
 }
 
 /// Normaliza identificadores que llegan desde perfiles importados, variables
@@ -116,8 +99,8 @@ fn catalog_language(language: &str) -> Option<&'static str> {
     let lowered = language.trim().to_ascii_lowercase();
     let normalized = lowered.split(['-', '_', '.']).next().unwrap_or("");
     CATALOGS
-        .keys()
-        .copied()
+        .iter()
+        .map(|(id, _)| *id)
         .find(|candidate| *candidate == normalized)
 }
 
@@ -161,12 +144,9 @@ pub fn interpolate(text: &str, params: &[(&str, String)]) -> String {
 /// el idioma de referencia no necesita catálogo completo y una clave sin
 /// traducir se ve en español, nunca como "settings.language".
 pub fn translate(language: &str, key: &str, params: &[(&str, String)], fallback: &str) -> String {
-    let catalog = CATALOGS
-        .get(language)
-        .or_else(|| CATALOGS.get(FALLBACK_LANGUAGE));
-    let text = catalog
+    let text = catalog(language)
         .and_then(|entries| entries.get(key))
-        .or_else(|| CATALOGS.get(FALLBACK_LANGUAGE).and_then(|es| es.get(key)))
+        .or_else(|| catalog(FALLBACK_LANGUAGE).and_then(|es| es.get(key)))
         .map(String::as_str)
         .unwrap_or(if fallback.is_empty() { key } else { fallback });
     interpolate(text, params)
@@ -257,6 +237,7 @@ static VERB_KEYS: &[(&str, &str)] = &[
     ("Iniciar",     "verb.start"),
     ("Reiniciar",   "verb.restart"),
     ("Abrir",       "verb.open"),
+    ("Comprobar",   "deps.check"),
 ];
 
 pub fn verb_key_for(verb: &str) -> Option<&'static str> {
@@ -285,9 +266,9 @@ pub fn catalog_for(language: &str) -> CatalogPayload {
     let resolved = catalog_language(language)
         .unwrap_or(FALLBACK_LANGUAGE)
         .to_string();
-    let mut strings = CATALOGS.get(FALLBACK_LANGUAGE).cloned().unwrap_or_default();
+    let mut strings = catalog(FALLBACK_LANGUAGE).cloned().unwrap_or_default();
     if resolved != FALLBACK_LANGUAGE {
-        if let Some(target) = CATALOGS.get(resolved.as_str()) {
+        if let Some(target) = catalog(resolved.as_str()) {
             for (k, v) in target {
                 strings.insert(k.clone(), v.clone());
             }
@@ -417,7 +398,7 @@ mod tests {
 
     #[test]
     fn todo_apartado_declarado_existe_de_verdad_en_el_catalogo_ingles() {
-        let en = CATALOGS.get("en").expect("catálogo inglés");
+        let en = catalog("en").expect("catálogo inglés");
         for (grupo, clave) in GROUP_KEYS {
             assert!(
                 en.contains_key(*clave),
@@ -434,7 +415,7 @@ mod tests {
 
     #[test]
     fn todos_los_idiomas_tienen_las_mismas_claves_que_el_espanol() {
-        let spanish = CATALOGS.get(FALLBACK_LANGUAGE).expect("catálogo español");
+        let spanish = catalog(FALLBACK_LANGUAGE).expect("catálogo español");
         let mut expected: Vec<&str> = spanish.keys().map(String::as_str).collect();
         expected.sort_unstable();
 

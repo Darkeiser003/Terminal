@@ -2,7 +2,7 @@
 
 [Documentación](../../../README.md) › [Referencia del código](../README.md) › `build-tools/build.sh`
 
-*Bash · 495 líneas*
+*Bash · 497 líneas*
 
 ## Funciones
 

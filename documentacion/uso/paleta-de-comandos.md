@@ -6,7 +6,7 @@
 
 ### 1. Qué es
 
-`Ctrl+Shift+P` (se cambia en `Ajustes › Atajos`,
+`Ctrl+Shift+P` (se cambia en `Ajustes › Personalización › Atajos de teclado`,
 «Abrir la paleta de comandos») abre un buscador con todo lo que la aplicación
 ya sabe hacer. No es un lenguaje nuevo ni guarda configuración propia: cada
 entrada ejecuta exactamente lo mismo que su atajo, botón, selector o comando
@@ -18,8 +18,8 @@ entrada ejecuta exactamente lo mismo que su atajo, botón, selector o comando
 | Terminal | Buscar en el historial, guardar la salida, copiar la salida de la última orden, ir a la orden anterior o siguiente, limpiar (`clear`) y alternar el modo de terminal limpia. |
 | Pestañas y división | Nueva pestaña, renombrar la pestaña, dividir (añadir una terminal), ver 1, 2, 3 o 4 terminales (`:panes`), pestaña siguiente y anterior. |
 | Shells y entornos | Cambiar la pestaña activa a cualquier entorno del selector (shells, WSL, Docker, Android, REPL, asistentes de IA), abrir un REPL en una pestaña nueva (`:repl`) y volver a detectar entornos (`:reload`). El entorno actual y los no disponibles se ven deshabilitados con su motivo. |
-| Apariencia e idioma | Cada tema (también los propios), fuente de terminal e idioma, con el vigente marcado (`:theme`, `:font`, `:language`). |
-| Comandos internos (`:`) | `:help`, `:help internos`, `:alias`, `:shell list`, `:shell current`, `:theme list`, `:font list`, `:language list`, `:terminal list`, `:banner list` y `:banner preset compact\|full`: los que responden dentro de la terminal. |
+| Apariencia e idioma | Cada estilo (también los propios), cada tema, fuente de terminal e idioma, con el vigente marcado (`:style`, `:theme`, `:font`, `:language`). |
+| Comandos internos (`:`) | `:help`, `:help internos`, `:alias`, `:shell list`, `:shell current`, `:style list`, `:theme list`, `:font list`, `:language list`, `:terminal list`, `:banner list` y `:banner preset compact\|full`: los que responden dentro de la terminal. |
 | Acciones fijadas de LTools | Las que se han elegido en la Biblioteca, solo si LTools está activado y encontrado; las que modifican el sistema piden confirmación igual que allí. |
 
 ### 2. Buscar

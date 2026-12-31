@@ -5,7 +5,7 @@
 ## 3. WTerminal en el `PATH`
 
 En el primer inicio, WTerminal se añade automáticamente al `PATH` del usuario
-para poder invocarse como `wterminal`. En **Ajustes > Comportamiento** puedes
+para poder invocarse como `wterminal`. En **Ajustes > Sistema** puedes
 desactivar o volver a activar esa integración; la elección se conserva entre
 inicios. Windows actualiza el `Path` de HKCU y notifica el cambio; las consolas
 abiertas deben reiniciarse para recibir el entorno actualizado. Linux crea un

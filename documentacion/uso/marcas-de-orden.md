@@ -38,7 +38,7 @@ igual que las tecleadas: la pestaña recibe la orden de verdad
 (`pty-command-written`) y el marco de la acción deja su código real para la
 marca de fin. Antes no contaban, y el chat hablaba de la orden tecleada antes.
 
-Las órdenes internas (`:set`, `:theme`…) y los Intro vacíos no cuentan. La app
+Las órdenes internas (`:set`, `:style`…) y los Intro vacíos no cuentan. La app
 ejecuta la orden interna por su cuenta y manda uno o dos Intro (o el `ayuda …`
 de `:help`) para que la shell dibuje un prompt nuevo. Antes de cada uno avisa al
 rastreador (`CommandTracker.appEnter`): la marca D con la que la shell cierra

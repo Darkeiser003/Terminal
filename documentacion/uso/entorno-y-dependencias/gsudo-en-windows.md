@@ -12,4 +12,4 @@ hace lo mismo que el sudo de Windows en modo «En línea»; ver
 
 ---
 
-[← Solo caminos que existen de verdad](solo-caminos-que-existen-de-verdad.md) · [Sugerencias y colores en la línea de órdenes →](sugerencias-y-colores-en-la-linea-de-ordenes/README.md)
+[← Cualquier Linux: gestores, permisos y solo lectura](cualquier-linux-gestores-permisos-y-solo-lectura.md) · [Sugerencias y colores en la línea de órdenes →](sugerencias-y-colores-en-la-linea-de-ordenes/README.md)

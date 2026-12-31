@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Seguridad de workflows y referencias fijadas.
 
-*JavaScript (Node) · 300 líneas · lo ejecuta `npm run check:github-security`*
+*JavaScript (Node) · 321 líneas · lo ejecuta `npm run check:github-security`*
 
 ## Funciones
 
@@ -14,3 +14,7 @@
 | `missingScanner` | función | — |
 | `runActionlint` | función | — |
 | `runZizmor` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/github-suite.mjs`](github-suite.mjs.md), [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

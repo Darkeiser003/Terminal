@@ -19,18 +19,19 @@
 > dependen de tiempos) y al terminar comprueba que el PATH del usuario quedó
 > exactamente igual. El código de salida es 1 si algo falló.
 
-*JavaScript (Node) · 243 líneas · lo ejecuta `npm run e2e:suite`*
+*JavaScript (Node) · 291 líneas · lo ejecuta `npm run e2e:suite`*
 
 ## Funciones
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
 | `parseSuiteArgs` | función | — |
+| `failuresToRepeat` | función | Las que se repiten solas al final si fallan, para decir si fue una vez o siempre. No las que ya se repiten, ni las que instalan o quitan de verdad; con muchos fallos la causa es común y repetirlas solo alarga. |
 | `formatSummaryMarkdown` | función | Resumen en Markdown (lo publica el build junto a sus artefactos). |
 | `runSuites` | función | — |
 
 ## Relaciones
 
-**Usa:** [`scripts/test-installer.mjs`](test-installer.mjs.md), [`tests/e2e/powershell-env.mjs`](../tests/e2e/powershell-env.mjs.md), [`tests/e2e/run-scenario.mjs`](../tests/e2e/run-scenario.mjs.md), [`tests/e2e/suites.mjs`](../tests/e2e/suites.mjs.md), [`tests/e2e/windows-path-guard.mjs`](../tests/e2e/windows-path-guard.mjs.md)
+**Usa:** [`scripts/test-installer.mjs`](test-installer.mjs.md), [`tests/e2e/powershell-env.mjs`](../tests/e2e/powershell-env.mjs.md), [`tests/e2e/powershell-profile-guard.mjs`](../tests/e2e/powershell-profile-guard.mjs.md), [`tests/e2e/run-scenario.mjs`](../tests/e2e/run-scenario.mjs.md), [`tests/e2e/suites.mjs`](../tests/e2e/suites.mjs.md), [`tests/e2e/windows-path-guard.mjs`](../tests/e2e/windows-path-guard.mjs.md)
 
 **Lo usan:** [`scripts/test-e2e-suite.mjs`](test-e2e-suite.mjs.md)

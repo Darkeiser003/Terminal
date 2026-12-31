@@ -17,7 +17,7 @@
 > directas de la carpeta que él está enseñando para esta pestaña. Por eso
 > aquí no se compone ninguna ruta: se manda la que vino en el listado.
 
-*Svelte 5 · 817 líneas*
+*Svelte 5 · 820 líneas*
 
 ## Eventos
 
@@ -27,16 +27,16 @@
 
 ## Relaciones
 
-**Usa:** [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/localization.ts`](../lib/localization.ts.md), [`src/lib/types.ts`](../lib/types.ts.md)
+**Usa:** [`src/components/BarItems.svelte`](BarItems.svelte.md), [`src/components/ControlFace.svelte`](ControlFace.svelte.md), [`src/components/MenuItems.svelte`](MenuItems.svelte.md), [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/keep-inside.ts`](../lib/keep-inside.ts.md), [`src/lib/localization.ts`](../lib/localization.ts.md), [`src/lib/skin-labels.ts`](../lib/skin-labels.ts.md), [`src/lib/types.ts`](../lib/types.ts.md)
 
 **Lo usan:** [`src/App.svelte`](../App.svelte.md)
 
 ## Textos traducidos
 
-Usa 31 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 25 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`explorer.addFile` · `explorer.addFolder` · `explorer.cd` · `explorer.chooseManager` · `explorer.confirmTrash` · `explorer.copy` · `explorer.create` · `explorer.cut` · `explorer.delete` · `explorer.empty` · `explorer.enter` · `explorer.errorOpenFolder` · `explorer.failed` · `explorer.follow` · `explorer.hide` · `explorer.loading` · `explorer.noManager` · `explorer.noManagerAtAll` · `explorer.open` · `explorer.openHint` · `explorer.openInSystem` · `explorer.paste` · `explorer.refresh` · `explorer.rememberManager` · `explorer.rename` · `explorer.size` · `explorer.sizeFailed` · `explorer.sizeResult` · `explorer.trash` · `explorer.truncated` · `explorer.up`
+`common.close` · `explorer.addFile` · `explorer.addFolder` · `explorer.cd` · `explorer.chooseManager` · `explorer.confirmTrash` · `explorer.create` · `explorer.delete` · `explorer.empty` · `explorer.enter` · `explorer.errorOpenFolder` · `explorer.failed` · `explorer.follow` · `explorer.hide` · `explorer.loading` · `explorer.noManager` · `explorer.noManagerAtAll` · `explorer.openHint` · `explorer.openInSystem` · `explorer.refresh` · `explorer.rememberManager` · `explorer.sizeFailed` · `explorer.sizeResult` · `explorer.truncated` · `explorer.up`
 
 </details>

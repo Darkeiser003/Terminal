@@ -11,8 +11,8 @@ flowchart TD
   ST["app: preferencias, entornos, temas, fuentes, idiomas"] --> REG["command-palette.ts buildPaletteEntries"]
   LT["api.listLToolsActions (caché 60 s)"] --> PIN["ltools-selection.ts pinnedLToolsActions<br/>misma selección que la Biblioteca"]
   PIN --> REG
-  REG --> CP
-  CP --> FIL["paletteResults + filterPaletteEntries<br/>sin tildes, comando : y subsecuencia"]
+  REG --> FIL["paletteResults + filterPaletteEntries<br/>sin tildes, comando : y subsecuencia"]
+  FIL --> CP
   CP -->|"Intro"| RUN["App.svelte runPaletteEntry"]
   RUN -->|"panel, pestaña, división, explorador"| ACT["runAppAction<br/>el mismo manejador que los atajos"]
   RUN -->|"entorno, REPL, tema, fuente, idioma"| SAME["switchEnvironment, createTab,<br/>themePreferencePatch, savePreferences"]

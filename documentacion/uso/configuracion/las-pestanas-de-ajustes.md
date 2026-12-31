@@ -2,29 +2,39 @@
 
 [WTerminal](../../../README.md) › [Documentación](../../README.md) › [Guía de uso](../README.md) › [Configuración](README.md)
 
-## 13. Las pestañas de Ajustes (22-11)
+## 13. Las pestañas de Ajustes
 
-Romen, 22-11: «reorganiza un poco los ajustes». Comportamiento tenía once
-bloques y los ajustes de IA estaban dentro de Terminal, mezclados con la
-fuente y el cursor. Ahora:
+Las categorías van en una columna a la izquierda; la abierta enseña debajo sus
+apartados, con el que se está leyendo siempre a la vista. En una ventana
+estrecha pasan arriba, en una fila. Cada ajuste está
+en el sitio de **lo que cambia**, no de cómo está hecho: todo lo que se ve, en
+Personalización; lo que hace la aplicación por su cuenta, en Aplicación; lo que
+toca el sistema, en Integración.
 
 | Pestaña | Qué tiene |
 |---|---|
-| Apariencia | Tema y colores |
-| Terminal | Texto y cursor, enlaces, marcas de orden, acciones, sugerencias de la shell y banner |
-| IA | Chat de agentes, consejero, permisos, guía y control de WTerminal por las IA, clave de API |
-| General (antes Comportamiento) | Inicio y paneles, secciones visibles, interfaz modular, entornos, carpeta propia, avisos, privacidad y red |
-| Atajos | Atajos de teclado y alias manuales |
-| Sistema | PATH, integración de Windows y permisos de administrador, perfiles portables, plugins y LTools |
-| Programas | cmd, PowerShell y Git (apartado 14) |
+| Personalización | [Estilos](estilos.md) y colores; [temas](temas-instalables.md) con su editor; letra y tamaño de la interfaz; [accesibilidad](accesibilidad.md); qué botones y paneles se ven; el clic derecho y su menú; atajos de teclado |
+| Terminal | Texto y cursor, [pegar, cerrar y recuperar pestañas](../pestanas/pegar-cerrar-y-recuperar.md), órdenes y enlaces, sugerencias y colores al escribir, banner de inicio y alias |
+| IA | Agentes y clave de API, chat lateral, historial, ayuda cuando falla una orden, permisos y guía |
+| Entornos | Qué shell se abre, cuáles se ofrecen, cómo se detectan y la carpeta propia de descargas |
+| Programas | Los ajustes propios de cmd, PowerShell, Git y los demás [programas](programas-cmd-powershell-y-git.md) |
+| Aplicación | Idioma e inicio, carpetas y archivos, bajo consumo, privacidad y red, actualizaciones y avisos |
+| Integración | PATH, integración con Windows, permisos de administrador, plugins y LTools |
+| Perfiles | Perfiles portables, el automático y qué guarda cada uno |
 | Información | Versión, actualización y créditos |
 
-El id interno de General sigue siendo `behavior` (`settings-tab-behavior`)
-para no romper los enlaces de Avisos ni las pruebas. Las pruebas E2E buscan
-un control de Ajustes en todas las pestañas si no está en la abierta
-(`showSettingsTabContaining` en `smoke.mjs`), así una reorganización no las
-rompe.
+La lista vive en un solo sitio, `src/lib/settings-tabs.ts`: la usan el panel,
+«Restablecer», los avisos apagados, los primeros pasos y las pruebas. Los ids
+internos no se renombran (Aplicación es `behavior`, Integración es `system`),
+porque los usan los enlaces (`settings-tab-<id>`). Una prueba comprueba que cada
+apartado de «Restablecer» y cada aviso apuntan a la pestaña donde de verdad
+está su control.
+
+**Al cambiar de pestaña se vuelve arriba** (`changeSection` en
+`SettingsPanel.svelte`), salvo cuando se llega desde la lista de Avisos a la
+casilla de un aviso (`goToNotice`) o al pulsar un apartado, que bajan hasta él.
+El recorrido de Ajustes (`settings-walkthrough`, suite `focused`) lo comprueba.
 
 ---
 
-[← Avisos](avisos.md) · [Programas (cmd, PowerShell y Git) →](programas-cmd-powershell-y-git.md)
+[← Avisos](avisos.md) · [Programas (cmd, PowerShell, Git y más) →](programas-cmd-powershell-y-git.md)

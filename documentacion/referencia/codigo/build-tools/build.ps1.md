@@ -2,7 +2,7 @@
 
 [Documentación](../../../README.md) › [Referencia del código](../README.md) › `build-tools/build.ps1`
 
-*PowerShell · 793 líneas*
+*PowerShell · 871 líneas*
 
 ## Funciones
 
@@ -22,7 +22,7 @@
 | `Invoke-DebugBuild` | función | La versión de depuración sin pruebas: la más rápida para probar a mano. |
 | `Invoke-StagedBuild` | función | Larga por etapas (windows/build-stages.ps1): reanudable con la misma etiqueta. |
 | `Invoke-TargetedTests` | función | Pruebas dirigidas con la compilación rápida (scripts/dev-test.mjs). |
-| `Invoke-IntermittentTests` | función | Las que alguna vez fallaron, cinco veces cada una (suite «intermitentes»). |
+| `Invoke-IntermittentTests` | función | Las que fallan a ratos, tres veces cada una (suite «intermitentes»). |
 | `Invoke-RealInstall` | función | Instalación real del catálogo (suite «real-install»): cambia el equipo. |
 | `Show-DevelopmentMenu` | función | — |
 | `Show-BackendMenu` | función | — |
@@ -43,4 +43,6 @@
 | `Show-CrossBuildMenu` | función | Compilar para el otro sistema. |
 | `Show-TestBuildMenu` | función | Pruebas sobre una build ya compilada, sin recompilar. |
 | `Show-SignMenu` | función | Firmar una build ya compilada. |
-| `Show-ReleaseFreshness` | función | ¿La release de release\ corresponde al código actual? Si hay archivos de la app más nuevos que su manifiesto, se avisa al abrir el menú: así no se prueba ni se publica un binario anterior a los últimos cambios sin darse cuenta. |
+| `Get-ReportSources` | función | Informe de la versión de una build ya hecha (23-12, Romen: «una opción en el script de buildeo, para generarlos de forma independiente»). Vale para las builds por etapas (artifacts\build-stages\<etiqueta>) y para cualquier pasada de suites (artifacts\release-validation\<carpeta>: windows/build.ps1, «3. Probar una build ya compilada»…). Se pueden añadir pasadas posteriores sobre el mismo ejecutable: sustituyen los escenarios que repiten y el informe lo dice. |
+| `Show-ReportMenu` | función | — |
+| `Show-ReleaseFreshness` | función | ¿La release de release\ corresponde al código actual? Si hay archivos de la app más nuevos que su primer paquete, se avisa al abrir el menú: así no se prueba ni se publica un binario anterior a los últimos cambios sin darse cuenta. |

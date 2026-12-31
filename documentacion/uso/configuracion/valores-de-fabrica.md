@@ -11,4 +11,4 @@ de empaquetado la solicitan y `npm run check:version` evita divergencias.
 
 ---
 
-[← El orden de Comportamiento](el-orden-de-comportamiento.md) · [Metadatos del paquete →](metadatos-del-paquete.md)
+[← Buscar un ajuste](buscar-un-ajuste.md) · [Metadatos del paquete →](metadatos-del-paquete.md)

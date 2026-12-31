@@ -14,7 +14,7 @@ const fuzzLock = read('fuzz/Cargo.lock');
 const parserCrate = read('src-tauri/crates/github-target/src/lib.rs');
 const applicationParser = read('src-tauri/src/projects/github.rs');
 const packageManifest = JSON.parse(read('package.json'));
-const ciWorkflow = read('.github/workflows/ci.yml');
+const suite = read('scripts/github-suite.mjs');
 const denyConfig = read('deny.toml');
 
 assert.match(project, /^language:\s*rust\s*$/m);
@@ -23,6 +23,7 @@ assert.match(
   /^FROM gcr\.io\/oss-fuzz-base\/base-builder-rust:latest@sha256:[a-f0-9]{64}\s*$/m,
   'La imagen oficial de ClusterFuzzLite debe fijarse al digest x86_64 verificado.',
 );
+assert.match(docker, /^COPY \.clusterfuzzlite\/build\.sh \$SRC\/build\.sh$/m, 'ClusterFuzzLite ejecuta $SRC/build.sh.');
 assert.match(build, /cargo fuzz build --fuzz-dir fuzz -O github_target/);
 assert.match(build, /\$OUT\/github_target/);
 assert.match(fuzzManifest, /cargo-fuzz\s*=\s*true/);
@@ -30,8 +31,8 @@ assert.match(fuzzManifest, /name\s*=\s*"github_target"/);
 assert.match(fuzzManifest, /github-target\s*=\s*\{\s*path\s*=\s*"\.\.\/src-tauri\/crates\/github-target"/);
 assert.match(fuzzLock, /^version = 4\s*$/m);
 assert.match(fuzzLock, /^name = "libfuzzer-sys"\s*$/m);
-assert.match(ciWorkflow, /cargo audit --file fuzz\/Cargo\.lock/);
-assert.match(ciWorkflow, /cargo deny --manifest-path fuzz\/Cargo\.toml check/);
+assert.match(suite, /cargo audit --file fuzz\/Cargo\.lock/);
+assert.match(suite, /cargo deny --manifest-path fuzz\/Cargo\.toml check/);
 assert.match(denyConfig, /name = "libfuzzer-sys"\s*\nallow = \["NCSA"\]/);
 assert.match(fuzzTarget, /fuzz_target!/);
 assert.match(fuzzTarget, /parse_github_target/);

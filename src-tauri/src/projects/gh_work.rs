@@ -1,14 +1,14 @@
-//! Â«Mi GitHubÂ» â†’ Gestionarâ€¦, fase 2 del punto 3 del plan de mejoras: el
+//! «Mi GitHub» → Gestionar…, fase 2 del punto 3 del plan de mejoras: el
 //! trabajo diario sobre pull requests, issues y Actions sin salir de la app.
 //!
-//! - Pull requests e issues: ver la descripciÃ³n, las etiquetas y los
+//! - Pull requests e issues: ver la descripción, las etiquetas y los
 //!   comentarios (y, en una PR, los archivos que cambia), comentar, cerrar y
-//!   reabrir; en una PR, ademÃ¡s, pasar de borrador a lista y revisarla
+//!   reabrir; en una PR, además, pasar de borrador a lista y revisarla
 //!   (aprobar, pedir cambios o comentar).
 //! - Issues: la lista abiertas, cerradas o todas.
-//! - Actions: el log de lo que fallÃ³ en una ejecuciÃ³n y cancelarla.
+//! - Actions: el log de lo que falló en una ejecución y cancelarla.
 //!
-//! Mismas reglas que `gh_manage`: Ã³rdenes `gh` con argumentos fijos y
+//! Mismas reglas que `gh_manage`: órdenes `gh` con argumentos fijos y
 //! validados, sin shell, solo sobre repositorios del listado de la cuenta, y
 //! lo que se lee se sanea y se recorta antes de llegar al panel.
 
@@ -76,7 +76,7 @@ pub struct GhItemView {
     /// Solo en pull requests.
     pub files: Vec<GhPullFile>,
     pub draft: bool,
-    /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` o vacÃ­o.
+    /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` o vacío.
     pub review_decision: String,
 }
 
@@ -99,7 +99,7 @@ fn done(message: impl Into<String>) -> GhResult {
 fn own_full_name(full_name: &str) -> Result<String, String> {
     gh_cli::own(full_name)
         .map(|repository| repository.repository.full_name)
-        .ok_or_else(|| "El repositorio no estÃ¡ en el listado de tu cuenta.".to_string())
+        .ok_or_else(|| "El repositorio no está en el listado de tu cuenta.".to_string())
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -198,7 +198,7 @@ pub fn parse_item_view(json: &str) -> Option<GhItemView> {
 
 pub fn item_view_args(full_name: &str, kind: ItemKind, number: u64) -> Result<Vec<String>, String> {
     if number == 0 {
-        return Err("NÃºmero no vÃ¡lido.".into());
+        return Err("Número no válido.".into());
     }
     let fields = match kind {
         ItemKind::Issue => "body,state,labels,comments",
@@ -222,7 +222,7 @@ pub fn comment_args(
     body: &str,
 ) -> Result<Vec<String>, String> {
     if number == 0 {
-        return Err("NÃºmero no vÃ¡lido.".into());
+        return Err("Número no válido.".into());
     }
     let body = clean_body(body, MAX_COMMENT_CHARS);
     if body.trim().is_empty() {
@@ -248,10 +248,10 @@ pub fn state_args(
     action: &str,
 ) -> Result<Vec<String>, String> {
     if number == 0 {
-        return Err("NÃºmero no vÃ¡lido.".into());
+        return Err("Número no válido.".into());
     }
     if !matches!(action, "close" | "reopen") {
-        return Err("AcciÃ³n no vÃ¡lida.".into());
+        return Err("Acción no válida.".into());
     }
     Ok(strings(&[
         kind.command(),
@@ -264,7 +264,7 @@ pub fn state_args(
 
 pub fn ready_args(full_name: &str, number: u64) -> Result<Vec<String>, String> {
     if number == 0 {
-        return Err("NÃºmero no vÃ¡lido.".into());
+        return Err("Número no válido.".into());
     }
     Ok(strings(&[
         "pr",
@@ -275,8 +275,8 @@ pub fn ready_args(full_name: &str, number: u64) -> Result<Vec<String>, String> {
     ]))
 }
 
-/// RevisiÃ³n de una PR: `approve`, `request-changes` o `comment`. Pedir cambios
-/// y comentar necesitan texto; aprobar puede ir sin Ã©l.
+/// Revisión de una PR: `approve`, `request-changes` o `comment`. Pedir cambios
+/// y comentar necesitan texto; aprobar puede ir sin él.
 pub fn review_args(
     full_name: &str,
     number: u64,
@@ -284,17 +284,17 @@ pub fn review_args(
     body: &str,
 ) -> Result<Vec<String>, String> {
     if number == 0 {
-        return Err("NÃºmero no vÃ¡lido.".into());
+        return Err("Número no válido.".into());
     }
     let flag = match decision {
         "approve" => "--approve",
         "request-changes" => "--request-changes",
         "comment" => "--comment",
-        _ => return Err("RevisiÃ³n no vÃ¡lida.".into()),
+        _ => return Err("Revisión no válida.".into()),
     };
     let body = clean_body(body, MAX_COMMENT_CHARS);
     if flag != "--approve" && body.trim().is_empty() {
-        return Err("Explica en el texto quÃ© hay que cambiar o quÃ© comentas.".into());
+        return Err("Explica en el texto qué hay que cambiar o qué comentas.".into());
     }
     let mut args = strings(&[
         "pr",
@@ -313,7 +313,7 @@ pub fn review_args(
 
 pub fn issues_args(full_name: &str, state: &str) -> Result<Vec<String>, String> {
     if !matches!(state, "open" | "closed" | "all") {
-        return Err("Estado no vÃ¡lido.".into());
+        return Err("Estado no válido.".into());
     }
     Ok(strings(&[
         "issue",
@@ -331,7 +331,7 @@ pub fn issues_args(full_name: &str, state: &str) -> Result<Vec<String>, String> 
 
 pub fn run_log_args(full_name: &str, id: u64) -> Result<Vec<String>, String> {
     if id == 0 {
-        return Err("EjecuciÃ³n no vÃ¡lida.".into());
+        return Err("Ejecución no válida.".into());
     }
     Ok(strings(&[
         "run",
@@ -345,7 +345,7 @@ pub fn run_log_args(full_name: &str, id: u64) -> Result<Vec<String>, String> {
 
 pub fn run_cancel_args(full_name: &str, id: u64) -> Result<Vec<String>, String> {
     if id == 0 {
-        return Err("EjecuciÃ³n no vÃ¡lida.".into());
+        return Err("Ejecución no válida.".into());
     }
     Ok(strings(&[
         "run",
@@ -370,7 +370,13 @@ pub fn clean_log(text: &str) -> String {
         return without_ansi;
     }
     let tail: String = without_ansi.chars().skip(total - MAX_LOG_CHARS).collect();
-    format!("â€¦ (recortado: se muestran los Ãºltimos {MAX_LOG_CHARS} caracteres)\n{tail}")
+    let note = crate::i18n::translate(
+        &crate::i18n::active_language(),
+        "projects.logTrimmed",
+        &[("count", MAX_LOG_CHARS.to_string())],
+        "… (recortado: se muestran los últimos {count} caracteres)",
+    );
+    format!("{note}\n{tail}")
 }
 
 /// Restos de secuencias `[..m` que quedan al quitar el ESC.
@@ -431,7 +437,7 @@ fn query<T>(
 }
 
 fn kind_of(kind: &str) -> Result<ItemKind, String> {
-    ItemKind::parse(kind).ok_or_else(|| "Tipo no vÃ¡lido.".to_string())
+    ItemKind::parse(kind).ok_or_else(|| "Tipo no válido.".to_string())
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, fallback: T) -> T {
@@ -441,7 +447,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, 
 }
 
 fn lost() -> String {
-    "GitHub CLI no terminÃ³.".to_string()
+    "GitHub CLI no terminó.".to_string()
 }
 
 #[tauri::command]
@@ -458,7 +464,7 @@ pub async fn github_item_view(
                 |name| item_view_args(name, kind, number),
                 parse_item_view,
             )?
-            .ok_or_else(|| "GitHub CLI devolviÃ³ algo que no se entiende.".to_string())
+            .ok_or_else(|| "GitHub CLI devolvió algo que no se entiende.".to_string())
         },
         Err(lost()),
     )
@@ -538,7 +544,7 @@ pub async fn github_pull_review(
             act(
                 &full_name,
                 |name| review_args(name, number, &decision, &body),
-                "RevisiÃ³n enviada.",
+                "Revisión enviada.",
             )
         },
         failed(lost()),
@@ -574,7 +580,7 @@ pub async fn github_run_cancel(full_name: String, id: u64) -> GhResult {
             act(
                 &full_name,
                 |name| run_cancel_args(name, id),
-                "EjecuciÃ³n cancelada.",
+                "Ejecución cancelada.",
             )
         },
         failed(lost()),
@@ -639,7 +645,7 @@ mod tests {
         );
         let long = "x".repeat(MAX_LOG_CHARS + 10);
         let cleaned = clean_log(&long);
-        assert!(cleaned.starts_with("â€¦ (recortado"));
+        assert!(cleaned.starts_with("… (") && cleaned.contains(&MAX_LOG_CHARS.to_string()));
         assert!(cleaned.ends_with('x'));
     }
 }

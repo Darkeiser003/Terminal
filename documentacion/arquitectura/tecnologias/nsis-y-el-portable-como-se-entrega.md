@@ -7,7 +7,7 @@
 ### 6.1 ¿Qué es?
 
 - **NSIS** es el sistema de instaladores para Windows que usa Tauri.
-- **El portable** es la app en un solo `.exe` que no se instala.
+- **El portable** es la app sin instalar: una carpeta en un ZIP.
 
 ### 6.2 ¿Por qué la usamos?
 
@@ -18,10 +18,13 @@ llevarla en una carpeta o un USB sin tocar el sistema.
 
 - **El instalador:** `windows/installer/installer.nsi` y `hooks.nsh`, con sus
   traducciones.
-- **Tres formas de distribución:** el portable de un solo archivo
-  (`create-single-file-portable.mjs`, con su índice y la marca `WTPORT01` al
-  final), la carpeta desempaquetada y su ZIP ([Instalación para usar la
+- **Dos formas de distribución:** el instalador y la carpeta desempaquetada en
+  ZIP ([Instalación para usar la
   aplicación](../../uso/instalacion/README.md#instalación-para-usar-la-aplicación)).
+- **Una más, solo si se pide:** `-SingleFile` crea la app en un solo `.exe`
+  (`create-single-file-portable.mjs`, con su índice y la marca `WTPORT01` al
+  final). No se publica: Defender
+  [bloquea ese formato](../../uso/problemas-conocidos/defender-marca-wterminal-como-troyano.md).
 
 ### 6.4 Alternativas, y por qué esta
 
@@ -30,10 +33,17 @@ portable. NSIS es el que trae Tauri y permite ganchos propios.
 
 ### 6.5 Ventajas, futuro y curiosidades
 
-- **El portable se actualiza solo,** reemplazando el `.exe` que corre, como un
-  AppImage de Linux.
+- **La carpeta se actualiza sola,** reemplazando sus archivos por los del ZIP
+  nuevo, y si algo falla vuelve a la versión anterior.
+- **Cada paquete se abre como recién descargado** antes de dar la build por
+  buena, con Defender activo (`windows/test-downloaded-packages.ps1`).
+- **Cada cual instala lo que quiere:** la página de componentes ofrece la
+  integración, los ajustes de partida y todos los programas del catálogo, y el
+  desinstalador, qué quitar además de WTerminal ([el instalador
+  modular](../../uso/instalacion/instalador-modular.md)).
 - **La build larga lo prueba todo:** instala con un solo UAC, recorre lo
-  instalado y desinstala comprobando que no queda nada.
+  instalado, desinstala comprobando que no queda nada y captura cada página de
+  los dos asistentes.
 
 ---
 

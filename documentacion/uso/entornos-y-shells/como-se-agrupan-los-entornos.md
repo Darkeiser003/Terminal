@@ -8,7 +8,7 @@ El selector agrupa los entornos por familia:
 
 | Grupo | Contenido |
 |---|---|
-| Shells del sistema | cmd, PowerShell, PowerShell 7, Git Bash, Nushell, bash, zsh, fish, sh, distribuciones WSL y sus shells, `cmd.exe · Wine` |
+| Shells del sistema | cmd, PowerShell, PowerShell 7, Git Bash, Nushell, Xonsh, Elvish, bash, zsh, fish, sh, distribuciones WSL y sus shells, `cmd.exe · Wine` |
 | Lenguajes · intérprete interactivo | REPL detectados bajo demanda: Python, Node.js, Ruby, Java, PHP, Lua, R, Groovy, Deno, Bun, Perl, Julia, C#/F#, Haskell, Scala, Clojure, Elixir, Erlang, OCaml, Racket, Forth y Rust mediante evcxr |
 | Docker · contenedores en ejecución | Entrar en un contenedor vivo |
 | Docker · imágenes | Crear un contenedor nuevo y efímero |
@@ -26,9 +26,18 @@ carpeta que sea de Git for Windows de verdad (con `git-bash.exe` o
 el 04-12 solo se miraban las dos primeras, y un Git instalado desde la propia
 app no salía en el selector.
 
-**Nushell en Windows:** si `nu.exe` está en el PATH sale como «Nushell», igual
-que en Linux: se abre en el modo seguro de REPL (sin alias inyectados, porque
-su sintaxis es propia) y no se elige solo como entorno de fábrica.
+**La primera tecla tras cambiar el tamaño** (`pty::PtySession::spare_first_key`):
+el runtime de MSYS2 y Cygwin (visto en la 3.6.12, la que trae Git Bash) se come
+1 de cada 3 veces la primera tecla que se escribe después de redimensionar la
+ventana, en cualquier terminal: `clear` llega como `lear`. WTerminal lo evita
+en esas shells: antes de esa tecla manda otro aviso de tamaño (una fila más y
+vuelta), que es lo que el runtime descarta. La tecla espera como mucho 130 ms y
+solo la primera vez tras cada cambio. No cubre un `bash` abierto a mano desde
+una pestaña de cmd o PowerShell.
+
+**Nushell, Xonsh y Elvish en Windows:** si están en el PATH salen con su nombre,
+igual que en Linux: se abren en el modo seguro de REPL (sin alias inyectados,
+porque su sintaxis es propia) y no se eligen solas como entorno de fábrica.
 
 ---
 

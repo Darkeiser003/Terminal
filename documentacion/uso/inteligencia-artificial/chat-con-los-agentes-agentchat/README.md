@@ -16,7 +16,7 @@ apaga entera con `agentChat` en Ajustes.
 | [Varios chats a la vez](varios-chats-a-la-vez.md) | Arriba del panel van las **pestañas de chat** (`AgentChats.svelte`, 14-11, Romen: |
 | [Qué agentes y qué se puede elegir](que-agentes-y-que-se-puede-elegir.md) | En el desplegable salen arriba los instalados que admiten una pregunta suelta. |
 | [Cómo pregunta](como-pregunta.md) | texto **por la entrada estándar**, no por la línea de órdenes: |
-| [Adjuntos](adjuntos.md) | Con el clip (abajo, junto a «contexto») se añaden hasta 5 archivos de texto por pregunta. |
+| [Adjuntos](adjuntos.md) | Con el clip (abajo, junto a «contexto de la última salida en consola») se añaden hasta 5 archivos (`agentChatMaxAttachments`) de texto por pregunta. |
 | [Memoria de la conversación (`agentChatRemember`)](memoria-de-la-conversacion-agentchatremember.md) | Encendida de fábrica. |
 | [Contexto de la terminal (opcional)](contexto-de-la-terminal-opcional.md) | Con la casilla marcada, la pregunta lleva la última orden y su salida, también si la lanzó un botón de un panel (ver Marcas de orden). |
 | [Lo que hace con la respuesta](lo-que-hace-con-la-respuesta.md) | código. |

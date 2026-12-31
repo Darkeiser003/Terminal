@@ -25,7 +25,7 @@
 > Como el resto de la aplicación, estos alias solo escriben un comando normal:
 > se ve lo que se ejecuta y se puede cancelar con Ctrl+C.
 
-*Rust · 539 líneas*
+*Rust · 618 líneas*
 
 ## Lo que expone
 
@@ -41,7 +41,7 @@
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md)
+**Usa:** [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/terminal/aliases.rs`](../terminal/aliases.rs.md)
 
 **Lo usan:** [`src-tauri/src/terminal/aliases.rs`](../terminal/aliases.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 

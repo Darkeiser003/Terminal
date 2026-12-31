@@ -15,7 +15,7 @@ Linux, bajo `~/.local/share/LTerminal/entornos`), por categorías:
 | Modelos de IA | `ia\` | `HF_HOME`; `OLLAMA_MODELS` solo si aún no hay modelos en la carpeta de siempre de Ollama | activa |
 | Herramientas y lenguajes nuevos | `herramientas\` | `npm_config_prefix`, `CARGO_INSTALL_ROOT`, `GOBIN`, `PYTHONUSERBASE`, y su carpeta de programas delante en el PATH de WTerminal y, con la integración con el PATH, también en el del usuario | activa |
 | Historial de los REPL | `historial\` | `NODE_REPL_HISTORY`, `PYTHON_HISTORY` (3.13+), `SQLITE_HISTORY`, `PSQL_HISTORY` | activa |
-| Toolchains completas | `toolchains\` | `RUSTUP_HOME`, `CARGO_HOME` (con su `bin`), `GOPATH` (con su `bin`), `GRADLE_USER_HOME`, `DOTNET_CLI_HOME`, `ANDROID_USER_HOME`, `CABAL_DIR`, `STACK_ROOT`, `MIX_HOME`; cada una solo si no existe ya su carpeta de siempre (`~\.rustup`, `~\.cargo`, `~\go`…) o si la trajiste con «Traer lo ya instalado» | activa |
+| Toolchains completas | `toolchains\` | `RUSTUP_HOME`, `CARGO_HOME` (con su `bin`), `GOPATH` (con su `bin`), `GRADLE_USER_HOME`, `DOTNET_CLI_HOME`, `ANDROID_USER_HOME`, `CABAL_DIR`, `STACK_ROOT`, `ELAN_HOME`, `MIX_HOME`; cada una solo si no existe ya su carpeta de siempre (`~\.rustup`, `~\.cargo`, `~\go`…) o si la trajiste con «Traer lo ya instalado» | activa |
 | Configuración de los REPL | `configuracion\` | `IPYTHONDIR`, `JUPYTER_CONFIG_DIR`; como las toolchains, solo si aún no existía la de siempre o si la trajiste | activa |
 | Plugins de las shells | `plugins\` | `STARSHIP_CACHE`, y el perfil de Clink que WTerminal pasa a cmd con `--profile` (`plugins\clink`; no se usa `CLINK_PROFILE`, que lo anularía) | activa |
 | Proyectos de GitHub | `proyectos\<propietario>\<repositorio>` | Carpeta de Proyectos de fábrica (`projects::github::projects_folder`) si no elegiste otra en Ajustes; los que ya tenías en Documentos no se mueven | apagada |
@@ -29,7 +29,10 @@ Documentos:
 
 - **Herramientas y lenguajes nuevos** cambia dónde se instala lo nuevo. Lo que
   ya tenías sigue donde estaba y se sigue detectando. Las carpetas `bin`
-  nuevas van delante en el PATH de WTerminal (`process::set_extra_path`) y,
+  nuevas van delante en el PATH de WTerminal (`process::set_extra_path`), en
+  este orden: primero las de las herramientas (npm, cargo, pip…) y detrás las
+  de las cachés que tienen programas (`<pub>\bin` de `dart pub global
+  activate`), y,
   mientras «Invocar WTerminal desde el PATH» esté activa (lo está de fábrica),
   también al **final** del PATH del usuario (`path_integration::sync_tool_bins`,
   solo `HKCU`): así lo instalado desde WTerminal se ve en cualquier terminal

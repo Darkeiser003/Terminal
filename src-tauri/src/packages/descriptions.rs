@@ -27,6 +27,29 @@ fn without_lifecycle_suffix(mut id: &str) -> &str {
     }
 }
 
+/// Para quién es cada distribución de WSL, por el principio de su nombre.
+pub(super) fn distro_description(name: &str) -> &'static str {
+    [
+        ("Ubuntu", "La más usada en WSL y la que recomienda Microsoft: casi cualquier guía de Linux vale tal cual. Paquetes con apt."),
+        ("Debian", "Estable, ligera y sin añadidos; es la base de Ubuntu. Buena para parecerse a un servidor. Paquetes con apt."),
+        ("Fedora", "Versiones muy recientes de compiladores, lenguajes y herramientas, con una edición nueva cada seis meses. Paquetes con dnf."),
+        ("arch", "Mínima y siempre a la última: solo lleva lo que instalas tú. Para quien ya conoce Linux. Paquetes con pacman."),
+        ("kali", "Pensada para auditorías y pruebas de seguridad; sus herramientas se añaden después con apt."),
+        ("openSUSE-Tumbleweed", "openSUSE de actualización continua: todo reciente y probado en conjunto. Paquetes con zypper."),
+        ("openSUSE", "openSUSE de versiones fijas, sobre la misma base que SUSE Linux Enterprise. Paquetes con zypper."),
+        ("SUSE", "La edición para empresas de SUSE. Sus repositorios piden una suscripción."),
+        ("AlmaLinux-Kitten", "Adelanto de la próxima AlmaLinux, sobre CentOS Stream: para probar, no para producción. Paquetes con dnf."),
+        ("AlmaLinux", "Compatible con Red Hat Enterprise Linux, gratuita y mantenida por su comunidad. Paquetes con dnf."),
+        ("RLCPlus", "Rocky Linux, compatible con Red Hat Enterprise Linux, en la edición de la empresa CIQ. Paquetes con dnf."),
+        ("OracleLinux", "La distribución de Oracle, compatible con Red Hat Enterprise Linux y gratuita."),
+        ("AzureLinux", "La que Microsoft usa en Azure: pequeña y pensada para servicios y contenedores."),
+        ("eLxr", "Basada en Debian, de Wind River, pensada para equipos industriales y dispositivos conectados."),
+    ]
+    .iter()
+    .find(|(prefix, _)| name.starts_with(prefix))
+    .map_or("Distribución de Linux que ofrece Microsoft para WSL.", |(_, text)| text)
+}
+
 /// Texto breve, específico y estable para la finalidad de una herramienta.
 /// Los alias de Windows y Linux comparten descripción para que las dos builds
 /// presenten el mismo producto aunque cambie el instalador.
@@ -41,8 +64,8 @@ pub(super) fn action_description(id: &str) -> Option<&'static str> {
         "pkg-bash" => "Shell POSIX ampliamente usada para scripts y administración de sistemas.",
         "pkg-zsh" => "Shell interactiva compatible con muchos scripts de sh y muy extensible.",
         "pkg-fish" => "Shell interactiva con sugerencias, completado y configuración sencilla.",
-        "pkg-xonsh" => "Shell que combina comandos del sistema con expresiones y scripts de Python.",
-        "pkg-elvish" => "Shell expresiva con datos estructurados, canalizaciones y lenguaje propio.",
+        "winget-xonsh" | "pkg-xonsh" => "Shell que combina comandos del sistema con expresiones y scripts de Python.",
+        "winget-elvish" | "pkg-elvish" => "Shell expresiva con datos estructurados, canalizaciones y lenguaje propio.",
         "psreadline-predictions" => "Edición de línea de PowerShell con sugerencias del historial, colores y completado.",
         "winget-clink" => "Amplía cmd con edición de línea, sugerencias del historial, colores y autocompletado.",
         "winget-gsudo" => "Sudo para Windows: eleva una orden o una shell con UAC sin salir de la consola.",
@@ -100,6 +123,11 @@ pub(super) fn action_description(id: &str) -> Option<&'static str> {
         "winget-swipl" | "pkg-swipl" => "Implementación de Prolog para lógica, reglas, restricciones y conocimiento simbólico.",
         "pkg-guile" => "Implementación de Scheme diseñada para incrustar y extender aplicaciones.",
         "pkg-tcl" => "Lenguaje dinámico compacto usado en automatización, pruebas e interfaces Tk.",
+        "winget-sml" => "Implementación interactiva de Standard ML, funcional y con tipos inferidos, con compilador nativo.",
+        "winget-janet" => "Lenguaje pequeño de la familia Lisp para scripts, embebible y con concurrencia propia.",
+        "winget-raku" => "Lenguaje de la familia de Perl con gramáticas, tipos graduales y texto Unicode completo.",
+        "winget-lean" => "Lenguaje funcional y asistente de demostración para escribir y comprobar matemáticas y programas.",
+        "winget-supercollider" => "Lenguaje y servidor de audio para síntesis de sonido y composición algorítmica.",
         "pkg-gforth" => "Implementación portable de Forth para programación interactiva y de bajo nivel.",
         "winget-zig" | "pkg-zig" => "Lenguaje de sistemas con compilación cruzada integrada e interoperabilidad con C.",
         "winget-swift" | "pkg-swift" => "Lenguaje compilado de Apple para aplicaciones, servidores y herramientas.",
@@ -123,7 +151,7 @@ pub(super) fn action_description(id: &str) -> Option<&'static str> {
         "kotlin" | "kotlin-install" | "pkg-kotlin" => "Lenguaje moderno interoperable con Java para JVM, Android y multiplataforma.",
         "pkg-scala" | "choco-scala" => "Lenguaje para la JVM que combina programación orientada a objetos y funcional.",
         "pkg-nim" | "choco-nim" => "Lenguaje compilado eficiente con sintaxis expresiva y generación de C/C++.",
-        "pkg-crystal" => "Lenguaje compilado con sintaxis similar a Ruby y rendimiento nativo.",
+        "winget-crystal" | "pkg-crystal" => "Lenguaje compilado con sintaxis similar a Ruby y rendimiento nativo.",
         "pkg-gfortran" => "Compilador GNU de Fortran para cálculo científico y código numérico existente.",
         "pkg-erlang" | "winget-erlang" => "Runtime y lenguaje para sistemas distribuidos, concurrentes y tolerantes a fallos.",
         "pkg-elixir" | "choco-elixir" => "Lenguaje funcional sobre la máquina virtual de Erlang para servicios concurrentes.",

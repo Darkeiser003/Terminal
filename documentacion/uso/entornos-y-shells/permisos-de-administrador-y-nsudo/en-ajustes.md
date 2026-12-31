@@ -4,7 +4,7 @@
 
 ## 9.2 En Ajustes
 
-En **Ajustes → Comportamiento → Permisos de administrador** se ve el estado
+En **Ajustes → Sistema → Permisos de administrador** se ve el estado
 (si WTerminal es administrador, por dónde se abre NSudo y qué hay de NSudo,
 gsudo y el sudo de Windows), con:
 
@@ -18,7 +18,7 @@ gsudo y el sudo de Windows), con:
   la de las actualizaciones de WinGet (desde el 17-11), con **«Instalar
   gsudo»** (lanza la acción `winget-gsudo` de WTerminal en una pestaña, a la
   vista), **«Ahora no»** (esta sesión) y **«No volver a mostrar»** (apaga el
-  ajuste; se recupera en su casilla o en Ajustes › General › Avisos).
+  ajuste; se recupera en su casilla o en Ajustes › Aplicación › Avisos).
   Nunca sale en las pruebas E2E, donde un aviso que no esperan movería la
   terminal.
   gsudo se busca en el PATH y, si no está, donde lo deja cada forma de

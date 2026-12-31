@@ -14,4 +14,4 @@
 
 **Usa:** [`src-tauri/src/platform/system_info.rs`](../platform/system_info.rs.md)
 
-**Lo usan:** [`src-tauri/src/platform/handoff_banner.rs`](../platform/handoff_banner.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
+**Lo usan:** [`src-tauri/src/platform/handoff_banner.rs`](../platform/handoff_banner.rs.md), [`src-tauri/src/platform/windows/handoff_server.rs`](../platform/windows/handoff_server.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)

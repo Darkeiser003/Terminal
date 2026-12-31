@@ -64,7 +64,7 @@ pub fn release_signing_configured() -> bool {
 /// claves sí venían dentro y lo que faltaba en el equipo era `ssh-keygen`
 /// (Windows LTSC no trae el cliente OpenSSH, 17-11, Romen con la 63).
 pub fn release_signing_problem() -> Option<String> {
-    // Se ve en Ajustes › Acerca de: en el idioma de la interfaz.
+    // Se ve en Ajustes › Información: en el idioma de la interfaz.
     let t = crate::i18n::Translator::new(&crate::i18n::active_language());
     if !signing_key_configured() || ssh_public_key().is_err() {
         return Some(t.t(

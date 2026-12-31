@@ -1,44 +1,130 @@
 //! Lo que conecta el instalador modular con la app (diseño del 23-10, punto 7).
 //!
-//! - **Primer arranque** ([`apply`]): la página de componentes del instalador
+//! - **Primer arranque** ([`pending`]): la página de componentes del instalador
 //!   deja `first-run.json` junto al ejecutable (`hooks.nsh`) con lo elegido:
-//!   WTerminal en el PATH y el menú del Explorador con el protocolo
-//!   `wterminal://`. Cada usuario lo aplica una vez, en su primer arranque; lo
-//!   aplicado se apunta en sus datos (la carpeta del programa es de solo
-//!   lectura para él). Sin el archivo (instalación silenciosa, portable o
-//!   actualización) queda lo de fábrica: el PATH y los menús se añaden solos
-//!   (los menús, desde el 04-12; antes no).
+//!   WTerminal en el PATH, el menú del Explorador con el protocolo
+//!   `wterminal://`, la terminal predeterminada, los ajustes de partida y los
+//!   programas que instalar. Cada usuario lo aplica una vez, en su primer
+//!   arranque; lo aplicado se apunta en sus datos (la carpeta del programa es
+//!   de solo lectura para él). Sin el archivo (instalación silenciosa o copia sin
+//!   instalar) lo pregunta la guía del primer arranque ([`choices`]) y hasta que
+//!   se contesta no se apunta nada en Windows ([`decided`]).
 //!   Desinstalar borra el archivo (`hooks.nsh`) y lo apuntado
 //!   ([`forget_applied`]).
 //! - **Desinstalar** ([`uninstall_report`]): el desinstalador pregunta cuánto
-//!   ocupan los datos de la app y la carpeta propia, y si esta es de WTerminal
-//!   (la de fábrica o una con su marca y nada más), para ofrecer borrarla con
-//!   su tamaño. Nunca la raíz entera: solo las subcarpetas de lo que se
-//!   recupera solo o desde WTerminal ([`store_plan`]).
+//!   ocupan los datos de la app y cada apartado de la carpeta propia, si esta
+//!   es de WTerminal (la de fábrica o una con su marca y nada más) y qué
+//!   programas hay en ella, para ofrecer quitar cada cosa con su tamaño. Nunca
+//!   la raíz entera: solo las subcarpetas de lo que se recupera solo o desde
+//!   WTerminal ([`store_plan`]).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::toolchain_store::{Category, STORE_MARKER};
 
 /// Argumento con el que el desinstalador pide el informe (`installer.nsi`).
 pub const UNINSTALL_REPORT_ARG: &str = "--wterminal-uninstall-report";
 
+/// Con el id de una acción de desinstalar detrás: la hace y sale (`hooks.nsh`).
+pub const UNINSTALL_PROGRAM_ARG: &str = "--wterminal-uninstall-program";
+
 /// Nombre del archivo que deja la página de componentes.
 pub const FIRST_RUN_FILE: &str = "first-run.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct FirstRun {
     pub version: u32,
     pub path: bool,
     pub explorer: bool,
-    /// WTerminal como terminal predeterminada de Windows (15-12). De fábrica
-    /// (sin el archivo, en silencio o en el portable) está apagada: la
-    /// casilla del instalador sale marcada y la enciende.
-    #[serde(default, rename = "defaultTerminal")]
+    /// WTerminal como terminal predeterminada de Windows (15-12): encendida de
+    /// fábrica, como la casilla del instalador.
+    #[serde(default = "on", rename = "defaultTerminal")]
     pub default_terminal: bool,
+    /// Lo elegido en «Ajustes»: casillas y desplegables.
+    #[serde(default)]
+    pub settings: BTreeMap<String, serde_json::Value>,
+    /// Las acciones «Instalar» de los programas marcados.
+    #[serde(default)]
+    pub install: Vec<String>,
+}
+
+fn on() -> bool {
+    true
+}
+
+/// Si la página de componentes del instalador ya decidió lo de esta copia.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn has_installer_choice() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.with_file_name(FIRST_RUN_FILE).is_file())
+}
+
+/// Ya se dijo qué hacer con Windows: en el instalador o en la guía del primer
+/// arranque. Hasta entonces no se toca el PATH, los menús, la terminal
+/// predeterminada ni la configuración de otros programas.
+pub fn decided() -> bool {
+    !cfg!(windows) || has_installer_choice() || applied_marker().is_file()
+}
+
+/// Lo que ofrece marcado la guía de una copia sin instalar.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsChoices {
+    /// Sin marcar si la copia está en Descargas, el Escritorio…: lo que cayera
+    /// en esa carpeta taparía a los programas de verdad.
+    path: bool,
+    /// Este Windows deja elegir la terminal predeterminada.
+    default_terminal: bool,
+}
+
+/// `None` si ya está dicho.
+pub fn choices() -> Option<WindowsChoices> {
+    #[cfg(windows)]
+    if !decided() {
+        return Some(WindowsChoices {
+            path: !super::path_integration::in_shared_folder(),
+            default_terminal: super::default_terminal::supported(),
+        });
+    }
+    None
+}
+
+/// Lo que se marcó en la guía del primer arranque.
+#[tauri::command(async)]
+pub fn windows_choices_apply(
+    path: bool,
+    explorer: bool,
+    default_terminal: bool,
+) -> Result<(), String> {
+    let choice = FirstRun {
+        version: 1,
+        path,
+        explorer,
+        default_terminal,
+        settings: BTreeMap::new(),
+        install: Vec::new(),
+    };
+    if super::windows_integration::automated() {
+        log_info!(
+            "Guía del primer arranque: elegido, sin aplicar por ser una prueba",
+            serde_json::json!({ "path": path, "explorer": explorer, "defaultTerminal": default_terminal })
+        );
+        return Ok(());
+    }
+    let pending = Pending {
+        plan: plan(&choice, true),
+        choice,
+        fingerprint: "guia".into(),
+    };
+    pending.apply_path();
+    pending.apply_integration();
+    super::windows_integration::ensure_default_enabled()?;
+    super::path_integration::sync_tool_bins()?;
+    std::thread::spawn(crate::config::programs::apply_recommended);
+    Ok(())
 }
 
 pub fn parse_first_run(text: &str) -> Option<FirstRun> {
@@ -62,7 +148,7 @@ pub struct FirstRunPlan {
 /// aplica en los dos sentidos: marcar el PATH tiene que volver a añadirlo
 /// aunque la vez anterior se guardara «desactivado», y desmarcar el Explorador
 /// tiene que quitar los menús.
-pub fn plan(choice: FirstRun, reapply: bool) -> FirstRunPlan {
+pub fn plan(choice: &FirstRun, reapply: bool) -> FirstRunPlan {
     if reapply {
         FirstRunPlan {
             path: Some(choice.path),
@@ -73,10 +159,38 @@ pub fn plan(choice: FirstRun, reapply: bool) -> FirstRunPlan {
         FirstRunPlan {
             path: (!choice.path).then_some(false),
             explorer: (!choice.explorer).then_some(false),
-            // Al revés que los otros: de fábrica está apagada.
-            default_terminal: choice.default_terminal.then_some(true),
+            // Con lo elegido en el instalador, lo de fábrica no la enciende.
+            default_terminal: Some(choice.default_terminal),
         }
     }
+}
+
+/// De lo elegido en «Ajustes», lo que se guarda: solo lo que no quedó como de
+/// fábrica. Un ajuste sin tocar no pisa lo que el usuario ya hubiera cambiado
+/// en una instalación anterior. Un tema se guarda con sus colores.
+fn settings_patch(
+    chosen: &BTreeMap<String, serde_json::Value>,
+    factory: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut patch: serde_json::Map<String, serde_json::Value> = chosen
+        .iter()
+        .filter(|(key, value)| {
+            factory.get(key.as_str()).is_some_and(|default| {
+                default != *value
+                    && ((default.is_boolean() && value.is_boolean())
+                        || (default.is_string() && value.is_string()))
+            })
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(theme) = patch.get("themeId").and_then(serde_json::Value::as_str) {
+        let recolor_all = chosen
+            .get("themeRecolorAll")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or_default();
+        patch.extend(crate::preferences::theme_patch(theme, recolor_all));
+    }
+    patch
 }
 
 fn applied_marker() -> PathBuf {
@@ -105,80 +219,115 @@ fn fingerprint(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Aplica `first-run.json` una vez por usuario. Se llama al arrancar, antes de
-/// `path_integration::ensure_default_enabled`, para que «sin PATH» se respete.
-pub fn apply() {
+/// Lo elegido en el instalador que este usuario todavía no tiene aplicado.
+pub struct Pending {
+    choice: FirstRun,
+    plan: FirstRunPlan,
+    fingerprint: String,
+}
+
+/// Lee `first-run.json`. Nada si no está o si ya se aplicó.
+pub fn pending() -> Option<Pending> {
     if cfg!(test) {
-        return;
+        return None;
     }
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    else {
-        return;
-    };
-    let Ok(text) = std::fs::read_to_string(dir.join(FIRST_RUN_FILE)) else {
-        return;
-    };
-    let print = fingerprint(&text);
-    let marker = applied_marker();
-    let previous = std::fs::read_to_string(&marker).ok();
-    if previous.as_deref().map(str::trim) == Some(print.as_str()) {
-        return;
+    let exe = std::env::current_exe().ok()?;
+    let text = std::fs::read_to_string(exe.parent()?.join(FIRST_RUN_FILE)).ok()?;
+    let applied = std::fs::read_to_string(applied_marker()).ok();
+    unapplied(&text, applied.as_deref()).unwrap_or_else(|error| {
+        log_warn!(error, serde_json::json!({}));
+        None
+    })
+}
+
+/// Lo que falta por aplicar de `text` a quien ya aplicó `applied`.
+fn unapplied(text: &str, applied: Option<&str>) -> Result<Option<Pending>, &'static str> {
+    let fingerprint = fingerprint(text);
+    if applied.map(str::trim) == Some(fingerprint.as_str()) {
+        return Ok(None);
     }
-    let Some(choice) = parse_first_run(&text) else {
+    let choice =
+        parse_first_run(text).ok_or("first-run.json no se entiende; se deja lo de fábrica")?;
+    Ok(Some(Pending {
+        plan: plan(&choice, applied.is_some()),
+        choice,
+        fingerprint,
+    }))
+}
+
+fn apply_choice<T>(what: &str, wanted: Option<bool>, set: impl Fn(bool) -> Result<T, String>) {
+    let Some(enabled) = wanted else { return };
+    if let Err(error) = set(enabled) {
         log_warn!(
-            "first-run.json no se entiende; se deja lo de fábrica",
-            serde_json::json!({})
+            "No se pudo aplicar lo elegido en el primer arranque",
+            serde_json::json!({ "what": what, "enabled": enabled, "error": error })
         );
-        return;
-    };
-    let plan = plan(choice, previous.is_some());
-    if let Some(enabled) = plan.path {
-        if let Err(error) = super::path_integration::set_enabled(enabled) {
+    }
+}
+
+impl Pending {
+    /// Los ajustes, antes de que nadie los lea, y los programas, que la ventana
+    /// instala uno a uno y a la vista (`commands::profile_pending`).
+    pub fn apply_settings(&self) {
+        let factory = serde_json::to_value(crate::preferences::Preferences::default())
+            .unwrap_or(serde_json::Value::Null);
+        let patch = settings_patch(&self.choice.settings, &factory);
+        if !patch.is_empty() && crate::settings::save_settings(&patch).is_none() {
             log_warn!(
-                "No se pudo aplicar WTerminal en el PATH (primer arranque)",
-                serde_json::json!({ "enabled": enabled, "error": error })
+                "No se pudieron guardar los ajustes elegidos en el instalador",
+                serde_json::json!({ "settings": patch })
             );
         }
+        crate::commands::save_pending_programs("", self.choice.install.clone());
     }
-    if let Some(enabled) = plan.explorer {
-        if let Err(error) = super::windows_integration::set_enabled(enabled) {
-            log_warn!(
-                "No se pudo aplicar el menú del Explorador (primer arranque)",
-                serde_json::json!({ "enabled": enabled, "error": error })
-            );
+
+    /// El PATH, antes de la primera pestaña (y de lo de fábrica, para que «sin
+    /// PATH» se respete).
+    pub fn apply_path(&self) {
+        apply_choice("PATH", self.plan.path, super::path_integration::set_enabled);
+    }
+
+    /// Los menús y la terminal predeterminada. Queda apuntado como aplicado.
+    pub fn apply_integration(self) {
+        let Pending {
+            choice,
+            plan,
+            fingerprint,
+        } = self;
+        apply_choice(
+            "Explorador",
+            plan.explorer,
+            super::windows_integration::set_enabled,
+        );
+        apply_choice(
+            "terminal predeterminada",
+            plan.default_terminal,
+            super::default_terminal::set_enabled,
+        );
+        let marker = applied_marker();
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
+        let _ = std::fs::write(&marker, fingerprint);
+        log_info!(
+            "Primer arranque: lo elegido, aplicado",
+            serde_json::json!({
+                "path": choice.path,
+                "explorer": choice.explorer,
+                "defaultTerminal": choice.default_terminal,
+                "settings": choice.settings,
+                "install": choice.install,
+            })
+        );
     }
-    if let Some(enabled) = plan.default_terminal {
-        if let Err(error) = super::default_terminal::set_enabled(enabled) {
-            log_warn!(
-                "No se pudo aplicar la terminal predeterminada (primer arranque)",
-                serde_json::json!({ "enabled": enabled, "error": error })
-            );
-        }
-    }
-    if let Some(parent) = marker.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(&marker, print);
-    log_info!(
-        "Primer arranque: componentes del instalador aplicados",
-        serde_json::json!({
-            "path": choice.path,
-            "explorer": choice.explorer,
-            "defaultTerminal": choice.default_terminal,
-            "reapply": previous.is_some()
-        })
-    );
 }
 
 // ---- Informe para el desinstalador ----
 
 /// La subcarpeta de cada categoría dentro de la raíz: la de `Category::dir`
-/// en `toolchain_store` (la prueba lo comprueba). «Borrar la carpeta propia»
-/// solo borra estas, una a una y con los mismos nombres fijos en `hooks.nsh`
-/// (`WT_DELETE_STORE_DIR`), nunca la raíz entera: lo demás se queda.
+/// en `toolchain_store` (la prueba lo comprueba). El desinstalador solo borra
+/// estas, una a una y con los mismos nombres fijos en `hooks.nsh`
+/// (`WT_STORE_DIRS`), nunca la raíz entera: lo demás se queda.
 pub const STORE_SUBDIRS: [(Category, &str); 10] = [
     (Category::Caches, "cache"),
     (Category::Downloads, "descargas"),
@@ -283,25 +432,32 @@ fn holds_data(dir: &Path) -> bool {
     false
 }
 
-/// Lo que hace «Borrar la carpeta propia» con lo que hay en la raíz.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct StorePlan {
-    /// Subcarpetas de [`STORE_SUBDIRS`] que se borran enteras.
-    pub delete: Vec<&'static str>,
-    /// Subcarpetas de [`STORE_SUBDIRS`] que se quedan porque tienen algo que
-    /// conservar (o porque no son una carpeta de verdad: un archivo o un
-    /// enlace con ese nombre no lo creó WTerminal).
-    pub kept: Vec<&'static str>,
-    /// Lo que hay en la raíz y no es de WTerminal: nunca se toca.
-    pub foreign: Vec<String>,
-    /// Lo que ocupa lo que se borra.
+/// Una carpeta de la página del desinstalador, con lo que ocupa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measured {
     pub bytes: u64,
     /// La medida se cortó en [`MEASURE_BUDGET`]: `bytes` es lo contado hasta
     /// entonces, un mínimo.
     pub partial: bool,
 }
 
-/// Decide qué subcarpetas se borran. `adopted`: categorías con algo traído
+/// Lo que el desinstalador puede hacer con lo que hay en la raíz.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StorePlan {
+    /// Subcarpetas de [`STORE_SUBDIRS`] que se pueden borrar enteras: cada una
+    /// es una casilla.
+    pub delete: Vec<&'static str>,
+    /// Las que no tienen nada: no salen en la página y se van con lo demás.
+    pub empty: Vec<&'static str>,
+    /// Subcarpetas de [`STORE_SUBDIRS`] que se quedan porque tienen algo que
+    /// conservar (o porque no son una carpeta de verdad: un archivo o un
+    /// enlace con ese nombre no lo creó WTerminal).
+    pub kept: Vec<&'static str>,
+    /// Lo que hay en la raíz y no es de WTerminal: nunca se toca.
+    pub foreign: Vec<String>,
+}
+
+/// Decide qué subcarpetas se pueden borrar. `adopted`: categorías con algo traído
 /// con «Traer lo ya instalado». `protected`: carpetas que no se pueden llevar
 /// por delante aunque caigan dentro de una subcarpeta que se borra (la de cada
 /// categoría que se conserva, que puede ser otra, y la de Proyectos de
@@ -322,7 +478,9 @@ pub fn store_plan(root: &Path, adopted: &[Category], protected: &[PathBuf]) -> S
         let guarded = always_kept(category)
             || (adopted.contains(&category) && adoption_keeps(category))
             || protected.iter().any(|path| within(path, &dir));
-        if guarded && holds_data(&dir) {
+        if !holds_data(&dir) {
+            plan.empty.push(name);
+        } else if guarded {
             plan.kept.push(name);
         } else {
             plan.delete.push(name);
@@ -339,33 +497,28 @@ pub fn store_plan(root: &Path, adopted: &[Category], protected: &[PathBuf]) -> S
     plan
 }
 
-/// Mide lo que se borra (`plan.bytes`). Aparte de [`store_plan`] y solo si se
-/// ofrece la casilla: en una carpeta propia grande (185 GB en la VM, con
-/// imágenes de Docker y discos de WSL) medir tardaba minutos, y el
-/// desinstalador no enseñaba nada mientras tanto.
-pub fn measure_plan(root: &Path, plan: &mut StorePlan) {
-    measure_plan_until(root, plan, Instant::now() + MEASURE_BUDGET);
+/// Lo más que se mide cada parte (la carpeta propia y los programas) antes de
+/// enseñar la página. Sin tope, una carpeta propia de 185 GB (imágenes de
+/// Docker, discos de WSL, modelos) tardaba 7 min en frío sin que se viera nada;
+/// pasado el tope la casilla dice «≥ lo contado» ([`Measured::partial`]).
+const MEASURE_BUDGET: Duration = Duration::from_secs(10);
+
+fn measured(path: &Path, deadline: Instant) -> Measured {
+    let (bytes, complete) = directory_size_until(path, deadline);
+    Measured {
+        bytes,
+        partial: !complete,
+    }
 }
 
-/// Lo más que se mide antes de enseñar el desinstalador. Sin tope, una carpeta
-/// propia de 185 GB (imágenes de Docker, discos de WSL, modelos) tardaba 7 min
-/// en frío sin que se viera nada; pasado el tope la casilla dice «≥ lo
-/// contado» (`StorePlan::partial`).
-const MEASURE_BUDGET: Duration = Duration::from_secs(15);
-
-fn measure_plan_until(root: &Path, plan: &mut StorePlan, deadline: Instant) {
-    let mut total = 0;
-    let mut complete = true;
-    for name in &plan.delete {
-        let (bytes, done) = directory_size_until(&root.join(name), deadline);
-        total += bytes;
-        if !done {
-            complete = false;
-            break;
-        }
+/// «Cachés (3.0 GB)», «Cachés (≥ 3.0 GB)» o, si no dio tiempo a contar nada,
+/// «Cachés». Sin palabras, para que valga en cualquier idioma del instalador.
+fn item_label(name: &str, size: &Measured) -> String {
+    match (size.partial, size.bytes) {
+        (true, 0) => name.to_string(),
+        (true, bytes) => format!("{name} (≥ {})", size_label(bytes)),
+        (false, bytes) => format!("{name} ({})", size_label(bytes)),
     }
-    plan.bytes = total;
-    plan.partial = !complete;
 }
 
 /// Como `toolchain_store::directory_size`, pero se para en `deadline`:
@@ -504,19 +657,22 @@ fn size_label(bytes: u64) -> String {
 #[derive(Debug, Clone)]
 pub struct StoreReport<'a> {
     pub path: &'a Path,
-    /// Se ofrece borrar: es de WTerminal y hay algo que borrar (o no queda
-    /// nada, y entonces se van la marca y la carpeta vacía).
+    /// Se ofrece borrar: es de WTerminal.
     pub deletable: bool,
     pub plan: StorePlan,
+    /// El texto de la casilla de cada una de `plan.delete`, en ese orden.
+    pub labels: Vec<String>,
+    /// Idioma de los nombres de lo que se queda.
+    pub language: &'a str,
 }
 
 /// Lo que se queda, para la casilla: las subcarpetas conservadas y lo ajeno,
 /// los primeros [`KEPT_NAMES`].
-fn kept_text(plan: &StorePlan) -> String {
+fn kept_text(plan: &StorePlan, language: &str) -> String {
     let names: Vec<String> = plan
         .kept
         .iter()
-        .map(|name| name.to_string())
+        .map(|name| category_title(name, language))
         .chain(plan.foreign.iter().cloned())
         .collect();
     if names.len() > KEPT_NAMES {
@@ -530,11 +686,11 @@ fn kept_text(plan: &StorePlan) -> String {
 /// - `[data]`: lo que ocupan ajustes, registros y datos locales sin la carpeta
 ///   propia, y en `keep` la subcarpeta de `%LOCALAPPDATA%\WTerminal` que
 ///   «Borrar los datos» respeta ([`data_keep`]).
-/// - `[store]`: la carpeta propia, lo que se borra de ella (`bytes`, `label`)
-///   y lo que se queda (`kept`). `deletable=1` solo si es de WTerminal
-///   ([`store_is_ours`]).
-/// - `[delete]`: `<subcarpeta>=1` para cada una que se borra; el desinstalador
-///   lo lee en la sección Uninstall.
+/// - `[store]`: la carpeta propia y lo que se queda siempre (`kept`).
+///   `deletable=1` solo si es de WTerminal ([`store_is_ours`]).
+/// - `[delete]`: `<subcarpeta>=1` si se puede borrar, `=empty` si no tiene
+///   nada y `=0` si se queda; el desinstalador lo lee en la sección Uninstall.
+/// - `[items]`: el texto de la casilla de cada una que se puede borrar.
 pub fn report_text(data_bytes: u64, data_keep: &str, store: Option<&StoreReport<'_>>) -> String {
     let mut lines = vec![
         "[data]".to_string(),
@@ -547,23 +703,28 @@ pub fn report_text(data_bytes: u64, data_keep: &str, store: Option<&StoreReport<
     match store {
         Some(store) => {
             lines.push(format!("path={}", store.path.display()));
-            lines.push(format!("bytes={}", store.plan.bytes));
-            // Si la medida se cortó, lo contado es un mínimo: «≥ 120.3 GB».
-            // Sin palabras, para que valga en cualquier idioma del instalador.
-            let label = size_label(store.plan.bytes);
-            if store.plan.partial {
-                lines.push(format!("label=≥ {label}"));
-            } else {
-                lines.push(format!("label={label}"));
-            }
-            lines.push(format!("partial={}", u8::from(store.plan.partial)));
             lines.push(format!("deletable={}", u8::from(store.deletable)));
-            lines.push(format!("kept={}", kept_text(&store.plan)));
+            lines.push(format!("kept={}", kept_text(&store.plan, store.language)));
             lines.push(String::new());
             lines.push("[delete]".to_string());
             for (_, name) in STORE_SUBDIRS {
-                let delete = store.deletable && store.plan.delete.contains(&name);
-                lines.push(format!("{name}={}", u8::from(delete)));
+                let state = if !store.deletable {
+                    "0"
+                } else if store.plan.delete.contains(&name) {
+                    "1"
+                } else if store.plan.empty.contains(&name) {
+                    "empty"
+                } else {
+                    "0"
+                };
+                lines.push(format!("{name}={state}"));
+            }
+            if store.deletable {
+                lines.push(String::new());
+                lines.push("[items]".to_string());
+                for (name, label) in store.plan.delete.iter().zip(&store.labels) {
+                    lines.push(format!("{name}={label}"));
+                }
             }
         }
         None => lines.push("deletable=0".to_string()),
@@ -577,6 +738,46 @@ pub fn report_text(data_bytes: u64, data_keep: &str, store: Option<&StoreReport<
 /// carpeta propia, y con ellos se recupera todo al reinstalar (17-11).
 pub fn profiles_report(dir: &Path, count: usize) -> String {
     format!("[profiles]\r\npath={}\r\ncount={count}\r\n", dir.display())
+}
+
+/// Los programas de la carpeta propia que el catálogo sabe desinstalar: la
+/// acción, su nombre y su carpeta. WinGet los deja en una con su id y los que
+/// baja WTerminal (Composer, Kotlin), en una con su nombre; la orden de
+/// desinstalar lo lleva entre comillas simples. Las carpetas de Chocolatey son
+/// de muchos programas a la vez y no salen.
+fn installed_programs(
+    dir: &Path,
+    uninstallers: &[crate::install_actions::InstallAction],
+) -> Vec<(String, String, PathBuf)> {
+    let mut found: Vec<(String, String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("chocolatey") || !holds_data(&entry.path()) {
+                return None;
+            }
+            let quoted = format!("'{name}'");
+            let action = uninstallers
+                .iter()
+                .find(|action| action.command.contains(&quoted))?;
+            let label = action.subgroup.as_ref().unwrap_or(&action.label);
+            Some((action.id.clone(), label.clone(), entry.path()))
+        })
+        .collect();
+    found.sort_by_key(|(_, label, _)| label.to_lowercase());
+    found
+}
+
+/// `[programs]`: `id<n>` y `label<n>` de cada programa que se puede
+/// desinstalar, desde 0.
+fn programs_report(programs: &[(String, String)]) -> String {
+    let mut text = format!("[programs]\r\ncount={}\r\n", programs.len());
+    for (index, (id, label)) in programs.iter().enumerate() {
+        text += &format!("id{index}={id}\r\nlabel{index}={label}\r\n");
+    }
+    text
 }
 
 /// Categorías con algo traído con «Traer lo ya instalado». El perfil de Clink
@@ -603,8 +804,7 @@ fn protected_dirs(root: &Path) -> Vec<PathBuf> {
     protected
 }
 
-/// La carpeta propia en uso, lo que haría con ella «Borrar la carpeta propia»
-/// y si la casilla se ofrece. Lo comparten el informe del desinstalador y la
+/// La carpeta propia en uso, qué se puede borrar de ella y si se ofrece. Lo comparten el informe del desinstalador y la
 /// limpieza previa (`store_deletions`), para que decidan lo mismo.
 fn current_store_plan() -> (PathBuf, Option<(StorePlan, bool)>) {
     let preferences = crate::preferences::current();
@@ -614,22 +814,70 @@ fn current_store_plan() -> (PathBuf, Option<(StorePlan, bool)>) {
         .unwrap_or_else(|| default_root.clone());
     let plan = root.is_dir().then(|| {
         let plan = store_plan(&root, &adopted_categories(), &protected_dirs(&root));
-        let nothing_stays = plan.kept.is_empty() && plan.foreign.is_empty();
-        let deletable = store_is_ours(&root, &default_root, &profile_dirs(), &plan)
-            && (!plan.delete.is_empty() || nothing_stays);
+        let deletable = store_is_ours(&root, &default_root, &profile_dirs(), &plan);
         (plan, deletable)
     });
     (root, plan)
 }
 
-/// Lo que «Borrar la carpeta propia» se lleva: las subcarpetas que el informe
-/// marca como borrables (`[delete] <nombre>=1`). Con ellas decide la limpieza
-/// previa qué herramientas quitar del entorno del usuario; lo demás se queda.
-pub fn store_deletions() -> Vec<PathBuf> {
+/// Lo que el desinstalador se lleva de la carpeta propia: las subcarpetas
+/// marcadas en su página (`chosen`, separadas por comas) que se pueden borrar y
+/// las que no tienen nada. Con ellas decide la limpieza previa qué herramientas
+/// quitar del entorno del usuario; lo demás se queda.
+pub fn store_deletions(chosen: &str) -> Vec<PathBuf> {
     match current_store_plan() {
-        (root, Some((plan, true))) => plan.delete.iter().map(|name| root.join(name)).collect(),
+        (root, Some((plan, true))) => chosen_deletions(&plan, chosen)
+            .iter()
+            .map(|name| root.join(name))
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+fn chosen_deletions(plan: &StorePlan, chosen: &str) -> Vec<&'static str> {
+    plan.delete
+        .iter()
+        .filter(|name| chosen.split(',').any(|one| one.trim() == **name))
+        .chain(&plan.empty)
+        .copied()
+        .collect()
+}
+
+/// Desinstala un programa con su acción del catálogo, antes de borrar WTerminal.
+/// Devuelve el código de su orden; 2 si el id no es de una acción de
+/// desinstalar.
+pub fn uninstall_program(id: &str) -> i32 {
+    // La carpeta propia (`WTERMINAL_PROGRAMS`) va en el entorno de la orden.
+    crate::toolchain_store::refresh_environment();
+    let uninstallers = crate::commands_install::uninstallers();
+    let Some(action) = uninstallers.iter().find(|action| action.id == id) else {
+        return 2;
+    };
+    let root = current_store_plan().0;
+    let dir = crate::toolchain_store::category_base(&root, Category::Programs);
+    let folders = installed_programs(&dir, std::slice::from_ref(action));
+    let code = crate::commands_install::run_to_end(action);
+    for (_, _, folder) in folders {
+        // Algunos desinstaladores dejan su carpeta sin nada dentro.
+        if !holds_data(&folder) {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+    }
+    code
+}
+
+/// El nombre de una categoría en Ajustes, en el idioma de la app.
+fn category_title(name: &str, language: &str) -> String {
+    let Some((category, _)) = STORE_SUBDIRS.iter().find(|(_, dir)| *dir == name) else {
+        return name.to_string();
+    };
+    let id = category.id();
+    let key = format!(
+        "settings.storeCategory{}{}",
+        id[..1].to_uppercase(),
+        &id[1..]
+    );
+    crate::i18n::translate(language, &key, &[], name)
 }
 
 /// Escribe el informe en `path` en UTF-16 con BOM (lo que lee bien
@@ -641,23 +889,43 @@ pub fn uninstall_report(path: &Path) -> i32 {
         .as_deref()
         .map(|local| data_keep(local, &root))
         .unwrap_or_default();
-    let store = plan.map(|(mut plan, deletable)| {
-        if deletable {
-            measure_plan(&root, &mut plan);
-        }
+    let language = crate::i18n::active_language();
+    let store = plan.map(|(plan, deletable)| {
+        let deadline = Instant::now() + MEASURE_BUDGET;
+        let names = if deletable { &plan.delete[..] } else { &[] };
+        let labels = names
+            .iter()
+            .map(|name| {
+                let title = category_title(name, &language);
+                item_label(&title, &measured(&root.join(name), deadline))
+            })
+            .collect();
         StoreReport {
             path: root.as_path(),
             deletable,
             plan,
+            labels,
+            language: &language,
         }
     });
+    let programs_dir = crate::toolchain_store::category_base(&root, Category::Programs);
+    let deadline = Instant::now() + MEASURE_BUDGET;
+    let programs: Vec<(String, String)> =
+        installed_programs(&programs_dir, &crate::commands_install::uninstallers())
+            .into_iter()
+            .map(|(id, label, folder)| (id, item_label(&label, &measured(&folder, deadline))))
+            .collect();
     let config = dirs::config_dir().map(|dir| dir.join("wterminal"));
     let data = data_bytes(config.as_deref(), local.as_deref(), &keep);
     let profiles = crate::commands::profiles_dir();
     // Los mismos que cuenta Ajustes: solo perfiles, no cualquier archivo.
     let profile_count = crate::commands::profiles_in(&profiles).len();
-    let text =
-        report_text(data, &keep, store.as_ref()) + &profiles_report(&profiles, profile_count);
+    let text = [
+        report_text(data, &keep, store.as_ref()),
+        programs_report(&programs),
+        profiles_report(&profiles, profile_count),
+    ]
+    .join("\r\n");
     let mut bytes = vec![0xFF, 0xFE];
     for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -671,15 +939,11 @@ pub fn uninstall_report(path: &Path) -> i32 {
     }
 }
 
-/// `--wterminal-uninstall-report <ruta>`: la ruta que sigue al argumento.
-pub fn uninstall_report_argument() -> Option<PathBuf> {
-    let mut args = std::env::args();
-    while let Some(argument) = args.next() {
-        if argument == UNINSTALL_REPORT_ARG {
-            return args.next().map(PathBuf::from);
-        }
-    }
-    None
+/// Lo que sigue a `name` en la línea de órdenes.
+pub fn argument(name: &str) -> Option<String> {
+    std::env::args()
+        .skip_while(|argument| argument != name)
+        .nth(1)
 }
 
 #[cfg(test)]
@@ -700,35 +964,51 @@ mod tests {
             parse_first_run("\u{feff}{\"version\":1,\"path\":false,\"explorer\":true}\r\n")
                 .unwrap();
         assert_eq!(
-            plan(choice, false),
+            plan(&choice, false),
             FirstRunPlan {
                 path: Some(false),
                 explorer: None,
-                default_terminal: None
+                default_terminal: Some(true)
             }
         );
         // 04-12: los menús del Explorador vienen encendidos de fábrica, como
         // el PATH; lo único que cambia la primera vez es desmarcar algo.
         let defaults = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":true}").unwrap();
         assert_eq!(
-            plan(defaults, false),
+            plan(&defaults, false),
             FirstRunPlan {
                 path: None,
                 explorer: None,
-                default_terminal: None
+                default_terminal: Some(true)
             }
         );
         let no_menus = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":false}").unwrap();
         assert_eq!(
-            plan(no_menus, false),
+            plan(&no_menus, false),
             FirstRunPlan {
                 path: None,
                 explorer: Some(false),
-                default_terminal: None
+                default_terminal: Some(true)
             }
         );
         assert!(parse_first_run("{\"version\":2,\"path\":true,\"explorer\":true}").is_none());
         assert!(parse_first_run("basura").is_none());
+    }
+
+    #[test]
+    fn lo_elegido_se_aplica_una_vez_y_otra_si_cambia() {
+        let text = "{\"version\":1,\"path\":false,\"explorer\":true}";
+        let first = unapplied(text, None).unwrap().expect("sin aplicar");
+        assert_eq!(first.plan.path, Some(false));
+        assert_eq!(first.plan.explorer, None);
+        // Lo que queda apuntado es lo que se mira la próxima vez.
+        assert!(unapplied(text, Some(&format!("{}\n", first.fingerprint)))
+            .unwrap()
+            .is_none());
+        let other = "{\"version\":1,\"path\":true,\"explorer\":true}";
+        let again = unapplied(other, Some(&first.fingerprint)).unwrap().unwrap();
+        assert_eq!(again.plan.path, Some(true));
+        assert!(unapplied("basura", None).is_err());
     }
 
     #[test]
@@ -737,38 +1017,395 @@ mod tests {
         // Explorador; ahora se reinstala al revés.
         let again = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":false}").unwrap();
         assert_eq!(
-            plan(again, true),
+            plan(&again, true),
             FirstRunPlan {
                 path: Some(true),
                 explorer: Some(false),
-                default_terminal: Some(false)
+                default_terminal: Some(true)
             }
         );
         let first = parse_first_run("{\"version\":1,\"path\":false,\"explorer\":true}").unwrap();
         assert_eq!(
-            plan(first, true),
+            plan(&first, true),
             FirstRunPlan {
                 path: Some(false),
                 explorer: Some(true),
-                default_terminal: Some(false)
+                default_terminal: Some(true)
             }
         );
     }
 
     #[test]
-    fn la_terminal_predeterminada_solo_se_enciende_si_se_marca() {
-        // De fábrica (sin el campo, como los first-run.json de antes) apagada.
-        let old = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":true}").unwrap();
-        assert!(!old.default_terminal);
-        assert_eq!(plan(old, false).default_terminal, None);
-        // La casilla del instalador, marcada: se enciende la primera vez.
-        let marked = parse_first_run(
-            "{\"version\":1,\"path\":true,\"explorer\":true,\"defaultTerminal\":true}",
+    fn la_terminal_predeterminada_es_la_de_la_casilla_del_instalador() {
+        let choose = |extra: &str| {
+            parse_first_run(&format!(
+                "{{\"version\":1,\"path\":true,\"explorer\":true{extra}}}"
+            ))
+            .unwrap()
+        };
+        // Encendida de fábrica, también con un first-run.json sin el campo.
+        for (extra, expected) in [
+            ("", true),
+            (",\"defaultTerminal\":true", true),
+            (",\"defaultTerminal\":false", false),
+        ] {
+            for reapply in [false, true] {
+                let plan = plan(&choose(extra), reapply);
+                assert_eq!(plan.default_terminal, Some(expected), "{extra} {reapply}");
+            }
+        }
+    }
+
+    /// Lo que declara un macro de `hooks.nsh`: lo que sigue a `${DO}` en cada
+    /// línea.
+    fn hook_items(name: &str) -> Vec<String> {
+        let hooks = include_str!("../../windows/installer/hooks.nsh").replace("\r\n", "\n");
+        let start = format!("!macro {name} DO\n");
+        let body = &hooks[hooks.find(&start).expect(name) + start.len()..];
+        let items: Vec<String> = body[..body.find("!macroend").unwrap()]
+            .lines()
+            .map(|line| line.trim().replacen("!insertmacro ${DO} ", "", 1))
+            .collect();
+        assert!(!items.is_empty(), "{name}");
+        items
+    }
+
+    fn windows_catalog() -> Vec<crate::install_actions::InstallAction> {
+        crate::install_actions::get_install_actions(
+            &crate::install_actions::InstallContext {
+                platform: "windows".to_string(),
+                pkg_manager: Some("winget".to_string()),
+                ..Default::default()
+            },
+            &crate::i18n::Translator::new("es"),
+        )
+    }
+
+    /// Lo que se puede instalar pero no se ofrece en el instalador.
+    const NOT_IN_INSTALLER: [&str; 2] = [
+        "ai-ollama-pull-any",     // Pregunta el nombre del modelo.
+        "editor-antigravity-win", // Solo abre la página de descarga.
+    ];
+
+    /// Los idiomas del instalador, con su nombre en NSIS.
+    const NSIS_LANGUAGES: [(&str, &str); 15] = [
+        ("es", "SPANISH"),
+        ("en", "ENGLISH"),
+        ("fr", "FRENCH"),
+        ("de", "GERMAN"),
+        ("it", "ITALIAN"),
+        ("pt", "PORTUGUESE"),
+        ("ru", "RUSSIAN"),
+        ("uk", "UKRAINIAN"),
+        ("pl", "POLISH"),
+        ("ro", "ROMANIAN"),
+        ("ar", "ARABIC"),
+        ("ja", "JAPANESE"),
+        ("ko", "KOREAN"),
+        ("zh", "SIMPCHINESE"),
+        ("hi", "HINDI"),
+    ];
+
+    /// Para qué sirve, lo que ocupa un modelo y lo que se instala antes.
+    fn program_about(
+        program: &crate::install_actions::InstallAction,
+        programs: &[crate::install_actions::InstallAction],
+        code: &str,
+    ) -> String {
+        use crate::environments::ai;
+        let t = crate::i18n::Translator::new(code);
+        let own = program.translated(code);
+        let mut about = own
+            .description
+            .or(own.hint)
+            .unwrap_or_else(|| panic!("{} no explica qué hace", program.id));
+        let model = ai::OLLAMA_MODELS
+            .iter()
+            .find(|model| Some(ai::model_description(model)) == program.description);
+        if let Some(model) = model {
+            about = format!("{about} {}", ai::requirements_hint(model, None, &t));
+        }
+        let needed = program
+            .requires_cmd
+            .as_deref()
+            .and_then(|command| crate::commands_install::requirement_provider(command, programs));
+        if let Some(needed) = needed {
+            let name = needed.translated(code).subgroup.unwrap_or_default();
+            let needs = t.tp(
+                "installer.needs",
+                &[("name", name)],
+                "Necesita {name}: si falta, se instala antes.",
+            );
+            about = format!("{about} {needs}");
+        }
+        about
+    }
+
+    /// `programs.nsh`: un grupo por apartado del catálogo, con las familias
+    /// grandes (frameworks de Python, modelos, editores…) en el suyo.
+    fn installer_programs() -> String {
+        use crate::install_actions::InstallAction;
+        let programs: Vec<InstallAction> = windows_catalog()
+            .into_iter()
+            .chain(crate::install_actions::wsl_installer_actions(
+                &crate::i18n::Translator::new("es"),
+            ))
+            .filter(crate::commands_install::is_install_action)
+            .filter(|action| !NOT_IN_INSTALLER.contains(&action.id.as_str()))
+            .collect();
+        let family = |action: &InstallAction| {
+            let same = |other: &&InstallAction| {
+                other.group == action.group && other.subgroup == action.subgroup
+            };
+            let name = action.subgroup.clone()?;
+            (programs.iter().filter(same).count() > 3).then_some(name)
+        };
+        let mut strings: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut count = 0;
+        // El texto tal cual si no cambia de un idioma a otro.
+        let mut text = |of: &dyn Fn(&str) -> String| {
+            let escape = |text: String| text.replace('$', "$$").replace('"', "$\\\"");
+            let all = NSIS_LANGUAGES.map(|(code, nsis)| (nsis, escape(of(code))));
+            if all.iter().all(|(_, name)| *name == all[0].1) {
+                return all[0].1.clone();
+            }
+            count += 1;
+            for (nsis, name) in all {
+                let line = format!("  LangString wtProgram{count} ${{LANG_{nsis}}} \"{name}\"");
+                strings.entry(nsis).or_default().push(line);
+            }
+            format!("$(wtProgram{count})")
+        };
+        let mut lines = vec![
+            "; Generado por la prueba el_instalador_ofrece_todo_el_catalogo (first_run.rs). No editar."
+                .to_string(),
+            "!macro WT_PROGRAMS OPEN DO CLOSE".to_string(),
+        ];
+        let (mut done, mut opened) = (std::collections::HashSet::new(), 0);
+        for first in &programs {
+            if !done.insert((first.group.clone(), None)) {
+                continue;
+            }
+            let key = crate::i18n::group_key_for(&first.group).expect("apartado sin traducción");
+            let title = text(&|code| crate::i18n::translate(code, key, &[], &first.group));
+            let about = key.replace("group.", "deps.group.");
+            let group_about = text(&|code| crate::i18n::translate(code, &about, &[], ""));
+            opened += 1;
+            lines.push(format!(
+                "  !insertmacro ${{OPEN}} {opened} \"{title}\" \"{group_about}\""
+            ));
+            let group: Vec<_> = programs.iter().filter(|a| a.group == first.group).collect();
+            for action in &group {
+                let family_name = family(action);
+                let members: Vec<_> = if family_name.is_some() {
+                    if !done.insert((first.group.clone(), family_name.clone())) {
+                        continue;
+                    }
+                    let title = text(&|code| action.translated(code).subgroup.unwrap_or_default());
+                    let family_about = text(&|code| {
+                        let own = action.translated(code);
+                        own.subgroup_description
+                            .unwrap_or_else(|| crate::i18n::translate(code, &about, &[], ""))
+                    });
+                    opened += 1;
+                    lines.push(format!(
+                        "  !insertmacro ${{OPEN}} {opened} \"{title}\" \"{family_about}\""
+                    ));
+                    group.iter().filter(|a| family(a) == family_name).collect()
+                } else {
+                    vec![action]
+                };
+                for program in members {
+                    let name = text(&|code| program.name(code));
+                    let what = text(&|code| program_about(program, &programs, code));
+                    lines.push(format!(
+                        "  !insertmacro ${{DO}} {} \"{name}\" \"{what}\"",
+                        program.id
+                    ));
+                }
+                if family_name.is_some() {
+                    lines.push("  !insertmacro ${CLOSE}".to_string());
+                }
+            }
+            lines.push("  !insertmacro ${CLOSE}".to_string());
+        }
+        lines.push("!macroend\n!macro WT_PROGRAM_STRINGS".to_string());
+        for (nsis, texts) in strings {
+            lines.push(format!("!ifdef LANG_{nsis}\n{}\n!endif", texts.join("\n")));
+        }
+        lines.push("!macroend\n".to_string());
+        format!("\u{feff}{}", lines.join("\n"))
+    }
+
+    /// La página de componentes trae todo lo que se instala desde Entorno y
+    /// dependencias. Para ponerla al día: `WTERMINAL_WRITE_INSTALLER=1` y esta
+    /// prueba.
+    #[test]
+    fn el_instalador_ofrece_todo_el_catalogo() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("windows/installer/programs.nsh");
+        let expected = installer_programs();
+        if std::env::var_os("WTERMINAL_WRITE_INSTALLER").is_some() {
+            std::fs::write(&path, &expected).unwrap();
+        }
+        let written = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            written.replace("\r\n", "\n") == expected,
+            "programs.nsh no está al día: WTERMINAL_WRITE_INSTALLER=1 cargo test el_instalador_ofrece"
+        );
+    }
+
+    /// «Go», y no «Instalar Go (winget)»: ni el verbo ni dos iguales seguidos,
+    /// que no se sabría cuál es cuál.
+    #[test]
+    fn cada_programa_del_instalador_sale_con_su_nombre() {
+        let mut seen = std::collections::HashMap::new();
+        for program in windows_catalog()
+            .iter()
+            .filter(|action| crate::commands_install::is_install_action(action))
+            .filter(|action| !NOT_IN_INSTALLER.contains(&action.id.as_str()))
+        {
+            for (code, _) in NSIS_LANGUAGES {
+                let name = program.name(code);
+                assert!(
+                    !["Instal", "Install", "Descarg", "Download"]
+                        .iter()
+                        .any(|verb| name.starts_with(verb)),
+                    "{} se llama «{name}» en {code}",
+                    program.id
+                );
+                let place = (
+                    code,
+                    program.group.clone(),
+                    program.subgroup.clone(),
+                    name.clone(),
+                );
+                if let Some(other) = seen.insert(place, program.id.clone()) {
+                    panic!("{} y {other} se llaman «{name}» en {code}", program.id);
+                }
+            }
+        }
+    }
+
+    /// `settings.nsh` lo escribe `scripts/installer-strings.mjs`: aquí se
+    /// comprueba contra las preferencias de verdad.
+    #[test]
+    fn los_ajustes_del_instalador_existen_y_salen_como_de_fabrica() {
+        let factory = serde_json::to_value(crate::preferences::Preferences::default()).unwrap();
+        let settings = include_str!("../../windows/installer/settings.nsh");
+        let (mut ticks, mut options) = (0, 0);
+        for line in settings.lines() {
+            let Some(rest) = line.trim().strip_prefix("!insertmacro ${DO} \"") else {
+                continue;
+            };
+            let (state, rest) = rest.split_once("\" ").unwrap();
+            let words: Vec<&str> = rest.split(" \"").next().unwrap().split(' ').collect();
+            let key = words[0];
+            let value = match words.get(1) {
+                None => {
+                    ticks += 1;
+                    assert_eq!(factory[key].as_bool(), Some(state.is_empty()), "{key}");
+                    continue;
+                }
+                Some(value) => serde_json::Value::from(*value),
+            };
+            options += 1;
+            assert_eq!(factory[key] == value, state.is_empty(), "{key} {value}");
+            // La app acepta el valor tal cual: no lo cambia por otro.
+            let chosen = BTreeMap::from([(key.to_string(), value.clone())]);
+            let patch = serde_json::Value::Object(settings_patch(&chosen, &factory));
+            let saved = crate::preferences::sanitize_preferences(&patch);
+            assert_eq!(serde_json::to_value(saved).unwrap()[key], value, "{key}");
+        }
+        assert!(ticks > 80 && options > 50, "{ticks} {options}");
+    }
+
+    #[test]
+    fn los_apartados_de_la_carpeta_propia_son_los_del_desinstalador() {
+        let dirs: Vec<String> = STORE_SUBDIRS
+            .iter()
+            .map(|(_, dir)| format!("\"{dir}\""))
+            .collect();
+        assert_eq!(hook_items("WT_STORE_DIRS"), dirs);
+    }
+
+    #[test]
+    fn de_los_ajustes_del_instalador_solo_se_guarda_lo_que_cambia() {
+        let choice = parse_first_run(
+            "{\"version\":1,\"path\":true,\"explorer\":true,\"defaultTerminal\":true,\"settings\":{\"agentChat\":false,\"shellAssist\":true,\"startMaximized\":true,\"inventado\":true},\"install\":[\"winget-go\",\"winget-jq\"]}",
         )
         .unwrap();
-        assert_eq!(plan(marked, false).default_terminal, Some(true));
-        // Reinstalar desmarcándola la apaga.
-        assert_eq!(plan(old, true).default_terminal, Some(false));
+        assert_eq!(choice.install, vec!["winget-go", "winget-jq"]);
+        let factory = serde_json::to_value(crate::preferences::Preferences::default()).unwrap();
+        let patch = settings_patch(&choice.settings, &factory);
+        // Ni la casilla sin tocar ni una clave que no es un ajuste.
+        assert_eq!(
+            serde_json::Value::Object(patch),
+            serde_json::json!({ "agentChat": false, "startMaximized": true })
+        );
+        // Un tema va con sus colores, como al elegirlo en Ajustes; ni un tipo
+        // que no es el del ajuste ni el valor de fábrica se guardan.
+        let choose = |json: serde_json::Value| {
+            settings_patch(&serde_json::from_value(json).unwrap(), &factory)
+        };
+        let theme = choose(
+            serde_json::json!({ "themeId": "ocean", "uiDensity": "comfortable", "agentChat": "no" }),
+        );
+        assert_eq!(theme["themeId"], "ocean");
+        assert_eq!(theme["uiBackgroundColor"], factory["uiBackgroundColor"]);
+        assert_ne!(theme["accentColor"], factory["accentColor"]);
+        assert!(!theme.contains_key("uiDensity") && !theme.contains_key("agentChat"));
+        let recolored = choose(serde_json::json!({ "themeId": "ocean", "themeRecolorAll": true }));
+        assert_ne!(recolored["uiBackgroundColor"], factory["uiBackgroundColor"]);
+        // Un first-run.json de antes, sin esas partes.
+        let old = parse_first_run("{\"version\":1,\"path\":true,\"explorer\":true}").unwrap();
+        assert!(old.settings.is_empty() && old.install.is_empty());
+    }
+
+    #[test]
+    fn el_desinstalador_ofrece_los_programas_de_la_carpeta_propia_que_sabe_quitar() {
+        let uninstallers: Vec<_> = windows_catalog()
+            .into_iter()
+            .filter(|action| action.id.ends_with("-uninstall"))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "GoLang.Go",
+            "jqlang.jq",
+            "kotlin",
+            "Composer",
+            "chocolatey",
+            "mi-programa",
+        ] {
+            std::fs::create_dir_all(dir.path().join(name)).unwrap();
+            std::fs::write(dir.path().join(name).join("a.exe"), b"1").unwrap();
+        }
+        // Ya desinstalado: solo queda su carpeta.
+        std::fs::create_dir_all(dir.path().join("sharkdp.fd").join("bin")).unwrap();
+        let found = installed_programs(dir.path(), &uninstallers);
+        let ids: Vec<&str> = found.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids.len(), 4, "{ids:?}");
+        for part in ["composer", "winget-go", "winget-jq", "kotlin"] {
+            assert!(ids.iter().any(|id| id.contains(part)), "{part}: {ids:?}");
+        }
+        assert!(found
+            .iter()
+            .all(|(_, label, _)| !label.contains("Desinstalar")));
+        let report = programs_report(&[("winget-go-uninstall".into(), "Go (5 B)".into())]);
+        assert_eq!(
+            report,
+            "[programs]\r\ncount=1\r\nid0=winget-go-uninstall\r\nlabel0=Go (5 B)\r\n"
+        );
+        // Los huecos de la página (`WT_LAST_PROGRAM`) alcanzan para todos.
+        let winget = uninstallers
+            .iter()
+            .filter(|action| action.command.contains("winget uninstall"));
+        let slots = include_str!("../../windows/installer/hooks.nsh")
+            .split_once("!define WT_LAST_PROGRAM ")
+            .and_then(|(_, rest)| rest.split_whitespace().next()?.parse::<usize>().ok())
+            .unwrap()
+            + 1;
+        let needed = winget.count() + 2;
+        assert!(needed <= slots, "{needed} programas y {slots} huecos");
     }
 
     #[test]
@@ -801,11 +1438,11 @@ mod tests {
     fn el_informe_solo_ofrece_borrar_una_carpeta_propia_de_wterminal() {
         let plan = StorePlan {
             delete: vec!["cache", "ia"],
+            empty: vec!["historial"],
             kept: vec!["toolchains", "proyectos"],
             foreign: Vec::new(),
-            bytes: 3 * 1024 * 1024 * 1024,
-            partial: false,
         };
+        let labels = vec!["Cachés (3.0 GB)".to_string(), "Modelos de IA".to_string()];
         let ours = report_text(
             5 * 1024 * 1024,
             "entornos",
@@ -813,16 +1450,28 @@ mod tests {
                 path: Path::new(r"E:\WTerminal\entornos"),
                 deletable: true,
                 plan: plan.clone(),
+                labels: labels.clone(),
+                language: "es",
             }),
         );
         let data = "[data]\r\nbytes=5242880\r\nlabel=5.0 MB\r\nkeep=entornos\r\n";
         assert!(ours.starts_with(data));
         assert!(ours.contains(r"path=E:\WTerminal\entornos"));
-        assert!(ours.contains("label=3.0 GB"));
-        assert!(ours.contains("partial=0"));
+        let items = "[items]\r\ncache=Cachés (3.0 GB)\r\nia=Modelos de IA\r\n";
+        assert!(ours.ends_with(items));
         assert!(ours.contains("deletable=1"));
-        assert!(ours.contains("kept=toolchains, proyectos"));
-        let delete = "[delete]\r\ncache=1\r\ndescargas=0\r\nia=1\r\n";
+        // Con el nombre que tienen en Ajustes, no el de su carpeta.
+        let kept = ["toolchains", "proyectos"].map(|name| category_title(name, "es"));
+        assert!(
+            ours.contains(&format!("kept={}\r\n", kept.join(", "))),
+            "{ours}"
+        );
+        assert!(
+            kept.iter().all(|name| name.starts_with(char::is_uppercase)),
+            "{kept:?}"
+        );
+        let delete =
+            "[delete]\r\ncache=1\r\ndescargas=0\r\nia=1\r\nherramientas=0\r\nhistorial=empty\r\n";
         assert!(ours.contains(delete));
         assert!(ours.contains("proyectos=0"));
         let foreign = report_text(
@@ -832,8 +1481,13 @@ mod tests {
                 path: Path::new(r"D:\"),
                 deletable: false,
                 plan,
+                labels,
+                language: "es",
             }),
         );
+        // Lo que no es de WTerminal no ofrece nada, tampoco lo que no tiene
+        // nada dentro.
+        assert!(!foreign.contains("[items]") && !foreign.contains("=empty"));
         assert!(foreign.contains("deletable=0"));
         assert!(foreign.contains("keep=\r\n"));
         assert!(foreign.contains("cache=0") && foreign.contains("ia=0"));
@@ -844,7 +1498,7 @@ mod tests {
             ..StorePlan::default()
         };
         assert_eq!(
-            kept_text(&many),
+            kept_text(&many, "es"),
             "cosa1, cosa2, cosa3, cosa4, cosa5, cosa6, …"
         );
     }
@@ -870,35 +1524,28 @@ mod tests {
         std::fs::create_dir_all(root.join("historial")).unwrap();
         std::fs::write(root.join(STORE_MARKER), b"marca").unwrap();
 
-        let mut plan = store_plan(&root, &[], &[]);
-        let deleted = "cache descargas ia herramientas historial toolchains plugins";
+        let plan = store_plan(&root, &[], &[]);
+        let deleted = "cache descargas ia herramientas plugins";
         assert_eq!(plan.delete.join(" "), deleted);
+        assert_eq!(plan.empty, vec!["historial", "toolchains"]);
         assert_eq!(plan.kept, vec!["proyectos", "configuracion"]);
         assert!(plan.foreign.is_empty());
-        // Sin medir hasta que se pide: el desinstalador no espera a medir
-        // una carpeta que no va a ofrecer borrar.
-        assert_eq!(plan.bytes, 0);
-        measure_plan(&root, &mut plan);
-        assert_eq!(plan.bytes, 25);
-        assert!(!plan.partial);
-        // Con el tope agotado (185 GB tardaban 7 min) la medida se corta y lo
-        // contado es un mínimo: la casilla dice «≥ …».
-        measure_plan_until(&root, &mut plan, Instant::now());
-        assert!(plan.partial);
-        let cut = report_text(
-            0,
-            "",
-            Some(&StoreReport {
-                path: &root,
-                deletable: true,
-                plan: StorePlan {
-                    bytes: 3 * 1024 * 1024 * 1024,
-                    ..plan.clone()
-                },
-            }),
+        // Lo marcado en la página, y nada que no se pudiera borrar.
+        assert_eq!(
+            chosen_deletions(&plan, "ia,proyectos,").join(" "),
+            "ia historial toolchains"
         );
-        assert!(cut.contains("label=≥ 3.0 GB") && cut.contains("partial=1"));
-        measure_plan(&root, &mut plan);
+        let later = Instant::now() + MEASURE_BUDGET;
+        let size = measured(&root.join("cache"), later);
+        assert_eq!(size.bytes, 5);
+        assert_eq!(item_label("Cachés", &size), "Cachés (5 B)");
+        // Con el tope agotado (185 GB tardaban 7 min) la medida se corta y lo
+        // contado es un mínimo: la casilla dice «≥ …», o nada si no contó nada.
+        let mut cut = measured(&root.join("cache"), Instant::now());
+        assert!(cut.partial);
+        assert_eq!(item_label("Cachés", &cut), "Cachés");
+        cut.bytes = 3 * 1024 * 1024 * 1024;
+        assert_eq!(item_label("Cachés", &cut), "Cachés (≥ 3.0 GB)");
 
         // Lo traído de antes se conserva, menos las cachés.
         let adopted = store_plan(

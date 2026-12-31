@@ -84,7 +84,7 @@ pub const THEME_FAMILIES: &[(&str, &[&str])] = &[
     ("blue", &["winslim", "ocean", "nordic"]),
     ("teal", &["teal", "mint"]),
     ("green", &["forest", "matrix"]),
-    ("yellow", &["amber", "contrast"]),
+    ("yellow", &["amber", "gold"]),
     ("red", &["crimson", "ruby"]),
     ("violet", &["violet", "plum"]),
 ];
@@ -100,7 +100,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#111111",
             "#3b3d40",
             "#d7d7d7",
-            "#8b8e92",
+            "#a2a4a7",
             "#b8bec6",
             "#34383d",
             "#080808",
@@ -116,7 +116,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#151a1f",
             "#39424c",
             "#dbe1e8",
-            "#8b96a3",
+            "#a3adb8",
             "#7aa2c4",
             "#2b3a48",
             "#0e1216",
@@ -126,17 +126,17 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
         theme!(
             "winslim",
             "Cian técnico",
-            "Cian técnico y superficies neutras.",
-            "#0d0d0d",
-            "#1e1e1e",
-            "#161616",
-            "#333333",
-            "#d4d4d4",
-            "#888888",
+            "Azul cian de Windows sobre superficies frías y oscuras.",
+            "#071016",
+            "#10202a",
+            "#0b1820",
+            "#24414f",
+            "#d4e4ec",
+            "#95acb8",
             "#0078d4",
             "#0d3553",
-            "#0d0d0d",
-            "#d4d4d4",
+            "#060e13",
+            "#d4e4ec",
             "#264f78"
         ),
         theme!(
@@ -148,7 +148,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#0c1721",
             "#284055",
             "#d7e7f4",
-            "#7890a4",
+            "#94a9bb",
             "#2f9bff",
             "#123a5d",
             "#071019",
@@ -164,7 +164,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#343b48",
             "#4c566a",
             "#e5e9f0",
-            "#9aa5b8",
+            "#b5becd",
             "#88c0d0",
             "#3c5766",
             "#2b303b",
@@ -180,7 +180,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#0d1815",
             "#2a4640",
             "#d3ebe4",
-            "#7d9c94",
+            "#92afa7",
             "#2fbfa0",
             "#124038",
             "#06100d",
@@ -196,7 +196,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#0f1a16",
             "#2c4a40",
             "#d8f0e8",
-            "#82a397",
+            "#91b1a6",
             "#5be3b0",
             "#174a3a",
             "#08110e",
@@ -212,7 +212,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#111a14",
             "#304237",
             "#d7e5da",
-            "#7f9485",
+            "#9cafa1",
             "#45b96b",
             "#173d24",
             "#09110c",
@@ -228,7 +228,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#080f08",
             "#1f3a1f",
             "#9df79d",
-            "#5f9c5f",
+            "#6caf6c",
             "#3ddc45",
             "#123d16",
             "#000000",
@@ -244,7 +244,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#1a160f",
             "#4a3b27",
             "#eee2cd",
-            "#9b8a70",
+            "#b6a78f",
             "#d99732",
             "#4d3514",
             "#100d08",
@@ -252,20 +252,20 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#5b421d"
         ),
         theme!(
-            "contrast",
-            "Alto contraste",
-            "Blanco puro sobre negro, pensado para baja visión.",
-            "#000000",
-            "#101010",
-            "#080808",
-            "#6f6f6f",
-            "#ffffff",
-            "#c4c4c4",
-            "#ffd400",
-            "#4a3b00",
-            "#000000",
-            "#ffffff",
-            "#6f6f6f"
+            "gold",
+            "Amarillo",
+            "Amarillo dorado sobre carbón cálido, vivo sin deslumbrar.",
+            "#12100a",
+            "#232012",
+            "#1a170d",
+            "#4a4326",
+            "#f1ead0",
+            "#b3aa86",
+            "#e6c229",
+            "#4a3f0f",
+            "#100e08",
+            "#f1ead0",
+            "#5c4f16"
         ),
         theme!(
             "crimson",
@@ -276,7 +276,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#1a1011",
             "#4a2b2f",
             "#f0dcdd",
-            "#a4848a",
+            "#ba9ea2",
             "#e05561",
             "#4d1b22",
             "#100a0b",
@@ -292,7 +292,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#1b0f14",
             "#4d2833",
             "#f2dbe2",
-            "#a8848f",
+            "#bd9ca6",
             "#f0507a",
             "#4f1a2b",
             "#11090c",
@@ -308,7 +308,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#171220",
             "#403451",
             "#e5dcf0",
-            "#9383a7",
+            "#b0a2c1",
             "#9a6ee8",
             "#352451",
             "#0e0b14",
@@ -324,7 +324,7 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
             "#1a121d",
             "#463149",
             "#ecdcee",
-            "#a288a6",
+            "#b69fb9",
             "#c774d4",
             "#472151",
             "#100b11",
@@ -336,17 +336,24 @@ pub static THEME_PRESETS: Lazy<Vec<ThemePreset>> = Lazy::new(|| {
 
 /// El tema cuya base neutra (fondo negro, superficies grises) comparten todos
 /// los demás mientras no se pida recolorear toda la interfaz.
-pub const NEUTRAL_THEME_ID: &str = "winslim";
+///
+/// 20-12, Romen: «el tema cian técnico, aun con la opción de recolorear toda
+/// la interfaz, no la recolorea». Era a la vez la base gris de todos y un
+/// tema más, así que recolorear con él no cambiaba nada. La base pasa a
+/// «Negro y plata», que ya es neutro, y «Cian técnico» tiene paleta propia.
+pub const NEUTRAL_THEME_ID: &str = "silver";
 
-/// Temas que conservan su paleta completa también en modo neutro: el de alto
-/// contraste existe por su texto blanco puro, no por su acento.
-const FULL_PALETTE_THEMES: [&str; 1] = ["contrast"];
+/// El antiguo tema «Alto contraste» (amarillo sobre negro). 20-12, Romen:
+/// «quitar el tema de alto contraste amarillo» y hacer del alto contraste una
+/// casilla que vale para cualquier tema (`theme_high_contrast`). Quien lo
+/// tenía elegido pasa a la base neutra con la casilla encendida.
+const LEGACY_CONTRAST_THEME_ID: &str = "contrast";
 
-/// La paleta que aplica un tema de fábrica. De fábrica solo cambian el acento,
-/// su versión suave y la selección sobre la base de «Cian técnico»; con
-/// `recolor_all` (opción voluntaria) el tema lo recolorea todo.
+/// La paleta que aplica un tema de fábrica. Sin `recolor_all` solo cambian el
+/// acento, su versión suave y la selección sobre la base de «Negro y plata»;
+/// con `recolor_all` (apagado de fábrica desde el 27-12) lo recolorea todo.
 pub fn effective_palette(theme: &ThemePreset, recolor_all: bool) -> Palette {
-    if recolor_all || theme.id == NEUTRAL_THEME_ID || FULL_PALETTE_THEMES.contains(&theme.id) {
+    if recolor_all || theme.id == NEUTRAL_THEME_ID {
         return theme.palette.clone();
     }
     let base = &theme_by_id(NEUTRAL_THEME_ID).palette;
@@ -356,6 +363,32 @@ pub fn effective_palette(theme: &ThemePreset, recolor_all: bool) -> Palette {
         selection: theme.palette.selection,
         ..base.clone()
     }
+}
+
+/// Lo que guarda elegir un tema de fábrica, igual que `themePreferencePatch`
+/// (`theme.ts`): el instalador lo aplica antes de que haya ventana.
+pub fn theme_patch(id: &str, recolor_all: bool) -> Map<String, Value> {
+    let theme = theme_by_id(id);
+    let palette = effective_palette(theme, recolor_all);
+    [
+        ("themeId", theme.id),
+        ("accentColor", palette.accent),
+        ("accentSoftColor", palette.accent_soft),
+        ("fastfetchColor", palette.accent),
+        ("terminalBackground", palette.terminal_background),
+        ("terminalCursorColor", palette.accent),
+        ("terminalForeground", palette.terminal_foreground),
+        ("terminalSelectionColor", palette.selection),
+        ("uiBackgroundColor", palette.background),
+        ("uiBorderColor", palette.border),
+        ("uiMutedColor", palette.muted),
+        ("uiSurfaceAltColor", palette.surface_alt),
+        ("uiSurfaceColor", palette.surface),
+        ("uiTextColor", palette.text),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), Value::from(value)))
+    .collect()
 }
 
 /// Un tema guardado por el usuario: los mismos colores que un tema de fábrica
@@ -369,7 +402,28 @@ pub struct CustomTheme {
     pub palette: CustomPalette,
     #[serde(default)]
     pub ansi: Vec<String>,
+    /// Cursor, información del sistema y estados, por el nombre de su
+    /// preferencia ([`THEME_EXTRA_COLORS`]). Vacío en los temas de antes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub colors: std::collections::BTreeMap<String, String>,
+    /// Los colores de cada pieza y los de cada clase de terminal.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub parts: super::skins::PartColors,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shells: std::collections::BTreeMap<String, super::skins::SkinShell>,
 }
+
+/// Los colores que un tema propio guarda además de los 11 de su paleta; la
+/// misma lista que `THEME_EXTRA_COLORS` de theme.ts.
+const THEME_EXTRA_COLORS: [&str; 7] = [
+    "fastfetchColor",
+    "terminalCursorColor",
+    "uiDangerColor",
+    "uiWarningColor",
+    "uiSuccessColor",
+    "uiFavoriteColor",
+    "uiOnlineColor",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -438,6 +492,48 @@ pub static FONT_FAMILIES: Lazy<Vec<FontFamily>> = Lazy::new(|| {
 const CURSOR_STYLES: [&str; 5] = ["block", "underline", "bar", "beam", "underline-thick"];
 const FONT_WEIGHTS: [&str; 5] = ["light", "normal", "medium", "semibold", "bold"];
 const UI_DENSITIES: [&str; 2] = ["compact", "comfortable"];
+/// Las opciones del menú del clic derecho de la terminal, en su orden; la
+/// misma lista que `src/lib/terminal-menu.ts` (20-12).
+pub const TERMINAL_MENU_ITEMS: [&str; 11] = [
+    "copy",
+    "cut",
+    "delete",
+    "paste",
+    "selectAll",
+    "search",
+    "clear",
+    "saveOutput",
+    "copyLastOutput",
+    "settings",
+    "openDirectory",
+];
+const TERMINAL_RIGHT_CLICK: [&str; 3] = ["menu", "paste", "copyPaste"];
+const SCREEN_READER: [&str; 3] = ["auto", "on", "off"];
+const TERMINAL_CONTRAST: [&str; 3] = ["off", "aa", "aaa"];
+const UI_FONT_FAMILIES: [&str; 2] = ["terminal", "system"];
+
+/// `terminalMenuHidden`: solo opciones conocidas, sin repetir y en el orden
+/// del menú. Vacío vale (todas a la vista).
+/// Las claves de todas las preferencias (las de `defaults`).
+fn preference_keys(defaults: &Preferences) -> Vec<String> {
+    match serde_json::to_value(defaults) {
+        Ok(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn menu_items_text(value: Option<&Value>, fallback: &str) -> String {
+    let Some(text) = value.and_then(Value::as_str) else {
+        return fallback.to_string();
+    };
+    let wanted: Vec<&str> = text.split(',').map(str::trim).collect();
+    TERMINAL_MENU_ITEMS
+        .iter()
+        .filter(|item| wanted.contains(item))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
+}
 const GITHUB_SESSION_MODES: [&str; 3] = ["always", "onExhausted", "never"];
 const WEBVIEW2_MISSING_MODES: [&str; 3] = ["ask", "download", "never"];
 
@@ -457,8 +553,8 @@ pub struct Preferences {
     /// Si `clear`/`cls` debe volver a imprimir el fastfetch de la pestaña.
     pub clear_reprint_banner: bool,
     /// El banner en las consolas que Windows traspasa a WTerminal (cmd,
-    /// PowerShell, bash, WSL…): lo imprime la propia shell con
-    /// `wterminal banner --if-adopted` (`platform/handoff_banner.rs`).
+    /// PowerShell, bash, WSL…): lo escribe el servidor de traspaso antes que la
+    /// shell (`platform/handoff_banner.rs`).
     pub handoff_banner: bool,
     /// Identificadores del banner que no se muestran, separados por comas.
     /// Vacío representa el perfil completo cuando se solicita explícitamente;
@@ -474,7 +570,6 @@ pub struct Preferences {
     pub show_dependencies_panel: bool,
     pub show_projects_panel: bool,
     pub show_scripts_panel: bool,
-    pub show_quick_actions: bool,
     /// Integración experimental de LTools. No se descubre ni se ofrece para
     /// instalar mientras permanece desactivada.
     pub ltools_enabled: bool,
@@ -536,6 +631,7 @@ pub struct Preferences {
     pub shortcut_terminal_font_down: String,
     pub shortcut_terminal_font_reset: String,
     pub shortcut_toggle_agent_chat: String,
+    pub shortcut_reopen_tab: String,
     /// Ir a la pestaña N: el atajo de la 1; con 2…9 y 0, las siguientes.
     pub shortcut_go_to_tab: String,
     pub theme_id: String,
@@ -563,11 +659,24 @@ pub struct Preferences {
     pub ui_favorite_color: String,
     pub ui_online_color: String,
     /// Aplicar el tema a toda la interfaz (fondos, superficies y texto) y no
-    /// solo al acento. Desactivado de fábrica: los temas comparten la base
-    /// negra de «Cian técnico».
+    /// solo al acento. Apagado de fábrica desde el 27-12 (Romen: «ponerla en
+    /// false, que no venga activada por default»).
     pub theme_recolor_all: bool,
+    /// Alto contraste para cualquier tema, de fábrica o propio (20-12). No
+    /// toca los colores guardados ni los que enseña Ajustes: se aplica al
+    /// pintar (`theme.ts` › `highContrastPreferences`) y allí manda.
+    pub theme_high_contrast: bool,
+    /// El tema instalable en uso (`config/skins.rs`), que manda sobre los
+    /// colores al pintar. Vacío: ninguno; si falta su archivo, tampoco.
+    pub skin_id: String,
+    /// Su estilo (recolor). Vacío: el original; `user`: los colores del usuario.
+    pub skin_style: String,
     /// Temas guardados por el usuario. `themeId` puede apuntar a uno de ellos.
     pub custom_themes: Vec<CustomTheme>,
+    /// Los colores de cada pieza de la ventana; lo que no esté usa los generales.
+    pub theme_parts: super::skins::PartColors,
+    /// Los colores de la terminal en las pestañas de cada clase de shell.
+    pub theme_shells: std::collections::BTreeMap<String, super::skins::SkinShell>,
     /// Los 16 colores ANSI de la terminal (negro… blanco brillante). Vacío =
     /// la paleta de xterm.
     pub terminal_ansi_colors: Vec<String>,
@@ -609,6 +718,15 @@ pub struct Preferences {
     pub command_done_notice: bool,
     pub command_done_seconds: i64,
     pub command_done_seconds_low_power: i64,
+    /// Segundos que se ve el aviso de otra pestaña. 0: hasta cerrarlo.
+    pub command_done_notice_seconds: i64,
+    /// Segundos que dura en la pestaña la marca de «terminado».
+    pub busy_done_mark_seconds: i64,
+    /// Órdenes que recuerda el buscador del historial. 0: ninguna.
+    pub command_history_max: i64,
+    /// Chats abiertos a la vez y archivos por pregunta en el chat de IA.
+    pub agent_chat_max_open: i64,
+    pub agent_chat_max_attachments: i64,
     /// Si termina otra pestaña, avisarlo en la que se ve, con botón para ir.
     pub command_done_other_tab: bool,
     /// Al entrar en una pestaña ocupada, verla con las demás en marcha.
@@ -692,7 +810,7 @@ pub struct Preferences {
     /// `acceptEdits`). De fábrica, apagado: solo leen (13-11, Romen). Desde
     /// el 14-11 deja elegir en el chat los modos que editan.
     pub agent_chat_can_edit: bool,
-    /// Deja elegir «Omitir permisos» en el chat (14-11): el agente hace todo
+    /// Deja elegir «Acceso completo» en el chat (14-11): el agente hace todo
     /// sin preguntar, órdenes incluidas. Apagado; pide también
     /// `agent_chat_can_edit`.
     pub agent_chat_allow_bypass: bool,
@@ -713,9 +831,40 @@ pub struct Preferences {
     /// Cuántas líneas avanza una muesca de la rueda. xterm usa 1 de fábrica,
     /// que en un historial largo obliga a girar sin parar.
     pub terminal_scroll_sensitivity: i64,
-    /// Copiar al seleccionar, como en las terminales de Linux. Desactivado de
-    /// fábrica porque en Windows sorprende: la gente selecciona para leer.
+    /// Copiar al seleccionar, como en las terminales de Linux: al soltar el
+    /// ratón, lo seleccionado va al portapapeles. Encendido de fábrica desde el
+    /// 22-11 (Romen: «seleccionar ya copia»); se apaga en Ajustes › Terminal.
     pub copy_on_select: bool,
+    /// Las opciones del menú del clic derecho de la terminal que NO salen,
+    /// separadas por comas (20-12, Romen: «hacer el menú contextual modular,
+    /// elegir qué aparece»). Las de [`TERMINAL_MENU_ITEMS`]; una opción nueva
+    /// sale sola.
+    pub terminal_menu_hidden: String,
+    /// Qué hace el clic derecho en la terminal: `menu`, `paste` (como las
+    /// consolas de Windows) o `copyPaste` (copiar si hay selección y si no
+    /// pegar, como Windows Terminal). Con Mayús, siempre el menú (20-12).
+    pub terminal_right_click: String,
+    /// Preguntar antes de pegar varias líneas.
+    pub paste_warning: bool,
+    /// También cuando la shell las recibe juntas y espera al Intro (pegado
+    /// protegido).
+    pub paste_warning_held: bool,
+    /// Preguntar antes de cerrar una pestaña o la ventana con órdenes en marcha.
+    pub close_warning: bool,
+    /// Volver a abrir las pestañas de la última vez (`terminal/saved_tabs.rs`).
+    pub restore_tabs: bool,
+    /// Lo que lee un lector de pantalla: `auto` (si Windows dice que hay uno),
+    /// `on` u `off`.
+    pub screen_reader: String,
+    /// Contraste mínimo del texto de la terminal con su fondo: `off`, `aa`
+    /// (4,5:1) o `aaa` (7:1), los de WCAG.
+    pub terminal_contrast: String,
+    /// Usar los colores de Windows cuando su tema de contraste está puesto.
+    pub system_contrast: bool,
+    /// La letra de la interfaz (paneles, barra, pestañas): `terminal`, la
+    /// misma que la terminal, como siempre; o `system`, la del sistema
+    /// (Segoe UI en Windows) (20-12).
+    pub ui_font_family: String,
     pub ui_density: String,
     /// Tamaño de la interfaz (barra, pestañas, paneles, explorador y avisos)
     /// en tanto por ciento, de 80 a 200. No afecta a las casillas de terminal.
@@ -747,9 +896,19 @@ pub struct Preferences {
     pub probe_max_parallel: i64,
     /// Sugerir el modo de bajo consumo si el equipo va justo.
     pub low_power_suggest: bool,
+    /// «Actualizar todo» reinstala lo que WinGet no sabe actualizar de otra
+    /// forma (la versión nueva usa otro tipo de instalador).
+    pub update_reinstall: bool,
     /// Ofrecer instalar la herramienta que pide una orden que no existe
     /// (`command_not_found`). Su «No volver a mostrar» lo apaga (17-11).
     pub suggest_missing_tools: bool,
+    /// Repetir la detección de una herramienta y de los entornos al terminar
+    /// su instalación lanzada desde la app (20-12, `appState` ›
+    /// `noteCommandFinished`).
+    pub auto_detect_after_install: bool,
+    /// Al abrir una pestaña de WSL, avisar si algo impide virtualizar
+    /// (`virtualization::wsl_issue`, 21-12). Su «No volver a mostrar» lo apaga.
+    pub check_wsl_virtualization: bool,
     /// Sugerir guardar un perfil portable si hay ajustes propios y ninguno en
     /// su carpeta (`app::profiles`, 17-11).
     pub offer_portable_profile: bool,
@@ -759,6 +918,10 @@ pub struct Preferences {
     /// Mantener un perfil automático con los ajustes de cada momento, sin
     /// preguntar (16-12; `app::commands::schedule_auto_profile`).
     pub profile_auto_save: bool,
+    /// Qué partes guarda un perfil (20-12; `app::profile_parts`).
+    pub profile_parts: String,
+    /// De los ajustes, qué claves guarda un perfil; vacío = todas (20-12).
+    pub profile_settings_keys: String,
     /// Cuándo usar la sesión de `gh` para las consultas de Explorar GitHub:
     /// `always`, `onExhausted` (al agotar las 60 públicas por hora) o `never`.
     pub github_session_mode: String,
@@ -768,13 +931,26 @@ pub struct Preferences {
     /// Privacidad y red: pedir al gestor de paquetes (winget, apt…) la lista
     /// de actualizaciones de programas al arrancar.
     pub check_package_updates_on_startup: bool,
+    /// Los orígenes de los que no avisa el aviso de actualizaciones de
+    /// programas (ids separados por comas: `choco,pip`), ni se les pregunta
+    /// al arrancar (23-12). Vacío: avisa de todos.
+    pub package_update_muted_sources: String,
+    /// Orígenes que «Actualizar todo» se salta (23-12). Vacío: ninguno.
+    pub package_update_all_skip: String,
+    /// Horas que «Ahora no» calla el aviso de programas y el de proyectos si
+    /// no cambia lo pendiente. 0: vuelve a salir al abrir WTerminal.
+    pub package_update_reminder_hours: i64,
+    /// Con menos GB libres que esto, «Actualizar todo» pide confirmación.
+    /// 0: nunca.
+    pub low_disk_warn_gb: i64,
+    /// Privacidad y red: al arrancar, mirar si los proyectos de GitHub
+    /// seguidos (releases descargadas y repositorios clonados) tienen versión
+    /// nueva (21-12).
+    pub check_project_updates_on_startup: bool,
     /// Si falta WebView2 (Windows): `ask`, `download` (de Microsoft, sin
     /// preguntar) o `never` (solo avisar).
     pub webview2_missing: String,
     pub default_environment_id: String,
-    /// Solicita elevación UAC al iniciar WTerminal para que las shells,
-    /// intérpretes y herramientas hereden un token administrativo.
-    pub terminal_admin_by_default: bool,
     /// Guarda las cachés de lenguajes y gestores de paquetes (npm, pip, Go…)
     /// que se descargan desde WTerminal en una carpeta propia. Ver
     /// `config::toolchain_store`.
@@ -1111,6 +1287,30 @@ fn safe_hex_color(value: Option<&Value>, fallback: &str) -> String {
 /// Un texto de una línea escrito por el usuario (listas y reglas): sin
 /// caracteres de control y con su tope. Si no llega texto, el de fábrica; uno
 /// vacío vale (el usuario quiere la lista vacía).
+/// Ids de orígenes separados por comas: solo letras, cifras y guiones, sin
+/// repetir, como mucho 32 (23-12, `packageUpdateMutedSources`).
+fn source_id_list(value: Option<&Value>) -> String {
+    let Some(text) = value.and_then(Value::as_str) else {
+        return String::new();
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for id in text.split([',', '\n', ';']) {
+        let id = id.trim().to_ascii_lowercase();
+        if id.is_empty()
+            || id.len() > 32
+            || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            || ids.contains(&id)
+        {
+            continue;
+        }
+        ids.push(id);
+        if ids.len() == 32 {
+            break;
+        }
+    }
+    ids.join(",")
+}
+
 fn line_text(value: Option<&Value>, limit: usize, fallback: &str) -> String {
     match value.and_then(Value::as_str) {
         Some(text) => text
@@ -1122,6 +1322,15 @@ fn line_text(value: Option<&Value>, limit: usize, fallback: &str) -> String {
             .to_string(),
         None => fallback.to_string(),
     }
+}
+
+/// Un id de tema o de estilo; lo que no lo sea queda vacío.
+fn id_or_empty(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .filter(|id| super::plugins::valid_id(id))
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn bool_or_default(value: Option<&Value>, fallback: bool) -> bool {
@@ -1364,6 +1573,15 @@ fn sanitize_custom_themes(value: Option<&Value>) -> Vec<CustomTheme> {
                 selection: color("selection", base.selection),
             },
             ansi: sanitize_ansi_colors(object.get("ansi")),
+            colors: THEME_EXTRA_COLORS
+                .iter()
+                .filter_map(|key| {
+                    let color = safe_hex_color(object.get("colors")?.get(key), "");
+                    (!color.is_empty()).then_some((key.to_string(), color))
+                })
+                .collect(),
+            parts: super::skins::sanitize_part_colors(object.get("parts")),
+            shells: super::skins::sanitize_shell_colors(object.get("shells")),
         });
     }
     themes
@@ -1384,7 +1602,20 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
     let theme_recolor_all = bool_or_default(get("themeRecolorAll"), defaults.theme_recolor_all);
     let mut theme_ids: Vec<&str> = THEME_PRESETS.iter().map(|theme| theme.id).collect();
     theme_ids.extend(custom_themes.iter().map(|theme| theme.id.as_str()));
-    let theme_id = one_of(get("themeId"), &theme_ids, &defaults.theme_id);
+    // El tema «Alto contraste» ya no existe (20-12): quien lo tenía conserva
+    // el alto contraste con la casilla, sobre la base neutra.
+    let legacy_contrast = get("themeId").and_then(Value::as_str) == Some(LEGACY_CONTRAST_THEME_ID);
+    let migrated_theme_id = legacy_contrast.then(|| Value::String(NEUTRAL_THEME_ID.to_string()));
+    let theme_id = one_of(
+        migrated_theme_id.as_ref().or(get("themeId")),
+        &theme_ids,
+        &defaults.theme_id,
+    );
+    let theme_high_contrast = if legacy_contrast && get("themeHighContrast").is_none() {
+        true
+    } else {
+        bool_or_default(get("themeHighContrast"), defaults.theme_high_contrast)
+    };
     // Los colores que falten salen del tema elegido: del guardado por el
     // usuario tal cual, y de uno de fábrica según el modo (neutro o completo).
     let palette = match custom_themes.iter().find(|theme| theme.id == theme_id) {
@@ -1513,7 +1744,6 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             defaults.show_projects_panel,
         ),
         show_scripts_panel: bool_or_default(get("showScriptsPanel"), defaults.show_scripts_panel),
-        show_quick_actions: bool_or_default(get("showQuickActions"), defaults.show_quick_actions),
         ltools_enabled: bool_or_default(get("ltoolsEnabled"), defaults.ltools_enabled),
         show_explorer_panel: bool_or_default(
             get("showExplorerPanel"),
@@ -1680,6 +1910,7 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             get("shortcutTerminalFontDown"),
             &defaults.shortcut_terminal_font_down,
         ),
+        shortcut_reopen_tab: safe_shortcut(get("shortcutReopenTab"), &defaults.shortcut_reopen_tab),
         shortcut_toggle_agent_chat: safe_shortcut(
             get("shortcutToggleAgentChat"),
             &defaults.shortcut_toggle_agent_chat,
@@ -1715,7 +1946,12 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
         ui_online_color: safe_hex_color(get("uiOnlineColor"), STATUS_ONLINE),
         theme_id,
         theme_recolor_all,
+        theme_high_contrast,
+        skin_id: id_or_empty(get("skinId")),
+        skin_style: id_or_empty(get("skinStyle")),
         custom_themes,
+        theme_parts: super::skins::sanitize_part_colors(get("themeParts")),
+        theme_shells: super::skins::sanitize_shell_colors(get("themeShells")),
         terminal_ansi_colors: sanitize_ansi_colors(get("terminalAnsiColors")),
         terminal_font_custom: sanitize_font_name(get("terminalFontCustom")),
         terminal_font_family: one_of(
@@ -1810,6 +2046,36 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             1,
             86400,
             defaults.command_done_seconds_low_power,
+        ),
+        command_done_notice_seconds: integer_in_range(
+            get("commandDoneNoticeSeconds"),
+            0,
+            3600,
+            defaults.command_done_notice_seconds,
+        ),
+        busy_done_mark_seconds: integer_in_range(
+            get("busyDoneMarkSeconds"),
+            0,
+            3600,
+            defaults.busy_done_mark_seconds,
+        ),
+        command_history_max: integer_in_range(
+            get("commandHistoryMax"),
+            0,
+            100_000,
+            defaults.command_history_max,
+        ),
+        agent_chat_max_open: integer_in_range(
+            get("agentChatMaxOpen"),
+            1,
+            20,
+            defaults.agent_chat_max_open,
+        ),
+        agent_chat_max_attachments: integer_in_range(
+            get("agentChatMaxAttachments"),
+            1,
+            20,
+            defaults.agent_chat_max_attachments,
         ),
         command_done_other_tab: bool_or_default(
             get("commandDoneOtherTab"),
@@ -1938,6 +2204,31 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             defaults.terminal_scroll_sensitivity,
         ),
         copy_on_select: bool_or_default(get("copyOnSelect"), defaults.copy_on_select),
+        terminal_menu_hidden: menu_items_text(
+            get("terminalMenuHidden"),
+            &defaults.terminal_menu_hidden,
+        ),
+        terminal_right_click: one_of(
+            get("terminalRightClick"),
+            &TERMINAL_RIGHT_CLICK,
+            &defaults.terminal_right_click,
+        ),
+        paste_warning: bool_or_default(get("pasteWarning"), defaults.paste_warning),
+        paste_warning_held: bool_or_default(get("pasteWarningHeld"), defaults.paste_warning_held),
+        close_warning: bool_or_default(get("closeWarning"), defaults.close_warning),
+        restore_tabs: bool_or_default(get("restoreTabs"), defaults.restore_tabs),
+        screen_reader: one_of(get("screenReader"), &SCREEN_READER, &defaults.screen_reader),
+        terminal_contrast: one_of(
+            get("terminalContrast"),
+            &TERMINAL_CONTRAST,
+            &defaults.terminal_contrast,
+        ),
+        system_contrast: bool_or_default(get("systemContrast"), defaults.system_contrast),
+        ui_font_family: one_of(
+            get("uiFontFamily"),
+            &UI_FONT_FAMILIES,
+            &defaults.ui_font_family,
+        ),
         ui_density: one_of(get("uiDensity"), &UI_DENSITIES, &defaults.ui_density),
         ui_scale: integer_in_range(get("uiScale"), 80, 500, defaults.ui_scale),
         suggest_repository_import: bool_or_default(
@@ -1968,6 +2259,14 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             get("suggestMissingTools"),
             defaults.suggest_missing_tools,
         ),
+        auto_detect_after_install: bool_or_default(
+            get("autoDetectAfterInstall"),
+            defaults.auto_detect_after_install,
+        ),
+        check_wsl_virtualization: bool_or_default(
+            get("checkWslVirtualization"),
+            defaults.check_wsl_virtualization,
+        ),
         offer_portable_profile: bool_or_default(
             get("offerPortableProfile"),
             defaults.offer_portable_profile,
@@ -1977,6 +2276,18 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             defaults.offer_profile_update,
         ),
         profile_auto_save: bool_or_default(get("profileAutoSave"), defaults.profile_auto_save),
+        profile_parts: get("profileParts").and_then(Value::as_str).map_or_else(
+            || defaults.profile_parts.clone(),
+            crate::app::profile_parts::parts_text,
+        ),
+        profile_settings_keys: get("profileSettingsKeys")
+            .and_then(Value::as_str)
+            .map_or_else(
+                || defaults.profile_settings_keys.clone(),
+                |text| {
+                    crate::app::profile_parts::settings_keys_text(text, &preference_keys(defaults))
+                },
+            ),
         github_session_mode: one_of(
             get("githubSessionMode"),
             &GITHUB_SESSION_MODES,
@@ -1990,16 +2301,26 @@ fn sanitize_preferences_with_defaults(raw: &Value, defaults: &Preferences) -> Pr
             get("checkPackageUpdatesOnStartup"),
             defaults.check_package_updates_on_startup,
         ),
+        package_update_muted_sources: source_id_list(get("packageUpdateMutedSources")),
+        package_update_all_skip: source_id_list(get("packageUpdateAllSkip")),
+        update_reinstall: bool_or_default(get("updateReinstall"), defaults.update_reinstall),
+        package_update_reminder_hours: integer_in_range(
+            get("packageUpdateReminderHours"),
+            0,
+            720,
+            defaults.package_update_reminder_hours,
+        ),
+        low_disk_warn_gb: integer_in_range(get("lowDiskWarnGb"), 0, 500, defaults.low_disk_warn_gb),
+        check_project_updates_on_startup: bool_or_default(
+            get("checkProjectUpdatesOnStartup"),
+            defaults.check_project_updates_on_startup,
+        ),
         webview2_missing: one_of(
             get("webview2Missing"),
             &WEBVIEW2_MISSING_MODES,
             &defaults.webview2_missing,
         ),
         default_environment_id: safe_environment_id(get("defaultEnvironmentId")),
-        terminal_admin_by_default: bool_or_default(
-            get("terminalAdminByDefault"),
-            defaults.terminal_admin_by_default,
-        ),
         toolchain_store_enabled: bool_or_default(
             get("toolchainStoreEnabled"),
             defaults.toolchain_store_enabled,
@@ -2137,11 +2458,79 @@ mod tests {
         );
     }
 
+    /// La tabla de la documentación dice el valor de fábrica de verdad: al
+    /// cambiar la base de los temas (20-12), ocho colores se quedaron con el
+    /// de antes.
     #[test]
-    fn la_elevacion_por_defecto_es_desactivada_y_se_puede_activar() {
-        assert!(!Preferences::default().terminal_admin_by_default);
-        let enabled = sanitize_preferences(&json!({ "terminalAdminByDefault": true }));
-        assert!(enabled.terminal_admin_by_default);
+    fn la_documentacion_dice_el_valor_de_fabrica_de_cada_ajuste() {
+        let doc = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../documentacion/uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md",
+            ),
+        )
+        .unwrap();
+        let defaults: toml::Table = toml::from_str(DEFAULT_SETTINGS).unwrap();
+        let mut documented = std::collections::BTreeSet::new();
+        let mut wrong = Vec::new();
+        for line in doc.lines().filter(|line| line.starts_with("| `")) {
+            let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
+            let shown = cells[cells.len() - 1].split('`').nth(1);
+            for key in cells[0].split('`').skip(1).step_by(2) {
+                let Some(real) = defaults.get(key) else {
+                    continue;
+                };
+                documented.insert(key.to_string());
+                let same = match real {
+                    toml::Value::String(text) => {
+                        shown.is_some_and(|shown| shown.trim_matches('"') == text)
+                    }
+                    toml::Value::Float(number) => {
+                        shown.and_then(|shown| shown.parse().ok()) == Some(*number)
+                    }
+                    other => shown == Some(other.to_string().as_str()),
+                };
+                if !same {
+                    wrong.push(format!("{key}: {} (es {real})", cells[cells.len() - 1]));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let missing: Vec<_> = defaults
+            .keys()
+            .filter(|key| !documented.contains(*key))
+            .collect();
+        assert!(missing.is_empty(), "sin documentar: {missing:?}");
+    }
+
+    #[test]
+    fn los_limites_que_eran_fijos_se_configuran_y_se_acotan() {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.package_update_all_skip, "");
+        assert_eq!(defaults.package_update_reminder_hours, 24);
+        assert_eq!(defaults.low_disk_warn_gb, 5);
+        assert_eq!(defaults.command_history_max, defaults.terminal_scrollback);
+        assert_eq!(defaults.command_done_notice_seconds, 12);
+        assert_eq!(defaults.busy_done_mark_seconds, 8);
+        assert_eq!(defaults.agent_chat_max_open, 6);
+        assert_eq!(defaults.agent_chat_max_attachments, 5);
+        let custom = sanitize_preferences(&json!({
+            "packageUpdateAllSkip": "Choco, pip,choco,mal id",
+            "packageUpdateReminderHours": 0,
+            "lowDiskWarnGb": -3,
+            "commandHistoryMax": 9_999_999,
+            "commandDoneNoticeSeconds": 0,
+            "busyDoneMarkSeconds": 30,
+            "agentChatMaxOpen": 0,
+            "agentChatMaxAttachments": 99
+        }));
+        assert_eq!(custom.package_update_all_skip, "choco,pip");
+        assert_eq!(custom.package_update_reminder_hours, 0);
+        assert_eq!(custom.low_disk_warn_gb, 0);
+        assert_eq!(custom.command_history_max, 100_000);
+        assert_eq!(custom.command_done_notice_seconds, 0);
+        assert_eq!(custom.busy_done_mark_seconds, 30);
+        assert_eq!(custom.agent_chat_max_open, 1);
+        assert_eq!(custom.agent_chat_max_attachments, 20);
     }
 
     #[test]
@@ -2243,12 +2632,12 @@ mod tests {
 
     #[test]
     fn todos_los_colores_del_tema_se_pueden_cambiar() {
-        // 04-12: el fondo de lo activo de «Alto contraste» (amarillo oscuro)
-        // venía del tema y no había forma de quitarlo.
-        let contrast = sanitize_preferences(&json!({ "themeId": "contrast" }));
-        assert_eq!(contrast.accent_soft_color, "#4a3b00");
+        // 04-12: el fondo de lo activo de un tema (el amarillo oscuro del
+        // antiguo «Alto contraste») venía del tema y no había forma de quitarlo.
+        let gold = sanitize_preferences(&json!({ "themeId": "gold" }));
+        assert_eq!(gold.accent_soft_color, "#4a3f0f");
         let custom = sanitize_preferences(&json!({
-            "themeId": "contrast",
+            "themeId": "gold",
             "accentSoftColor": "#123456",
             "uiDangerColor": "#ABCDEF",
             "uiWarningColor": "#010203",
@@ -2285,38 +2674,163 @@ mod tests {
 
     #[test]
     fn los_colores_del_tema_rellenan_los_que_faltan() {
-        // De fábrica, el tema solo aporta el acento: fondo y texto son los
-        // de la base neutra de «Cian técnico».
-        let prefs = sanitize_preferences(&json!({ "themeId": "matrix" }));
+        // Sin recolorear, el tema solo aporta el acento: fondo y texto son
+        // los de la base neutra de «Negro y plata».
+        let prefs = sanitize_preferences(&json!({ "themeId": "matrix", "themeRecolorAll": false }));
         assert_eq!(prefs.accent_color, "#3ddc45");
         assert_eq!(prefs.fastfetch_color, "#3ddc45");
         assert_eq!(prefs.terminal_cursor_color, "#3ddc45");
-        assert_eq!(prefs.terminal_background, "#0d0d0d");
-        assert_eq!(prefs.terminal_foreground, "#d4d4d4");
-        assert_eq!(prefs.ui_background_color, "#0d0d0d");
-        // Recolorear todo es voluntario y entonces manda la paleta completa.
+        assert_eq!(prefs.terminal_background, "#080808");
+        assert_eq!(prefs.terminal_foreground, "#d7d7d7");
+        assert_eq!(prefs.ui_background_color, "#080808");
+        // Recoloreando manda la paleta completa; apagado es lo de fábrica (27-12).
+        assert_eq!(sanitize_preferences(&json!({ "themeId": "matrix" })), prefs);
         let full = sanitize_preferences(&json!({ "themeId": "matrix", "themeRecolorAll": true }));
         assert_eq!(full.terminal_background, "#000000");
         assert_eq!(full.terminal_foreground, "#8ef78e");
-        // El alto contraste conserva su texto blanco aunque no se recoloree.
-        let contrast = sanitize_preferences(&json!({ "themeId": "contrast" }));
-        assert_eq!(contrast.terminal_foreground, "#ffffff");
+    }
+
+    #[test]
+    fn pegar_cerrar_recuperar_y_ver_bien_vienen_puestos_y_se_apagan_uno_a_uno() {
+        let defaults = Preferences::default();
+        assert!(defaults.paste_warning && defaults.paste_warning_held);
+        assert!(defaults.close_warning && defaults.restore_tabs && defaults.system_contrast);
+        assert_eq!(defaults.screen_reader, "auto");
+        assert_eq!(defaults.terminal_contrast, "aa");
+        assert_eq!(defaults.shortcut_reopen_tab, "ctrl+shift+z");
+        for key in [
+            "pasteWarning",
+            "pasteWarningHeld",
+            "closeWarning",
+            "restoreTabs",
+            "systemContrast",
+        ] {
+            let off = sanitize_preferences(&json!({ key: false }));
+            let on = [
+                off.paste_warning,
+                off.paste_warning_held,
+                off.close_warning,
+                off.restore_tabs,
+                off.system_contrast,
+            ];
+            assert_eq!(on.iter().filter(|on| !**on).count(), 1, "{key}");
+        }
+        let chosen =
+            sanitize_preferences(&json!({ "screenReader": "off", "terminalContrast": "aaa" }));
+        assert_eq!(chosen.screen_reader, "off");
+        assert_eq!(chosen.terminal_contrast, "aaa");
+        let bad = sanitize_preferences(&json!({ "screenReader": true, "terminalContrast": "21" }));
+        assert_eq!(bad.screen_reader, "auto");
+        assert_eq!(bad.terminal_contrast, "aa");
+    }
+
+    #[test]
+    fn el_menu_del_clic_derecho_se_elige_opcion_a_opcion() {
+        // 20-12: de fábrica salen las de siempre; las dos nuevas, ocultas.
+        let defaults = Preferences::default();
+        assert_eq!(defaults.terminal_menu_hidden, "selectAll,clear");
+        assert_eq!(defaults.terminal_right_click, "menu");
+        assert_eq!(defaults.ui_font_family, "terminal");
+        assert!(defaults.copy_on_select);
+        let prefs = sanitize_preferences(&json!({
+            "terminalMenuHidden": " paste ,nada,copy,paste,openDirectory",
+            "terminalRightClick": "copyPaste",
+            "uiFontFamily": "system",
+        }));
+        // En el orden del menú, sin repetir y sin lo desconocido.
+        assert_eq!(prefs.terminal_menu_hidden, "copy,paste,openDirectory");
+        assert_eq!(prefs.terminal_right_click, "copyPaste");
+        assert_eq!(prefs.ui_font_family, "system");
+        let empty = sanitize_preferences(&json!({ "terminalMenuHidden": "" }));
+        assert_eq!(empty.terminal_menu_hidden, "");
+        let bad = sanitize_preferences(&json!({
+            "terminalRightClick": "borrar",
+            "uiFontFamily": "comic",
+            "terminalMenuHidden": 3,
+        }));
+        assert_eq!(bad.terminal_right_click, "menu");
+        assert_eq!(bad.ui_font_family, "terminal");
+        assert_eq!(bad.terminal_menu_hidden, "selectAll,clear");
+    }
+
+    #[test]
+    fn de_fabrica_negro_y_plata_sin_recolorear_ni_alto_contraste() {
+        // 20-12 y 27-12, Romen: el tema de fábrica es «Negro y plata», y las
+        // dos casillas de Temas vienen apagadas.
+        let defaults = Preferences::default();
+        assert_eq!(defaults.theme_id, "silver");
+        assert!(!defaults.theme_recolor_all);
+        assert_eq!(defaults.skin_id, "");
+        assert_eq!(defaults.skin_style, "");
+        for (id, kept) in [("mi-tema", "mi-tema"), ("../mi-tema", "")] {
+            let saved = sanitize_preferences(&json!({ "skinId": id, "skinStyle": id }));
+            assert_eq!(
+                (saved.skin_id.as_str(), saved.skin_style.as_str()),
+                (kept, kept)
+            );
+        }
+        assert!(!defaults.theme_high_contrast);
+        let silver = &theme_by_id("silver").palette;
+        assert_eq!(defaults.ui_background_color, silver.background);
+        assert_eq!(defaults.ui_surface_color, silver.surface);
+        assert_eq!(defaults.ui_text_color, silver.text);
+        assert_eq!(defaults.terminal_background, silver.terminal_background);
+    }
+
+    #[test]
+    fn cian_tecnico_recolorea_la_interfaz_cuando_se_pide() {
+        // 20-12, Romen: «el tema cian técnico, aun con la opción de
+        // recolorear toda la interfaz con el tema, no la recolorea».
+        let cyan = theme_by_id("winslim");
+        let neutral = &theme_by_id(NEUTRAL_THEME_ID).palette;
+        let full = effective_palette(cyan, true);
+        assert_ne!(full.background, neutral.background);
+        assert_ne!(full.surface, neutral.surface);
+        assert_ne!(full.text, neutral.text);
+        let prefs = sanitize_preferences(&json!({ "themeId": "winslim", "themeRecolorAll": true }));
+        assert_eq!(prefs.ui_background_color, cyan.palette.background);
+        // Y sin recolorear, como cualquier otro, solo pone su acento.
+        let only_accent = effective_palette(cyan, false);
+        assert_eq!(only_accent.background, neutral.background);
+        assert_eq!(only_accent.accent, cyan.palette.accent);
+    }
+
+    #[test]
+    fn el_tema_de_alto_contraste_amarillo_pasa_a_la_casilla_de_alto_contraste() {
+        // 20-12, Romen: «un tema amarillo, que no sea alto contraste, y
+        // quitar el tema de alto contraste amarillo».
+        assert!(THEME_PRESETS.iter().all(|theme| theme.id != "contrast"));
+        let gold = theme_by_id("gold");
+        assert_eq!(gold.id, "gold");
+        assert!(THEME_FAMILIES
+            .iter()
+            .any(|(family, ids)| *family == "yellow" && ids.contains(&"gold")));
+        // Quien lo tenía elegido conserva el alto contraste con la casilla.
+        let old = sanitize_preferences(&json!({ "themeId": "contrast" }));
+        assert_eq!(old.theme_id, NEUTRAL_THEME_ID);
+        assert!(old.theme_high_contrast);
+        // Si ya decidió la casilla, se respeta.
+        let decided =
+            sanitize_preferences(&json!({ "themeId": "contrast", "themeHighContrast": false }));
+        assert!(!decided.theme_high_contrast);
+        // La casilla vale con cualquier tema y no cambia los colores guardados.
+        let any = sanitize_preferences(&json!({ "themeId": "crimson", "themeHighContrast": true }));
+        assert!(any.theme_high_contrast);
+        assert_eq!(any.theme_id, "crimson");
+        assert_eq!(
+            any.ui_text_color,
+            theme_by_id(NEUTRAL_THEME_ID).palette.text
+        );
     }
 
     #[test]
     fn los_temas_de_fabrica_comparten_la_base_neutra_salvo_el_acento() {
-        let defaults = Preferences::default();
-        assert!(!defaults.theme_recolor_all);
         let base = &theme_by_id(NEUTRAL_THEME_ID).palette;
-        assert_eq!(defaults.ui_background_color, base.background);
-        assert_eq!(defaults.terminal_background, base.terminal_background);
         for theme in THEME_PRESETS.iter() {
             let palette = effective_palette(theme, false);
             assert_eq!(palette.accent, theme.palette.accent, "{}", theme.id);
-            if !FULL_PALETTE_THEMES.contains(&theme.id) {
-                assert_eq!(palette.background, base.background, "{}", theme.id);
-                assert_eq!(palette.text, base.text, "{}", theme.id);
-            }
+            assert_eq!(palette.background, base.background, "{}", theme.id);
+            assert_eq!(palette.text, base.text, "{}", theme.id);
             assert_eq!(
                 effective_palette(theme, true).background,
                 theme.palette.background
@@ -2330,7 +2844,10 @@ mod tests {
         let prefs = sanitize_preferences(&json!({
             "themeId": "custom-mio",
             "customThemes": [
-                { "id": "custom-mio", "label": "  Mío  ", "palette": { "background": "#101010", "accent": "#FF0000", "text": "rojo" }, "ansi": ansi },
+                { "id": "custom-mio", "label": "  Mío  ", "palette": { "background": "#101010", "accent": "#FF0000", "text": "rojo" }, "ansi": ansi,
+                  "colors": { "uiDangerColor": "#AA0000", "uiWarningColor": "naranja", "otra": "#000000" },
+                  "parts": { "tab": { "background": "#112233", "radius": 9 }, "menu:vista": { "color": "#ffffff" } },
+                  "shells": { "cmd": { "colors": { "terminalBackground": "#001122" } } } },
                 { "id": "custom-mio", "label": "Repetido", "palette": {} },
                 { "id": "../malo", "label": "Sin id válido", "palette": {}, "ansi": ["#000000"] },
                 { "id": "custom-x", "label": "", "palette": {} },
@@ -2348,6 +2865,20 @@ mod tests {
         assert!(ids.iter().all(|id| id.starts_with("custom-")));
         assert_eq!(prefs.custom_themes[0].label, "Mío");
         assert_eq!(prefs.custom_themes[0].ansi.len(), 16);
+        // 27-12: un tema propio lleva también cursor y estados; lo inválido
+        // y lo desconocido se descarta.
+        assert_eq!(
+            prefs.custom_themes[0].colors,
+            [("uiDangerColor".to_string(), "#aa0000".to_string())].into()
+        );
+        assert_eq!(
+            serde_json::to_value(&prefs.custom_themes[0].parts).unwrap(),
+            json!({ "tab": { "background": "#112233" } })
+        );
+        assert_eq!(
+            prefs.custom_themes[0].shells["cmd"].colors["terminalBackground"],
+            "#001122"
+        );
         assert!(
             prefs.custom_themes[2].ansi.is_empty(),
             "una paleta ANSI incompleta se descarta"
@@ -2366,6 +2897,40 @@ mod tests {
             serde_json::to_value(&prefs).unwrap()["customThemes"][0]["palette"]["surfaceAlt"]
                 .is_string()
         );
+    }
+
+    #[test]
+    fn los_colores_de_cada_pieza_y_de_cada_terminal_se_validan() {
+        let prefs = sanitize_preferences(&json!({
+            "themeParts": {
+                "chat-question": { "background": "#223344", "color": "uiTextColor", "borderColor": "transparent", "hoverColor": "rojo", "size": 30, "css": "x" },
+                "tab@cmd": { "activeBackground": "#102030" },
+                "tab@otra": { "background": "#102030" },
+                "menu:vista": { "background": "#102030" },
+                "no-existe": { "background": "#102030" },
+                "toolbar": { "background": "url(x)" },
+                "tabs": "rojo"
+            },
+            "themeShells": {
+                "powershell": { "colors": { "terminalBackground": "#012456", "uiTextColor": "#ffffff", "terminalCursorColor": "x" }, "ansi": ["#000000"] },
+                "cmd": { "colors": {} },
+                "otra": { "colors": { "terminalBackground": "#012456" } },
+                "bash": { "ansi": 3 }
+            },
+        }));
+        assert_eq!(
+            serde_json::to_value(&prefs.theme_parts).unwrap(),
+            json!({
+                "chat-question": { "background": "#223344", "color": "uiTextColor", "borderColor": "transparent" },
+                "tab@cmd": { "activeBackground": "#102030" }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&prefs.theme_shells).unwrap(),
+            json!({ "powershell": { "colors": { "terminalBackground": "#012456" } } })
+        );
+        let plain = Preferences::default();
+        assert!(plain.theme_parts.is_empty() && plain.theme_shells.is_empty());
     }
 
     #[test]
@@ -2396,9 +2961,9 @@ mod tests {
         }));
         assert_eq!(prefs.accent_color, "#abcdef");
         assert_eq!(prefs.fastfetch_color, "#123abc");
-        // Lo inválido cae en la base neutra del tema de fábrica.
-        assert_eq!(prefs.terminal_background, "#0d0d0d");
-        assert_eq!(prefs.terminal_foreground, "#d4d4d4");
+        // Lo inválido cae en el color del tema de fábrica («Negro y plata»).
+        assert_eq!(prefs.terminal_background, "#080808");
+        assert_eq!(prefs.terminal_foreground, "#d7d7d7");
     }
 
     #[test]
@@ -2540,7 +3105,7 @@ mod tests {
         assert_eq!(defaults.regenerable_auto_clean_days, 30);
         // Editar la carpeta, apagado de fábrica: los agentes solo leen.
         assert!(!defaults.agent_chat_can_edit);
-        // Omitir permisos, apagado de fábrica (14-11).
+        // Acceso completo, apagado de fábrica (14-11).
         assert!(!defaults.agent_chat_allow_bypass);
         // Ofrecer el ayudante de la shell, encendido de fábrica (14-11).
         assert!(defaults.offer_shell_assist);
@@ -2559,7 +3124,15 @@ mod tests {
         assert!(defaults.external_control);
         assert_eq!(defaults.external_open_target, "tab");
         assert_eq!(defaults.association_editor, "");
-        assert_eq!(defaults.script_run_commands, "mysh=mysh {file}");
+        assert_eq!(defaults.script_run_commands, "");
+        assert_eq!(defaults.package_update_muted_sources, "");
+        assert_eq!(
+            sanitize_preferences(
+                &json!({ "packageUpdateMutedSources": "Choco, pip,choco,mal id,;x" })
+            )
+            .package_update_muted_sources,
+            "choco,pip,x"
+        );
         let prefs = sanitize_preferences(&json!({
             "externalControl": false,
             "externalOpenTarget": "pantalla",
@@ -2622,6 +3195,12 @@ mod tests {
             !off.suggest_missing_tools && !off.offer_portable_profile && !off.offer_profile_update
         );
         assert!(!sanitize_preferences(&json!({ "aiKeyOffer": false })).ai_key_offer);
+        // 21-12: el aviso de virtualización al abrir WSL.
+        assert!(defaults.check_wsl_virtualization);
+        assert!(
+            !sanitize_preferences(&json!({ "checkWslVirtualization": false }))
+                .check_wsl_virtualization
+        );
     }
 
     #[test]
@@ -2656,7 +3235,6 @@ mod tests {
         assert_eq!(parsed["showDependenciesPanel"], json!(true));
         assert_eq!(parsed["showProjectsPanel"], json!(true));
         assert_eq!(parsed["showScriptsPanel"], json!(true));
-        assert_eq!(parsed["showQuickActions"], json!(true));
         assert_eq!(parsed["ltoolsEnabled"], json!(false));
         assert_eq!(parsed["showExplorerPanel"], json!(true));
     }
@@ -2862,14 +3440,12 @@ mod tests {
             "showDependenciesPanel": false,
             "showProjectsPanel": true,
             "showScriptsPanel": false,
-            "showQuickActions": false,
             "ltoolsEnabled": true,
             "showExplorerPanel": false
         }));
         assert!(!prefs.show_dependencies_panel);
         assert!(prefs.show_projects_panel);
         assert!(!prefs.show_scripts_panel);
-        assert!(!prefs.show_quick_actions);
         assert!(prefs.ltools_enabled);
         assert!(!prefs.show_explorer_panel);
     }

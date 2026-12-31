@@ -74,12 +74,15 @@ export function visibleSettingsRows(blocks: readonly SettingsBlock[], visible: r
     return blocks.filter((block, index) => block.kind === 'row' && visible[index]).length;
 }
 
-/** Apartados a partir de los que una pestaña lleva índice. Solo compensa en
- *  las largas (hoy, Comportamiento): Información, con 4 apartados cortos,
- *  enseñaba un índice y Apariencia y Terminal no, sin un criterio claro. */
+/** Apartados a partir de los que una pestaña lleva índice. En columna no
+ *  quita sitio y basta con dos; en una fila sobre la lista, solo compensa en
+ *  las largas y con ventana de sobra: al 137 % en 800×600 dejaba 58 px para
+ *  los ajustes (28-12). */
 export const SETTINGS_INDEX_MIN_HEADINGS = 6;
+export const SETTINGS_INDEX_MIN_HEIGHT = 560;
 
-/** Si la pestaña enseña el índice de sus apartados (nunca mientras se busca). */
-export function showSettingsIndex(headings: number, searching: boolean): boolean {
-    return !searching && headings >= SETTINGS_INDEX_MIN_HEADINGS;
+/** Si la pestaña enseña el índice de sus apartados (nunca mientras se busca).
+ *  `height`: alto de la ventana en píxeles de interfaz. */
+export function showSettingsIndex(headings: number, searching: boolean, side: boolean, height: number): boolean {
+    return !searching && (side ? headings >= 2 : headings >= SETTINGS_INDEX_MIN_HEADINGS && height >= SETTINGS_INDEX_MIN_HEIGHT);
 }

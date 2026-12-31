@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Paleta de comandos (`Ctrl+Shift+P`): diálogo modal con un `combobox` que controla un `listbox` agrupado (`role="group"` por sección) y anuncia la opción activa con `aria-activedescendant`, así el foco no sale del buscador. Flechas, RePág/AvPág, Intro y Escape (que no cierra el panel de detrás); Tab no escapa del diálogo. Pide el catálogo de LTools con una caché de 60 s (`LTOOLS_CACHE_MS`) y resuelve las fijadas con los helpers de `ltools-selection.ts`. Al cerrar devuelve el foco a donde estaba (cancelar) o a la terminal activa (ejecutar), salvo que la acción se lo haya llevado a un panel o al buscador. Con la misma búsqueda, las filas ya pintadas no se mueven (`keepShownOrder`): los entornos que llegan con la paleta abierta van al final y la fila resaltada, que es un índice, sigue siendo la misma.
 
-*Svelte 5 · 540 líneas*
+*Svelte 5 · 547 líneas*
 
 ## Propiedades del componente
 

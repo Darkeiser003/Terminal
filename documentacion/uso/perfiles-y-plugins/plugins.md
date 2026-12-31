@@ -8,7 +8,7 @@ Los plugins actuales son una base segura para ampliar la terminal: solo
 declaran intérpretes y tecnologías, no cargan código nativo. El formato se
 valida al instalar `plugin.json` y sus límites están implementados en
 `src-tauri/src/config/plugins.rs`; se pueden instalar desde Ajustes ›
-Comportamiento.
+Integración.
 
 ---
 

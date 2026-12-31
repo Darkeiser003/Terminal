@@ -1,11 +1,16 @@
-; Plantilla NSIS de WTerminal: la de Tauri 2.11.5 (@tauri-apps/cli) con tres
+; Plantilla NSIS de WTerminal: la de Tauri 2.11.5 (@tauri-apps/cli) con estos
 ; cambios marcados con «WTerminal:»:
-; 1. página de componentes tras elegir la carpeta (hooks.nsh, WtComponentsPage);
-; 2. el desinstalador ofrece borrar la carpeta propia con su tamaño y lo que
-;    se queda de ella, además de los datos (`--wterminal-uninstall-report`,
-;    que se queda en $PLUGINSDIR para la sección Uninstall);
+; 1. tres páginas tras elegir la carpeta (hooks.nsh): la integración con Windows
+;    (WtIntegrationPage), los ajustes (WtSettingsPre) y los programas
+;    (WtProgramsPre), en una ventana más grande (WtGuiInit) y con la bienvenida
+;    propia; las secciones de la plantilla se ocultan de ellas con «-»;
+; 2. el desinstalador tiene la suya (un.WtComponentsPre): los datos, la carpeta
+;    propia por apartados y los programas instalados con WTerminal, con lo que
+;    ocupa cada uno (`--wterminal-uninstall-report`, que se queda en
+;    $PLUGINSDIR para la sección Uninstall). Sustituye a la casilla de Tauri;
 ; 3. hooks.nsh se incluye otra vez tras los idiomas (WTERMINAL_LATE) para sus
-;    variables, funciones y textos en los 15 idiomas.
+;    variables, secciones, funciones y textos en los 15 idiomas;
+; 4. la página final avisa si no se abre WTerminal al terminar (WtFinishShow).
 ; Al actualizar la CLI de Tauri hay que volver a partir de su plantilla.
 Unicode true
 ManifestDPIAware true
@@ -32,6 +37,8 @@ ManifestDPIAwareness PerMonitorV2
 !include FileFunc.nsh
 !include x64.nsh
 !include WordFunc.nsh
+; WTerminal: qué secciones están marcadas en las páginas de componentes.
+!include Sections.nsh
 !include "utils.nsh"
 !include "FileAssociation.nsh"
 !include "Win\COM.nsh"
@@ -73,7 +80,9 @@ ${StrLoc}
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
-!define MANUKEY "Software\${MANUFACTURER}"
+; Fija: aquí apuntan su carpeta las copias ya instaladas. Con el nombre del autor
+; no la encontrarían al actualizarse.
+!define MANUKEY "Software\wterminal"
 !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
@@ -97,6 +106,7 @@ InstallDir "${PLACEHOLDER_INSTALL_DIR}"
 
 VIProductVersion "${VERSIONWITHBUILD}"
 VIAddVersionKey "ProductName" "${PRODUCTNAME}"
+VIAddVersionKey "CompanyName" "${MANUFACTURER}"
 VIAddVersionKey "FileDescription" "${PRODUCTNAME}"
 VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -173,9 +183,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
+; WTerminal: la ventana, más grande (hooks.nsh, WtGuiInit).
+!define MUI_CUSTOMFUNCTION_GUIINIT WtGuiInit
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.WtGuiInit
+
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
+!define MUI_WELCOMEPAGE_TITLE "$(wtWelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(wtWelcomeText)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtWelcomeShow
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
@@ -395,11 +412,34 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtDirectoryShow
 !insertmacro MUI_PAGE_DIRECTORY
 
-; WTerminal: componentes (PATH, menú del Explorador y protocolo). Se salta en
-; modo pasivo, silencioso y al actualizar: entonces queda lo de fábrica.
-Page custom WtComponentsPage WtComponentsLeave
+; WTerminal: la integración con Windows, los ajustes con los que arranca y los
+; programas (hooks.nsh). Se saltan en modo pasivo, silencioso y al actualizar:
+; entonces queda lo de fábrica.
+Page custom WtIntegrationPage
+
+!define MUI_COMPONENTSPAGE_SMALLDESC
+!define MUI_PAGE_HEADER_TEXT "$(wtSettingsTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(wtSettingsSubtitle)"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "$(wtSettingsIntro)"
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST " "
+!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_TITLE "$(wtWhatItDoes)"
+!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_INFO "$(wtPointHint)"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE WtSettingsPre
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtComponentsShow
+!insertmacro MUI_PAGE_COMPONENTS
+
+!define MUI_PAGE_HEADER_TEXT "$(wtProgramsTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(wtProgramsSubtitle)"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "$(wtProgramsIntro)"
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST " "
+!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_TITLE "$(wtWhatItDoes)"
+!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_INFO "$(wtPointHint)"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE WtProgramsPre
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtComponentsShow
+!insertmacro MUI_PAGE_COMPONENTS
 
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
@@ -412,6 +452,7 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 7. Installation page
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtInstFilesShow
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
@@ -427,6 +468,8 @@ Var AppStartMenuFolder
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; WTerminal: aviso si no se va a abrir ahora (hooks.nsh, WtFinishShow).
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtFinishShow
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
@@ -435,135 +478,33 @@ FunctionEnd
 
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
-Var DeleteAppDataCheckbox
-Var DeleteAppDataCheckboxState
-; WTerminal: la carpeta propia, con su tamaño (`--wterminal-uninstall-report`).
-; El informe se queda en $PLUGINSDIR hasta la sección Uninstall: de él lee
-; hooks.nsh (NSIS_HOOK_POSTUNINSTALL) qué subcarpetas se borran. Las variables
-; van aquí, antes de un.ConfirmShow y de la sección, que las usan.
+; WTerminal: la casilla de Tauri («Borrar los datos») va en la página de
+; componentes, con el resto de lo que se puede borrar. El informe de la app
+; (`--wterminal-uninstall-report`) se queda en $PLUGINSDIR hasta la sección
+; Uninstall: de él lee hooks.nsh (NSIS_HOOK_POSTUNINSTALL) qué subcarpetas se
+; borran. Las variables van aquí, antes de la sección, que las usa.
 !define WT_REPORT "$PLUGINSDIR\wterminal-uninstall-report.ini"
-Var DeleteStoreCheckbox
-Var DeleteStoreCheckboxState
+Var DeleteAppDataCheckboxState
+Var WtStoreChosen
 Var WtStorePath
-Var WtDataLabel
-Var WtStoreLabel
-; WTerminal: lo que se queda de la carpeta propia (para la casilla) y la
-; subcarpeta de %LOCALAPPDATA%\WTerminal que «Borrar los datos» respeta.
-Var WtStoreKept
 Var WtDataKeep
-; WTerminal: dónde se quedan los perfiles portables y cuántos hay (17-11).
-Var WtProfilesPath
-Var WtProfilesCount
-!define /ifndef WS_EX_LAYOUTRTL         0x00400000
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add add a `Delete app data` check box
-  ; $1 inner dialog HWND
-  ; $2 window DPI
-  ; $3 style
-  ; $4 x
-  ; $5 y
-  ; $6 width
-  ; $7 height
-  ; WTerminal: lo que ocupan los datos y la carpeta propia, de la propia app.
-  StrCpy $WtStorePath ""
-  StrCpy $WtDataLabel ""
-  StrCpy $WtStoreLabel ""
-  StrCpy $WtStoreKept ""
-  StrCpy $WtDataKeep ""
-  StrCpy $WtProfilesPath ""
-  StrCpy $WtProfilesCount "0"
-  InitPluginsDir
-  Delete "${WT_REPORT}"
-  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --wterminal-uninstall-report "${WT_REPORT}"'
-    ReadINIStr $WtDataLabel "${WT_REPORT}" "data" "label"
-    ReadINIStr $WtDataKeep "${WT_REPORT}" "data" "keep"
-    ReadINIStr $WtProfilesPath "${WT_REPORT}" "profiles" "path"
-    ReadINIStr $WtProfilesCount "${WT_REPORT}" "profiles" "count"
-    ${If} $WtProfilesCount == ""
-      StrCpy $WtProfilesCount "0"
-    ${EndIf}
-    ReadINIStr $0 "${WT_REPORT}" "store" "deletable"
-    ${If} $0 == "1"
-      ReadINIStr $WtStorePath "${WT_REPORT}" "store" "path"
-      ReadINIStr $WtStoreLabel "${WT_REPORT}" "store" "label"
-      ReadINIStr $WtStoreKept "${WT_REPORT}" "store" "kept"
-    ${EndIf}
-  ${EndIf}
-  FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
-  System::Call "user32::GetDpiForWindow(p r1) i .r2"
-  ${If} $(^RTL) = 1
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE} | ${WS_EX_LAYOUTRTL}"
-    IntOp $4 50 * $2
-  ${Else}
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE}"
-    IntOp $4 0 * $2
-  ${EndIf}
-  IntOp $5 100 * $2
-  IntOp $6 400 * $2
-  IntOp $7 25 * $2
-  IntOp $4 $4 / 96
-  IntOp $5 $5 / 96
-  IntOp $6 $6 / 96
-  IntOp $7 $7 / 96
-  ${If} $WtDataLabel != ""
-    StrCpy $0 "$(deleteAppData) ($WtDataLabel)"
-  ${Else}
-    StrCpy $0 "$(deleteAppData)"
-  ${EndIf}
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w r0, i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-  Pop $DeleteAppDataCheckbox
-  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $8
-  SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $8 1
-  ; WTerminal: segunda casilla, debajo, solo si la carpeta propia es suya.
-  StrCpy $DeleteStoreCheckbox ""
-  ${If} $WtStorePath != ""
-    IntOp $5 130 * $2
-    IntOp $5 $5 / 96
-    IntOp $7 40 * $2
-    StrCpy $0 "$(wtDeleteStore) ($WtStoreLabel): $WtStorePath"
-    ; WTerminal: lo que se queda (toolchains, proyectos…), dicho en la propia
-    ; casilla y con dos líneas más para ello.
-    ${If} $WtStoreKept != ""
-      StrCpy $0 "$0. $(wtStoreKept): $WtStoreKept"
-      IntOp $7 72 * $2
-    ${EndIf}
-    ; WTerminal: los perfiles portables se quedan siempre (van en la
-    ; configuración de la carpeta propia); dicho en la misma casilla.
-    ${If} $WtProfilesCount != "0"
-    ${AndIf} $WtProfilesPath != ""
-      StrCpy $0 "$0. $(wtProfilesKept): $WtProfilesPath"
-      IntOp $7 96 * $2
-    ${EndIf}
-    IntOp $7 $7 / 96
-    System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w r0, i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-    Pop $DeleteStoreCheckbox
-    SendMessage $DeleteStoreCheckbox ${WM_SETFONT} $8 1
-  ${ElseIf} $WtProfilesCount != "0"
-  ${AndIf} $WtProfilesPath != ""
-    ; Sin casilla de la carpeta propia, la nota va sola en su sitio.
-    IntOp $5 130 * $2
-    IntOp $5 $5 / 96
-    IntOp $7 40 * $2
-    IntOp $7 $7 / 96
-    StrCpy $0 "$(wtProfilesKept): $WtProfilesPath"
-    System::Call 'user32::CreateWindowEx(i ${__NSD_Label_EXSTYLE}, w "${__NSD_Label_CLASS}", w r0, i ${__NSD_Label_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-    Pop $0
-    SendMessage $0 ${WM_SETFONT} $8 1
-  ${EndIf}
-FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-Function un.ConfirmLeave
-  SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
-  StrCpy $DeleteStoreCheckboxState 0
-  ${If} $DeleteStoreCheckbox != ""
-    SendMessage $DeleteStoreCheckbox ${BM_GETCHECK} 0 0 $DeleteStoreCheckboxState
-  ${EndIf}
-FunctionEnd
+Var WtUnNote
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.WtConfirmShow
 !insertmacro MUI_UNPAGE_CONFIRM
 
+; WTerminal: qué se borra además del programa.
+!define MUI_PAGE_HEADER_TEXT "$(wtRemoveTitle)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(wtRemoveSubtitle)"
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST " "
+!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_TITLE " "
+!define MUI_COMPONENTSPAGE_TEXT_DESCRIPTION_INFO "$WtUnNote"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE un.WtComponentsPre
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.WtComponentsShow
+!insertmacro MUI_UNPAGE_COMPONENTS
+
 ; 2. Uninstalling Page
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.WtInstFilesShow
 !insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages
@@ -633,7 +574,7 @@ Function .onInit
 FunctionEnd
 
 
-Section EarlyChecks
+Section "-EarlyChecks" ; WTerminal: «-», fuera de la página de componentes
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -652,7 +593,7 @@ Section EarlyChecks
 
 SectionEnd
 
-Section WebView2
+Section "-WebView2"
   ; Check if Webview2 is already installed and skip this section
   ${If} ${RunningX64}
     ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
@@ -744,7 +685,7 @@ Section WebView2
   ${EndIf}
 SectionEnd
 
-Section Install
+Section "-Install"
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -816,7 +757,12 @@ Section Install
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
-  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
+  ; WTerminal: el tamaño del desinstalador, en KB. La función GetSize de NSIS
+  ; escribe «Size: … Files: …» en inglés en la ventana.
+  FileOpen $1 "$INSTDIR\uninstall.exe" r
+  FileSeek $1 0 END $0
+  FileClose $1
+  IntOp $0 $0 / 1024
   IntOp $0 $0 + ${ESTIMATEDSIZE}
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$0"
@@ -882,7 +828,7 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
-Section Uninstall
+Section "-un.WTerminal" ; WTerminal: «-», fuera de la página de componentes
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL

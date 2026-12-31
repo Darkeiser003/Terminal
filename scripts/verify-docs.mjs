@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { reportChecks } from './lib/check-count.mjs';
 
 const root = process.cwd();
 // docs-ia/ son notas de los asistentes (traspasos, auditorías): están en
@@ -115,3 +116,4 @@ if (errors.length) {
     process.exit(1);
 }
 console.log(`Documentación verificada: ${markdown.length} Markdown y referencias locales válidas.`);
+reportChecks(markdown.length);

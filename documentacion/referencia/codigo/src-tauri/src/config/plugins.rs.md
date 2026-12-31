@@ -23,7 +23,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | Comando | Parámetros | Lo llama `api.ts` | Desde | Qué hace |
 |---|---|---|---|---|
 | `plugins_install` | `manifest_path: String` | `installPlugin` | [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) |  |
-| `plugins_list` | `—` | `listPlugins` | [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) |  |
+| `plugins_list` | `—` | `listPlugins` | — |  |
 | `plugins_remove` | `id: String` | `removePlugin` | [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) |  |
 | `plugins_set_enabled` | `id: String, enabled: bool` | `setPluginEnabled` | [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) |  |
 
@@ -34,13 +34,14 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `PluginTechnology` | estructura | — |
 | `PluginTransfer` | estructura | Parte portable de un plugin. Se guarda el manifest, nunca los ejecutables del usuario: al restaurar se vuelve a comprobar que cada tecnología siga siendo declarativa y que sus binarios estén en el PATH. |
 | `PluginInfo` | estructura | — |
+| `valid_id` | función | — |
 | `export_bundle` | función | — |
 | `import_bundle` | función | — |
 | `enabled_technologies` | función | — |
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/paths.rs`](paths.rs.md)
+**Usa:** [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/environments/agent_chat_history.rs`](../environments/agent_chat_history.rs.md)
 
 **Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/environments/languages.rs`](../environments/languages.rs.md)
 

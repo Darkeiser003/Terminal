@@ -6,7 +6,7 @@
 
 El panel tiene el mismo **buscador con lupa** que Proyectos, y actúa sobre el
 último escaneo: filtra por nombre, subcarpeta o extensión sin volver a recorrer
-el disco, que en **Aquí** puede costar segundos.
+el disco, que en **Ruta actual** puede costar segundos.
 
 ---
 

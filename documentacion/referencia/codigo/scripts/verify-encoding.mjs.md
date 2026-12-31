@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Codificación uniforme de archivos de texto.
 
-*JavaScript (Node) · 87 líneas · lo ejecuta `npm run check:encoding`*
+*JavaScript (Node) · 89 líneas · lo ejecuta `npm run check:encoding`*
 
 ## Funciones
 
@@ -12,3 +12,7 @@
 |---|---|---|
 | `isTextFile` | función | — |
 | `scanSourceFiles` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

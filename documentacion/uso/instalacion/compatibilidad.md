@@ -12,11 +12,11 @@ quiere decir que pasa por las pruebas E2E de la build sobre una ventana real;
 
 | Sistema | Estado | Distribución | Detalle |
 |---|---|---|---|
-| Windows 11 x64 | **Validado en cada build** | Instalador NSIS, portable (carpeta y un solo `.exe`) | La VM de la build: Windows 11 IoT Enterprise LTSC 2024 (24H2, compilación 26100), con WSL2 y Ubuntu |
+| Windows 11 x64 | **Validado en cada build** | Instalador NSIS y carpeta desempaquetada en ZIP | La VM de la build: Windows 11 IoT Enterprise LTSC 2024 (24H2, compilación 26100), con WSL2 y Ubuntu |
 | Windows 10 x64, 1809 o posterior | Soportado | Las mismas | ConPTY existe desde la 1809 y la release lleva su propia `conpty.dll` + `OpenConsole.exe`. WebView2 viene con los Windows 10 al día; si falta, el arranque lo instala (`--install-webview2`) |
 | Windows anterior a 10 1809, o de 32 bits | No | — | Sin ConPTY no hay pseudoconsola. Solo hay build x64 |
 | Windows en ARM64 | No hay build | — | El código no depende de x64, pero no se compila ni se prueba |
-| Linux x64 | Soportado; se valida en Linux nativo, aparte | AppImage (WebKitGTK 2.40 o posterior) | Se llama **LTerminal**. Los gestores de paquetes que entiende son apt, dnf, pacman, zypper y apk. La build y sus E2E se hacen en una máquina Linux real, no en esta VM |
+| Linux x64 | Soportado; se valida en Linux nativo, aparte | AppImage (WebKitGTK 2.40 o posterior) | Se llama **LTerminal**. Los gestores de paquetes que entiende son apt, dnf, pacman, zypper, apk, xbps, emerge, eopkg, yum, rpm-ostree y transactional-update, más Homebrew como store de usuario; se eligen por la familia de os-release, no por el nombre de la distro ([Cualquier Linux](../entorno-y-dependencias/cualquier-linux-gestores-permisos-y-solo-lectura.md)). La build y sus E2E se hacen en una máquina Linux real, no en esta VM |
 | macOS | No | — | No hay build. Algunas tablas internas ya tienen columna de macOS (`command_not_found.rs`) |
 
 ### 2. Runtimes que necesita
@@ -37,6 +37,7 @@ quiere decir que pasa por las pruebas E2E de la build sobre una ventana real;
 | PowerShell 7 | `pwsh.exe` | Como la 5.1 |
 | Git Bash | Program Files, `%LOCALAPPDATA%\Programs\Git`, junto al `git.exe` del PATH o en la carpeta de programas de WTerminal | Banner, alias, marcas, rutas `/c/…` |
 | Nushell | `nu.exe` en el PATH | Modo seguro de REPL: sin alias ni banner inyectados |
+| Xonsh y Elvish | `xonsh` o `elvish` en el PATH | Como Nushell |
 | Shells de administrador | gsudo (`gsudo:cmd`, `gsudo:powershell`) y NSudo (TrustedInstaller) | Piden UAC o un padre elevado; no se eligen solas |
 | WSL 1 y 2 | Cada distro instalada y sus shells (bash, zsh, fish, sh) | Banner, alias, marcas y ble.sh en bash; carpeta traducida a `/mnt/c/…` |
 | REPL de lenguajes | Los intérpretes del PATH (y los de cada distro WSL) | Prompt reconocido por lenguaje; ver «Un REPL no es una shell» |

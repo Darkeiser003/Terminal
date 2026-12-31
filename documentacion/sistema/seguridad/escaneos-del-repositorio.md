@@ -8,7 +8,12 @@
 
 Los workflows de GitHub Actions separan las comprobaciones por superficie:
 CodeQL analiza el código Rust, TypeScript/JavaScript y los workflows; Gitleaks
-busca secretos; `actionlint` y zizmor revisan sintaxis y seguridad de Actions.
+busca secretos en todo el historial; `actionlint` y zizmor revisan sintaxis y
+seguridad de Actions. `.gitleaks.toml` exceptúa solo cuatro claves inventadas
+de las pruebas.
+
+Todo salvo CodeQL se ensaya antes del commit con `npm run ci:github`, con las
+mismas versiones: ver [La suite GitHub](../../desarrollo/pruebas/la-suite-github.md).
 
 ### 6.2 El preflight local
 
@@ -36,6 +41,9 @@ caché en la publicación.
   source-map-js ≤ 1.2.1. `npm audit fix`, dentro de los rangos de
   `package.json`, los dejó en vite 6.4.6 y source-map-js 1.2.4: solo cambió
   `package-lock.json` y quedan 0 avisos.
+- El 28-12 `cargo audit` dio 20 vulnerabilidades en `src-tauri/Cargo.lock`;
+  las quitó actualizar las dependencias dentro de sus rangos. `chrono`, sin
+  mantenimiento, se cambió por `jiff`.
 - Dependency Review compara los cambios de dependencias de cada PR con el aviso
   de vulnerabilidades y la política de licencias.
 - Dependabot agrupa actualizaciones minor/patch por ecosistema y aplica un

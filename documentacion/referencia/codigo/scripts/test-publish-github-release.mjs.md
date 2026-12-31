@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Subida a GitHub con un `gh` falso (estado en un JSON, sin red): `--dry-run` sin llamadas, borrador con los 7 adjuntos comprobados, release con adjuntos intacta, `--publish`, sin sesión, sin etiqueta, versión equivocada, hash cambiado, archivo de más, `NO-PUBLICAR.txt` y solo Windows.
 
-*JavaScript (Node) · 179 líneas · lo ejecuta `npm run test:github-release`*
+*JavaScript (Node) · 178 líneas · lo ejecuta `npm run test:github-release`*
 
 ## Funciones
 

@@ -44,6 +44,20 @@ function terminalState(tabId: string) {
     return {
         rows: term.rows,
         cols: term.cols,
+        // Lo que de verdad usa xterm, para comprobar que un ajuste hace efecto.
+        options: {
+            letterSpacing: term.options.letterSpacing,
+            lineHeight: term.options.lineHeight,
+            fontSize: term.options.fontSize,
+            fontWeight: term.options.fontWeight,
+            cursorBlink: term.options.cursorBlink,
+            cursorStyle: term.options.cursorStyle,
+            scrollback: term.options.scrollback,
+            scrollSensitivity: term.options.scrollSensitivity,
+            background: term.options.theme?.background,
+            foreground: term.options.theme?.foreground,
+            cursor: term.options.theme?.cursor,
+        },
         viewportY: buffer.viewportY,
         baseY: buffer.baseY,
         length: buffer.length,

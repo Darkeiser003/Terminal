@@ -5,19 +5,27 @@
 
 pub mod default_terminal;
 pub mod desktop_entry;
+#[cfg(windows)]
+pub mod explorer_menus;
 pub mod first_run;
 pub mod handoff_banner;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod path_integration;
 pub mod recycle;
+pub mod registry_hive;
+pub mod script_associations;
+#[cfg(all(test, windows))]
+pub mod shell_probe;
+pub mod shell_startup_legacy;
 pub mod system_info;
 pub mod traits;
-pub mod user_choice_hash;
 #[cfg(windows)]
 mod windows;
 pub mod windows_integration;
 pub mod windows_shell_extras;
+#[cfg(windows)]
+pub mod windows_shell_legacy;
 
 #[cfg(target_os = "linux")]
 use linux::LinuxPlatform;
@@ -27,7 +35,7 @@ use windows::WindowsPlatform;
 use traits::HostPlatform;
 
 #[cfg(target_os = "linux")]
-pub use linux::nsudo_path;
+pub use linux::{gsudo_path, nsudo_path};
 #[cfg(target_os = "linux")]
 pub use linux::{open_directory, open_path};
 #[cfg(target_os = "linux")]
@@ -43,6 +51,8 @@ pub use windows::elevation::{
     gsudo_known_location, gsudo_path, quote_windows_arg, run_elevated, run_unelevated,
     windows_sudo, windows_sudo_path, WindowsSudo,
 };
+#[cfg(windows)]
+pub(crate) use windows::expand_env_vars;
 #[cfg(windows)]
 pub use windows::handoff_server;
 #[cfg(windows)]
@@ -70,8 +80,9 @@ pub fn host() -> &'static impl HostPlatform {
 /// borrar el programa (`windows/installer-hooks.nsh`).
 pub const UNINSTALL_CLEANUP_ARG: &str = "--wterminal-uninstall-cleanup";
 
-/// Lo añade el desinstalador cuando está marcada «Borrar la carpeta propia»:
-/// solo entonces se quitan del entorno las herramientas de lo que se borra.
+/// Lo añade el desinstalador con lo marcado de la carpeta propia detrás
+/// (`cache,ia,`): solo entonces se quitan del entorno las herramientas de lo
+/// que se borra.
 pub const UNINSTALL_DELETE_STORE_ARG: &str = "--wterminal-delete-store";
 
 /// Deshace lo que WTerminal registró por su cuenta en el perfil del usuario y
@@ -91,11 +102,9 @@ pub fn uninstall_cleanup() -> i32 {
     // que dejaría `path_integration_set(false)`, una reinstalación vuelve a
     // añadirse sola al PATH. Las herramientas de la carpeta propia se quitan
     // solo si el desinstalador va a borrar su carpeta (29-11).
-    let going_away = if std::env::args().any(|argument| argument == UNINSTALL_DELETE_STORE_ARG) {
-        first_run::store_deletions()
-    } else {
-        Vec::new()
-    };
+    let going_away = first_run::argument(UNINSTALL_DELETE_STORE_ARG)
+        .map(|chosen| first_run::store_deletions(&chosen))
+        .unwrap_or_default();
     if let Err(error) = path_integration::uninstall_cleanup(&going_away) {
         eprintln!("PATH: {error}");
         failures += 1;
@@ -108,13 +117,14 @@ pub fn uninstall_cleanup() -> i32 {
         eprintln!("RUNASADMIN: {error}");
         failures += 1;
     }
-    // La terminal predeterminada: %%Startup como estaba, el banner de las
-    // shells fuera y el servidor, el proxy y OpenConsole desregistrados (HKLM
-    // también, si el desinstalador está elevado).
+    // La terminal predeterminada: %%Startup como estaba, y el servidor, el proxy
+    // y OpenConsole desregistrados (HKLM también, si el desinstalador está
+    // elevado).
     if let Err(error) = default_terminal::uninstall_cleanup() {
         eprintln!("Terminal predeterminada: {error}");
         failures += 1;
     }
+    shell_startup_legacy::undo_at_startup();
     // Siempre, también si el PATH es de otra copia: lo de arriba deshace lo
     // aplicado en el primer arranque, y una reinstalación con las mismas
     // casillas (el mismo `first-run.json`) lo tiene que volver a aplicar.

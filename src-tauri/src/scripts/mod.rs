@@ -7,6 +7,7 @@
 
 pub mod launch;
 pub mod pins;
+pub mod runners;
 pub mod scan;
 pub mod types;
 
@@ -18,7 +19,4 @@ pub use scan::{
     list_all_scripts, list_scripts, normalize_here_depth, nsudo_available, ScanOptions, ScanResult,
     Scope, ScriptEntry, DEFAULT_HERE_DEPTH, MAX_HERE_DEPTH, MAX_HERE_SCRIPTS, MIN_HERE_DEPTH,
 };
-pub use types::{
-    default_categories, default_here_categories, file_filters, normalize_categories, FileCategory,
-    ScriptType,
-};
+pub use types::{FileGroup, FileTypes, ScriptType};

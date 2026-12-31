@@ -311,9 +311,7 @@ load_local_signing_material() {
     if [ -n "$KEYS_DIR" ]; then
         [ -d "$KEYS_DIR" ] || { echo "No existe la carpeta de claves: $KEYS_DIR" >&2; exit 2; }
         local candidate
-        for candidate in release-signing-private.pem; do
-            [ -r "$KEYS_DIR/$candidate" ] && export LTERMINAL_SIGNING_PRIVATE_KEY_FILE="${LTERMINAL_SIGNING_PRIVATE_KEY_FILE:-$KEYS_DIR/$candidate}"
-        done
+        [ -r "$KEYS_DIR/release-signing-private.pem" ] && export LTERMINAL_SIGNING_PRIVATE_KEY_FILE="${LTERMINAL_SIGNING_PRIVATE_KEY_FILE:-$KEYS_DIR/release-signing-private.pem}"
         [ -r "$KEYS_DIR/release-signing-public.hex" ] && export LTERMINAL_UPDATE_PUBLIC_KEY_FILE="${LTERMINAL_UPDATE_PUBLIC_KEY_FILE:-$KEYS_DIR/release-signing-public.hex}"
         local key_root
         for key_root in "$KEYS_DIR" "$KEYS_DIR/.ssh"; do
@@ -366,7 +364,8 @@ load_local_signing_material() {
         export LTERMINAL_SSH_UPDATE_IDENTITY="$LTERMINAL_SSH_SIGNING_IDENTITY"
     fi
     if [ -z "${LTERMINAL_SSH_UPDATE_PUBLIC_KEY:-}" ] && [ -r "$ssh_public_path" ]; then
-        export LTERMINAL_SSH_UPDATE_PUBLIC_KEY="$(tr -d '\r\n' < "$ssh_public_path")"
+        LTERMINAL_SSH_UPDATE_PUBLIC_KEY="$(tr -d '\r\n' < "$ssh_public_path")"
+        export LTERMINAL_SSH_UPDATE_PUBLIC_KEY
     fi
 
     if [ -n "${LTERMINAL_SIGNING_PRIVATE_KEY:-}" ] || [ -n "${LTERMINAL_UPDATE_PUBLIC_KEY:-}" ] || [ -n "${LTERMINAL_SSH_SIGNING_KEY_FILE:-}" ]; then
@@ -667,7 +666,7 @@ wait_for_pacman_lock() {
     local attempt=0
     while [ -e "$lock_file" ] && [ "$attempt" -lt 30 ]; do
         # shellcheck disable=SC2009
-        if ps -eo comm= 2>/dev/null | grep -Eq '^(pacman|yay|paru|pamac)$'; then
+        if grep -Eq '^(pacman|yay|paru|pamac)$' < <(ps -eo comm= 2>/dev/null); then
             warn "pacman está ocupado; esperando a que termine (intento $((attempt + 1))/30)..."
             sleep 2
             attempt=$((attempt + 1))
@@ -1229,7 +1228,7 @@ fi
 # aquí permite instalar el paquete correcto antes de gastar varios minutos de
 # compilación.
 has_ibus_runtime() {
-    ldconfig -p 2>/dev/null | grep -q 'libibus-1\.0\.so\.5' \
+    grep -q 'libibus-1\.0\.so\.5' < <(ldconfig -p 2>/dev/null) \
         || [ -e /usr/lib/libibus-1.0.so.5 ] \
         || [ -e /usr/lib64/libibus-1.0.so.5 ]
 }
@@ -1935,13 +1934,14 @@ ok "AppDir Linux coherente: solo lterminal y LTerminal.desktop"
 # puede minificarlos o renombrarlos aunque la lógica esté presente. Los
 # marcadores deben ser claves de preferencias/eventos que sobreviven al bundle
 # de producción y forman parte del contrato runtime.
-FRONTEND_BUNDLE="$(find "$PROJECT_ROOT/dist/assets" -maxdepth 1 -type f -name 'index-*.js' -print -quit 2>/dev/null || true)"
+# Todos los .js: cada panel va en el suyo desde que se cargan al abrirlos.
+FRONTEND_BUNDLE="$(find "$PROJECT_ROOT/dist/assets" -maxdepth 1 -type f -name '*.js' -print -quit 2>/dev/null || true)"
 if [ -z "$FRONTEND_BUNDLE" ]; then
     err "No se encontró el bundle JavaScript del frontend en dist/assets."
     exit 1
 fi
 for FRONTEND_MARKER in shortcutPaneLeft shortcutOpenSystemExplorer environment-controls; do
-    if ! grep -Fq "$FRONTEND_MARKER" "$FRONTEND_BUNDLE"; then
+    if ! grep -Fq "$FRONTEND_MARKER" "$PROJECT_ROOT"/dist/assets/*.js; then
         err "El frontend compilado no contiene '$FRONTEND_MARKER': parece una build desactualizada."
         exit 1
     fi

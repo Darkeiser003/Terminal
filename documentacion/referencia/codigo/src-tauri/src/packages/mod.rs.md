@@ -8,4 +8,4 @@
 
 > Catálogo y ejecución de instalaciones de herramientas.
 
-*Rust · 10 líneas*
+*Rust · 12 líneas*

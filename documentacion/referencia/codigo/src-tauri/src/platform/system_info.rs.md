@@ -15,7 +15,7 @@
 > GPU, discos) sigue leyéndose igual: del registro en Windows, de
 > `/etc/os-release` en Linux y de `sw_vers` en macOS.
 
-*Rust · 2493 líneas*
+*Rust · 2563 líneas*
 
 ## Lo que expone
 
@@ -24,23 +24,40 @@
 | `clean_identity_value` | función | Quita adornos que no aportan (emojis, tildes decorativas de los nombres personalizados tipo "🚀 ~ LTerminal 10 ~ 🚀") y colapsa espacios: el banner se escribe en un archivo que la consola lee en su propia página de códigos, donde cualquier carácter no ASCII acabaría como "?". |
 | `OsIdentity` | estructura | — |
 | `os_identity` | función | — |
+| `banner_data_ready` | función | Indica si ya están disponibles todos los datos lentos para una impresión explícita del banner. |
+| `hardware_data_ready` | función | — |
+| `disks_data_ready` | función | — |
+| `prewarm_hardware_info` | función | Precarga el snapshot estático en segundo plano. Con una caché válida es una lectura local mínima; en el primer arranque las sondas se ejecutan en paralelo y el hilo que construya el banner comparte ese mismo resultado. |
+| `motherboard_info` | función | — |
+| `gpu_info` | función | — |
+| `ram_speed_info` | función | — |
+| `LOW_PANE_BANNER_MIN_ROWS` | constante | Filas desde las que una casilla baja (menos de 12) lleva el banner de una línea: la línea más las cinco filas de trabajo y el prompt. |
+| `BANNER_IMAGE_GAP` | constante | Columnas de separación entre la imagen del banner y su texto. |
+| `BANNER_IMAGE_MIN_TEXT_COLUMNS` | constante | Lo que debe quedarle al texto para que la imagen tenga sitio. |
+| `banner_image_padding` | función | Margen izquierdo que se reserva para la imagen del banner: sus columnas más la separación, o 0 si está apagada o el panel es tan estrecho que el texto se quedaría sin sitio. El frontend reconoce el banner por su título precedido de exactamente este margen (`src/lib/banner-image.ts`). |
+| `build_banner` | función | — |
+| `banner_preferences` | función | Las preferencias del banner. Las pruebas unitarias deben ser reproducibles y no depender del settings.json del usuario que lanza `cargo test`; la imagen tiene las suyas (`build_banner_with`) y las demás miden el texto sin margen. |
+| `BannerFacts` | estructura | Lo que cuenta el banner de este equipo. Leerlo es lo que tarda; componer el texto para un tamaño, no. |
+| `BannerFacts::read` | función | — |
+| `build_banner_with` | función | `build_banner` con unas preferencias y unos datos concretos. |
 
 ## Ajustes que lee
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`bannerHiddenItems`, `bannerImage`, `bannerImageColumns`, `fastfetchColor`
+`bannerHiddenItems`, `bannerImage`, `bannerImageColumns`
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/identity.rs`](../config/identity.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/terminal/current_dir.rs`](../terminal/current_dir.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/identity.rs`](../config/identity.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/config/skins.rs`](../config/skins.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/terminal/current_dir.rs`](../terminal/current_dir.rs.md)
 
 **Lo usan:** [`src-tauri/src/system/mod.rs`](../system/mod.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-44 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+45 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- El modelo de cpu se lee entero y sin relleno
 - Cada disco se muestra con su capacidad sin ruta completa
 - Cuatro pantallas pueden usar un resumen de discos
 - Las rutas de montaje largas se acortan a su carpeta final

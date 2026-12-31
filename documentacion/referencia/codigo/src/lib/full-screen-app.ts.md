@@ -15,7 +15,7 @@
 > La salida sincronizada (`ESC[?2026h`) NO sirve de señal: ConPTY envuelve
 > en ella sus propios repintados, también los de una shell sin nada más.
 
-*TypeScript · 147 líneas*
+*TypeScript · 152 líneas*
 
 ## Lo que expone
 

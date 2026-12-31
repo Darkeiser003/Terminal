@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Lanzamiento portátil de los scripts de `package.json`.
 
-*JavaScript (Node) · 73 líneas · lo ejecuta `npm run check:local`, `npm run check`*
+*JavaScript (Node) · 76 líneas · lo ejecuta `npm run check:local`, `npm run check`*
 
 ## Funciones
 
@@ -15,4 +15,4 @@
 
 ## Relaciones
 
-**Usa:** [`scripts/package-manager.mjs`](package-manager.mjs.md)
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md), [`scripts/package-manager.mjs`](package-manager.mjs.md)

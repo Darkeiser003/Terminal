@@ -16,6 +16,8 @@
     import AgentChat from './AgentChat.svelte';
     import * as api from '../lib/api';
     import { app } from '../lib/appState.svelte';
+    import BarItems from './BarItems.svelte';
+    import ControlFace from './ControlFace.svelte';
     import {
         chatToMarkdown,
         exportFileName,
@@ -38,8 +40,9 @@
     const WIDTH_KEY = 'wterminal.agentChat.width';
     const MIN_WIDTH = 300;
     const MAX_WIDTH = 900;
-    /** Más chats a la vez no caben en la fila y gastan cuenta sin control. */
-    const MAX_CHATS = 6;
+    /** Más chats a la vez no caben en la fila y gastan cuenta sin control: 6
+     *  de fábrica, `agentChatMaxOpen` en Ajustes. */
+    const maxChats = $derived(app.preferences?.agentChatMaxOpen ?? 6);
 
     let nextId = 1;
     let chats = $state<Slot[]>([]);
@@ -86,7 +89,7 @@
             let active: string | null = null;
             if (restoreOn) {
                 try {
-                    const session = sanitizeSession(await api.agentChatSessionLoad(), MAX_CHATS);
+                    const session = sanitizeSession(await api.agentChatSessionLoad(), maxChats);
                     active = session.active;
                     for (const id of session.open) {
                         const chat = await api.agentChatHistoryLoad(id).catch(() => null);
@@ -186,7 +189,7 @@
     }
 
     function newChat(): void {
-        if (chats.length >= MAX_CHATS) return;
+        if (chats.length >= maxChats) return;
         const slot = blankSlot();
         chats.push(slot);
         activeId = slot.id;
@@ -262,8 +265,8 @@
         }
         const current = chats.find((chat) => chat.id === activeId);
         const replace = current !== undefined && current.empty && !current.busy;
-        if (!replace && chats.length >= MAX_CHATS) {
-            historyNotice = app.t('agentChat.historyTooMany', 'Ya hay {count} chats abiertos: cierra uno para abrir otro.').replace('{count}', String(MAX_CHATS));
+        if (!replace && chats.length >= maxChats) {
+            historyNotice = app.t('agentChat.historyTooMany', 'Ya hay {count} chats abiertos: cierra uno para abrir otro.').replace('{count}', String(maxChats));
             return;
         }
         const stored = await api.agentChatHistoryLoad(id).catch(() => null);
@@ -407,11 +410,13 @@
         event.preventDefault();
         const startX = event.clientX;
         const startWidth = width;
+        // Con el chat a la izquierda se ensancha hacia el otro lado.
+        const direction = app.skin?.layout.chat === 'left' ? -1 : 1;
         const target = event.currentTarget as HTMLElement;
         target.setPointerCapture(event.pointerId);
         const move = (moveEvent: PointerEvent) => {
             const limit = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, window.innerWidth * 0.7));
-            width = Math.round(Math.min(limit, Math.max(MIN_WIDTH, startWidth + (startX - moveEvent.clientX))));
+            width = Math.round(Math.min(limit, Math.max(MIN_WIDTH, startWidth + direction * (startX - moveEvent.clientX))));
         };
         const up = () => {
             target.removeEventListener('pointermove', move);
@@ -427,18 +432,9 @@
     }
 </script>
 
-<aside class="agent-chats" data-testid="agent-chats" aria-label={app.t('toolbar.agentChat', 'Chat IA')} style:width={`${width}px`}>
-    <div
-        class="resize"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={app.t('agentChat.resize', 'Cambiar el ancho del chat')}
-        title={app.t('agentChat.resize', 'Cambiar el ancho del chat')}
-        data-testid="agent-chat-resize"
-        onpointerdown={startResize}
-    ></div>
-
-    <div class="chat-tabs" role="tablist" aria-label={app.t('agentChat.chats', 'Chats')}>
+<!-- Cada botón con su nombre de `theme-parts.json`: el orden lo pone BarItems. -->
+{#snippet control(id: string)}
+    {#if id === 'chat-tabs'}
         {#each chats as chat, index (chat.id)}
             <!-- El clic central cierra el chat, como en las pestañas de las
                  shells (21-11); con un solo chat no hay nada que cerrar,
@@ -446,6 +442,7 @@
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
                 class="chat-tab"
+                data-part="chat-tab"
                 class:active={chat.id === activeId}
                 data-testid="agent-chat-tab-frame"
                 onmousedown={(event) => {
@@ -489,20 +486,23 @@
                 {/if}
             </div>
         {/each}
+    {:else if id === 'chat-new'}
         <button
             type="button"
+            data-control={id}
             class="icon"
             data-testid="agent-chat-new-chat"
             title={app.t('agentChat.newChatHint', 'Otro chat en paralelo: con su propio agente y su conversación')}
             aria-label={app.t('agentChat.newChat', 'Nuevo chat')}
-            disabled={chats.length >= MAX_CHATS}
+            disabled={chats.length >= maxChats}
             onclick={newChat}
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg>
+            <ControlFace {id} label={app.t('agentChat.newChat', 'Nuevo chat')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg>{/snippet}</ControlFace>
         </button>
-        <span class="spacer"></span>
+    {:else if id === 'chat-history'}
         <button
             type="button"
+            data-control={id}
             class="icon"
             class:on={showHistory}
             data-testid="agent-chat-history"
@@ -511,19 +511,35 @@
             aria-label={app.t('agentChat.history', 'Historial de chats')}
             onclick={toggleHistory}
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.8M2.6 2.4v2.6h2.6M8 5v3.2l2.1 1.4" /></svg>
+            <ControlFace {id} label={app.t('agentChat.history', 'Historial de chats')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.8M2.6 2.4v2.6h2.6M8 5v3.2l2.1 1.4" /></svg>{/snippet}</ControlFace>
         </button>
+    {:else if id === 'chat-close'}
         <button
             type="button"
+            data-control={id}
             class="icon"
             data-testid="agent-chat-close"
             title={app.t('agentChat.closePanel', 'Cerrar el panel (corta lo que esté en curso)')}
             aria-label={app.t('common.close', 'Cerrar')}
             onclick={() => (app.agentChatVisible = false)}
         >
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
+            <ControlFace {id} label={app.t('common.close', 'Cerrar')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>{/snippet}</ControlFace>
         </button>
-    </div>
+    {/if}
+{/snippet}
+
+<aside class="agent-chats" data-part="chat" data-testid="agent-chats" aria-label={app.t('toolbar.agentChat', 'Chat IA')} style:width={`${width}px`}>
+    <div
+        class="resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={app.t('agentChat.resize', 'Cambiar el ancho del chat')}
+        title={app.t('agentChat.resize', 'Cambiar el ancho del chat')}
+        data-testid="agent-chat-resize"
+        onpointerdown={startResize}
+    ></div>
+
+    <div class="chat-tabs" data-part="chat-bar" role="tablist" aria-label={app.t('agentChat.chats', 'Chats')}><BarItems bar="chat" {control} /></div>
 
     {#if showHistory}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -635,13 +651,20 @@
         display: flex;
         min-width: 0;
         max-width: 70vw;
-        flex: 0 0 auto;
+        flex: 0 1 auto;
         flex-direction: column;
         margin-left: 4px;
         border: 1px solid var(--border);
         border-radius: 3px;
         background: var(--terminal-bg);
+        color: var(--terminal-fg);
+        font-family: var(--terminal-font);
+        font-size: calc(12px * var(--letters, 1));
         overflow: hidden;
+        /* Lo secundario y los fondos suaves salen del color de la letra: un
+           tema que cambia el del panel los cambia con él. */
+        --chat-soft: color-mix(in srgb, var(--muted) 40%, currentColor);
+        --chat-tint: color-mix(in srgb, currentColor 12%, transparent);
     }
 
     .resize {
@@ -667,10 +690,9 @@
         padding: 3px 6px 0 10px;
         border-bottom: 1px solid var(--border);
         background: var(--surface-alt, var(--surface));
-        font-family: var(--terminal-font);
-        font-size: 11.5px;
+        color: var(--terminal-fg);
+        font-size: 0.96em;
         overflow-x: auto;
-        scrollbar-width: thin;
     }
 
     .chat-tab {
@@ -682,7 +704,7 @@
         border: 1px solid transparent;
         border-bottom: 0;
         border-radius: 3px 3px 0 0;
-        color: var(--muted);
+        color: var(--chat-soft);
     }
 
     .chat-tab.active {
@@ -778,10 +800,6 @@
         stroke-linecap: round;
     }
 
-    .spacer {
-        flex: 1 1 auto;
-    }
-
     .slot {
         display: flex;
         flex: 1 1 auto;
@@ -808,9 +826,6 @@
         flex-direction: column;
         gap: 6px;
         padding: 8px 10px;
-        font-family: var(--terminal-font);
-        font-size: 12px;
-        color: var(--terminal-fg);
     }
 
     .search,
@@ -821,7 +836,7 @@
         border: 1px solid var(--border);
         border-radius: 2px;
         background: var(--surface);
-        color: var(--text);
+        color: inherit;
         font: inherit;
     }
 
@@ -829,13 +844,12 @@
         flex: 1 1 auto;
         min-height: 0;
         overflow-y: auto;
-        scrollbar-width: thin;
     }
 
     .history h3 {
         margin: 10px 0 4px;
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--chat-soft);
+        font-size: 0.92em;
         font-weight: 600;
     }
 
@@ -884,8 +898,8 @@
     }
 
     .item-meta {
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--chat-soft);
+        font-size: 0.92em;
     }
 
     .item-actions {
@@ -914,7 +928,7 @@
         border: 1px solid var(--border);
         border-radius: 2px;
         background: var(--surface);
-        color: var(--text);
+        color: inherit;
         font: inherit;
         cursor: pointer;
     }
@@ -922,7 +936,7 @@
     .history-footer {
         padding-top: 6px;
         border-top: 1px solid var(--border);
-        color: var(--muted);
+        color: var(--chat-soft);
     }
 
     button.danger {
@@ -933,7 +947,7 @@
     .empty,
     .history-notice {
         margin: 6px 0;
-        color: var(--muted);
+        color: var(--chat-soft);
         line-height: 1.4;
     }
 

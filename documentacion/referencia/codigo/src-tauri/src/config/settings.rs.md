@@ -35,7 +35,7 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 **Usa:** [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/config/toolchain_store.rs`](toolchain_store.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/store_adopt.rs`](store_adopt.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
+**Lo usan:** [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/store_adopt.rs`](store_adopt.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 

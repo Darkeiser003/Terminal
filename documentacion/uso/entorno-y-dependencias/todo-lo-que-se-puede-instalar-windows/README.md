@@ -19,20 +19,21 @@ qué se instala y qué acciones ofrece.
   Con la carpeta propia activa, lo que se instala va a ella (ver «Carpeta
   propia»).
 - **WSL:** las distribuciones que se pueden instalar y las herramientas que
-  se gestionan dentro de Ubuntu con apt.
+  se gestionan dentro de cada una con su gestor, como root (`-u root`).
 - **Linux:** el catálogo es el mismo por grupos, pero cada herramienta usa el
-  paquete del gestor de la distribución (`pkg-*`: apt, dnf, pacman, zypper o
-  apk) en vez de WinGet.
+  paquete del gestor de la distribución (`pkg-*`) en vez de WinGet. El gestor
+  se elige por la familia de os-release y en los sistemas de solo lectura pasa
+  delante Homebrew: [Cualquier Linux](../cualquier-linux-gestores-permisos-y-solo-lectura.md).
 
 ## Contenido
 
 | Página | De qué trata |
 |---|---|
-| [Actualizaciones (7 herramientas, 7 acciones)](actualizaciones-7-herramientas-7-acciones.md) |  |
-| [Shells (4 herramientas, 12 acciones)](shells-4-herramientas-12-acciones.md) |  |
+| [Actualizaciones](actualizaciones.md) |  |
+| [Shells (6 herramientas, 18 acciones)](shells-6-herramientas-18-acciones.md) |  |
 | [Complementos de shell (2 herramientas, 4 acciones)](complementos-de-shell-2-herramientas-4-acciones.md) |  |
 | [Sistema y herramientas (18 herramientas, 53 acciones)](sistema-y-herramientas-18-herramientas-53-acciones.md) |  |
-| [Lenguajes (50 herramientas, 148 acciones)](lenguajes-50-herramientas-148-acciones.md) |  |
+| [Lenguajes (56 herramientas, 166 acciones)](lenguajes-56-herramientas-166-acciones.md) |  |
 | [Frameworks (227 herramientas, 265 acciones)](frameworks-227-herramientas-265-acciones.md) |  |
 | [Inteligencia artificial (59 herramientas, 78 acciones)](inteligencia-artificial-59-herramientas-78-acciones.md) |  |
 | [Visores de archivos (13 herramientas, 28 acciones)](visores-de-archivos-13-herramientas-28-acciones.md) |  |

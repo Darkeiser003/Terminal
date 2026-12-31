@@ -19,7 +19,7 @@
 > esto, una inyección en el frontend podría hacer que la app descargara una
 > URL cualquiera.
 
-*Rust · 1523 líneas*
+*Rust · 1624 líneas*
 
 ## Comandos IPC
 
@@ -44,6 +44,8 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `projects_release` | `full_name: String` | `getLatestRelease` | [`src/components/ProjectsPanel.svelte`](../../../src/components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../../../src/components/ScriptsPanel.svelte.md) | `projects:release` |
 | `projects_run` | `tab_id: String, full_name: String` | `runProject` | [`src/components/ProjectsPanel.svelte`](../../../src/components/ProjectsPanel.svelte.md) | `projects:run` |
 | `projects_state_get` | `—` | `getProjectsState` | [`src/components/ProjectsPanel.svelte`](../../../src/components/ProjectsPanel.svelte.md) | `projects:state` |
+| `projects_updates_check` | `—` | `checkProjectUpdatesOnStartup` | [`src/App.svelte`](../../../src/App.svelte.md) | `projects:updates-check`: al arrancar, si el ajuste lo permite, mira si las releases descargadas tienen versión nueva y si los clones tienen commits nuevos (`release_watch`). Solo lee y avisa. |
+| `projects_updates_download` | `tab_id: String, full_name: String` | `downloadProjectUpdate` | [`src/App.svelte`](../../../src/App.svelte.md) | `projects:updates-download`: baja los adjuntos emparejados de la release nueva de un proyecto vigilado. Solo acepta lo que encontró `projects_updates_check`; el frontend no manda URLs ni nombres de archivo. |
 
 ## Lo que expone
 
@@ -62,9 +64,15 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `GitRunResult` | estructura | — |
 | `OwnRepository` | estructura | Un repositorio de la cuenta («Mi GitHub»): lo que ve el panel más si es privado. |
 
+## Ajustes que lee
+
+Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
+
+`checkProjectUpdatesOnStartup`
+
 ## Relaciones
 
-**Usa:** [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/identity.rs`](../config/identity.rs.md), [`src-tauri/src/config/install_dir.rs`](../config/install_dir.rs.md), [`src-tauri/src/config/settings.rs`](../config/settings.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/packages/command_not_found.rs`](../packages/command_not_found.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/projects/gh_cli.rs`](gh_cli.rs.md), [`src-tauri/src/projects/gh_manage.rs`](gh_manage.rs.md), [`src-tauri/src/projects/git_local.rs`](git_local.rs.md), [`src-tauri/src/projects/github.rs`](github.rs.md), [`src-tauri/src/scripts/mod.rs`](../scripts/mod.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md)
+**Usa:** [`src-tauri/src/app/panel_commands.rs`](../app/panel_commands.rs.md), [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/identity.rs`](../config/identity.rs.md), [`src-tauri/src/config/install_dir.rs`](../config/install_dir.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/config/settings.rs`](../config/settings.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/packages/command_not_found.rs`](../packages/command_not_found.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/projects/gh_cli.rs`](gh_cli.rs.md), [`src-tauri/src/projects/gh_manage.rs`](gh_manage.rs.md), [`src-tauri/src/projects/git_local.rs`](git_local.rs.md), [`src-tauri/src/projects/github.rs`](github.rs.md), [`src-tauri/src/scripts/mod.rs`](../scripts/mod.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md)
 
 **Lo usan:** [`src-tauri/src/updater/commands.rs`](../updater/commands.rs.md)
 
@@ -73,7 +81,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 6 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - El catalogo de fabrica ancla el perfil del proyecto y conserva los creditos
-- El repositorio de actualizacion no se convierte en un anclado visible y tools si
+- El repositorio de actualizacion no se convierte en un anclado visible
 - Una etiqueta de release con caracteres raros no se sale de su carpeta
 - Una etiqueta vacia cae en latest en vez de dejar la carpeta sin nombre
 - El nombre del adjunto se reduce a su ultimo tramo
@@ -81,10 +89,10 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 
 ## Textos traducidos
 
-Usa 29 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 31 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`console.extracted` · `console.intoFolder` · `console.needsTool` · `error.folderNotInView` · `error.noTab` · `error.notInView` · `error.replNotShell` · `error.repoNotInView` · `error.writeFailed` · `projects.gitFailed` · `projects.importKnown` · `projects.importNoGithub` · `projects.importNotFound` · `projects.importNotRepo` · `projects.noDownloaded` · `projects.pinFailed` · `release.assetGone` · `release.badRedirect` · `release.httpError` · `release.stale` · `release.tooBig` · `verb.extract` · `verb.ghGrantAdmin` · `verb.ghGrantDelete` · `verb.ghLogin` · `verb.ghLogout` · `verb.gitPublish` · `verb.gitPull` · `verb.gitPush`
+`console.extracted` · `console.intoFolder` · `console.needsTool` · `error.folderNotInView` · `error.noTab` · `error.notInView` · `error.replNotShell` · `error.repoNotInView` · `error.writeFailed` · `projects.ghMissingInstall` · `projects.gitFailed` · `projects.gitMissing` · `projects.importKnown` · `projects.importNoGithub` · `projects.importNotFound` · `projects.importNotRepo` · `projects.noDownloaded` · `projects.pinFailed` · `release.assetGone` · `release.badRedirect` · `release.httpError` · `release.stale` · `release.tooBig` · `verb.extract` · `verb.ghGrantAdmin` · `verb.ghGrantDelete` · `verb.ghLogin` · `verb.ghLogout` · `verb.gitPublish` · `verb.gitPull` · `verb.gitPush`
 
 </details>

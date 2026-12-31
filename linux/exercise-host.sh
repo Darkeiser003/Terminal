@@ -50,7 +50,7 @@ probe_output() {
     fi
     tested=$((tested + 1))
     local output
-    if output="$(timeout 8 "$executable" "$@" 2>&1)" && printf '%s' "$output" | grep -Fq "$expected"; then
+    if output="$(timeout 8 "$executable" "$@" 2>&1)" && [[ "$output" == *"$expected"* ]]; then
         echo "OK: $name"
     else
         echo "ERROR: $name no produjo la respuesta esperada" >&2

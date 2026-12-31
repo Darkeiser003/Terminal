@@ -42,7 +42,11 @@ puede contarse como E2E superado.
 En Windows, el evento `wsl-distro-selector-coverage` exige que cada distro
 instalada (`wsl:<distro>`) se haya probado; su `testedIds` lleva solo las
 distros, en su orden, y las variantes de shell de cada una (`wsl:Ubuntu:sh`) van
-aparte en `shellVariantIds`, para que probarlas no descuadre la cobertura.
+aparte en `shellVariantIds`, para que probarlas no descuadre la cobertura. Si la
+pasada pide una lista (`E2E_SHELL_MATRIX_IDS`), responde solo de esas distros.
+
+Ninguna pasada queda en verde si uno de sus eventos lleva `passed: false` o si
+`main.log` tiene un error o un guardado fallido.
 
 ### 4.5 Validación cruzada: Wine, WSLg y WSL1
 

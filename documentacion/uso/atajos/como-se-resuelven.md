@@ -6,7 +6,7 @@
 
 Los atajos se resuelven en una única captura global, antes de que el textarea
 oculto de xterm reciba la tecla. Hay treinta y siete acciones configurables en
-Ajustes (`Ajustes › Atajos`); `:keys` las lista en la terminal con su tecla
+Ajustes (`Ajustes › Personalización › Atajos de teclado`); `:keys` las lista en la terminal con su tecla
 actual y `:set <atajo> <tecla>` cambia una sin abrir Ajustes. Las acciones sin valor
 se muestran como disponibles pero no secuestran ninguna tecla. Los valores se
 guardan normalizados y se comparan por `KeyboardEvent.code` cuando la tecla

@@ -4,9 +4,13 @@
     // proyectos y ajustes se añaden en las fases siguientes de la migración.
 
     import { app } from '../lib/appState.svelte';
+    import { frameBottom } from '../lib/keep-inside';
+    import BarItems from './BarItems.svelte';
+    import ControlFace from './ControlFace.svelte';
     import { environmentGroupLabel, environmentLabel, keepShownOrder } from '../lib/command-palette';
     import { includesLocalized } from '../lib/localization';
     import { panels } from '../lib/panels.svelte';
+    import { arrangeBar, isColumn } from '../lib/skin-parts';
     import type { Environment } from '../lib/types';
 
     interface Props {
@@ -141,9 +145,8 @@
     );
 
     const currentEnvironmentLabel = $derived(
-        !app.environmentsLoaded
-            ? app.t('env.detecting', 'Detectando entornos…')
-            : translateLabel(currentEnvironment?.label ?? app.activeTab?.label ?? '')
+        translateLabel(currentEnvironment?.label ?? app.activeTab?.label ?? '')
+            || (app.environmentsLoaded ? '' : app.t('env.detecting', 'Detectando entornos…'))
     );
 
     async function selectEnvironment(environment: Environment): Promise<void> {
@@ -157,17 +160,72 @@
             switchingTabId = null;
         }
     }
+
+    const centered = $derived(arrangeBar('toolbar', app.skin).center.length > 0);
+
+    /** Los textos de los botones, solo si caben: si alguno se corta, se monta
+     *  sobre otro o se sale, la barra entera pasa a iconos (`tight`). Un ancho
+     *  fijo no servía: depende del idioma, de la letra y del tema. */
+    let toolbar = $state<HTMLElement>();
+    function fitLabels(): void {
+        if (!toolbar) return;
+        toolbar.classList.remove('tight');
+        const edge = toolbar.getBoundingClientRect().right;
+        const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')].filter((button) => button.offsetParent && !button.closest('[data-part="menu"], [role="menu"], [role="listbox"]'));
+        const boxes = buttons.map((button) => button.getBoundingClientRect());
+        const crowded = toolbar.clientWidth <= 640 || boxes.some((box, index) => box.right > edge + 1 || (index > 0 && box.left < boxes[index - 1].right - 1))
+            || [...toolbar.querySelectorAll('.panel-label')].some((label) => label.scrollWidth > label.clientWidth + 1);
+        toolbar.classList.toggle('tight', crowded);
+    }
+    $effect(() => {
+        const observer = new ResizeObserver(fitLabels);
+        if (toolbar) observer.observe(toolbar);
+        return () => observer.disconnect();
+    });
+    $effect(() => {
+        void [app.skin, app.skinStyle, app.catalog, app.preferences, app.environments];
+        const frame = requestAnimationFrame(fitLabels);
+        return () => cancelAnimationFrame(frame);
+    });
+
+    /** Que la lista quepa en la ventana, esté donde esté su botón. Con la barra
+     *  en un lado (tema instalable) sale junto a ella: la
+     *  columna se desplaza y la recortaría. Va sola en su `{#if}`: Svelte borra
+     *  de su primer nodo al último, y con este fuera de sitio se llevaba también
+     *  la marca donde se pinta y la lista no volvía a abrirse. */
+    function besideBar(node: HTMLElement): { destroy(): void } | void {
+        const main = node.closest('main');
+        const side = main?.dataset.toolbar;
+        if (!main) return;
+        if (side !== 'left' && side !== 'right') {
+            // Cada lista se abre hacia el lado donde está su botón de fábrica:
+            // movido a la otra punta de la barra, se saldría de la ventana.
+            const { left, width } = node.getBoundingClientRect();
+            const shift = Math.max(4, Math.min(left, innerWidth - width - 4)) - left;
+            if (Math.abs(shift) >= 1) node.style.translate = `${shift / (Number(getComputedStyle(node).getPropertyValue('--ui-scale')) || 1)}px 0`;
+            return;
+        }
+        const from = node.parentElement!.getBoundingClientRect();
+        main.append(node);
+        const scale = Number(getComputedStyle(node).zoom) || 1;
+        const box = node.getBoundingClientRect();
+        const left = side === 'left' ? Math.min(from.right + 6, innerWidth - box.width - 4) : from.left - box.width - 6;
+        node.style.left = `${Math.max(4, left) / scale}px`;
+        node.style.top = `${Math.max(4, Math.min(from.top, frameBottom() - box.height - 4)) / scale}px`;
+        return { destroy: () => node.remove() };
+    }
 </script>
 
-<div class="toolbar">
-    <div class="toolbar-group grow">
-        {#if app.preferences?.showEnvironmentSelector !== false}<div class="env-container">
+<!-- Cada botón con su nombre de `theme-parts.json`: el orden lo pone BarItems. -->
+{#snippet control(id: string)}
+    {#if id === 'environment'}
+        {#if app.preferences?.showEnvironmentSelector !== false}<div class="env-container" data-control={id}>
             <button
                 type="button"
                 class="env-select"
                 class:open={envMenuOpen}
                 data-inventory={app.inventory ? 'detected' : 'quick'}
-                disabled={!app.environmentsLoaded || !app.activeTabId || switchingTabId !== null}
+                disabled={(!app.environmentsLoaded && app.environments.length === 0) || !app.activeTabId || switchingTabId !== null}
                 aria-haspopup="listbox"
                 aria-expanded={envMenuOpen}
                 title={app.t('toolbar.environment', 'Entorno de la pestaña activa')}
@@ -195,8 +253,12 @@
                     onmousedown={() => (envMenuOpen = false)}
                     role="presentation"
                 ></div>
+            {/if}
+            {#if envMenuOpen}
                 <div
                     class="env-menu"
+                    data-part="menu"
+                    use:besideBar
                     role="listbox"
                     aria-label={app.t('toolbar.environment', 'Entorno de la pestaña activa')}
                 >
@@ -245,15 +307,17 @@
                 </div>
             {/if}
         </div>{/if}
-
+    {:else if id === 'refresh'}
         {#if app.preferences?.showRefreshButton !== false}<button
             type="button"
+            data-control={id}
             class="icon"
             data-testid="refresh-environments"
-            data-tip={app.t('env.refresh', 'Volver a detectar entornos')}
+            aria-busy={!app.environmentsLoaded}
+            data-tip={app.environmentsLoaded ? app.t('env.refresh', 'Volver a detectar entornos') : app.t('env.detecting', 'Detectando entornos…')}
             aria-label={app.t('env.refresh', 'Volver a detectar entornos')}
             onclick={() => app.refreshEnvironments()}
-        >⟳</button>{/if}
+        ><ControlFace {id} label={app.t('env.refresh', 'Volver a detectar entornos')}>{#snippet icon()}<span class="face-icon">⟳</span>{/snippet}</ControlFace></button>{/if}
         {#if app.appInfo?.processElevated}
             <!-- Solo el escudo, junto al selector de entorno: dice de dónde
                  salen las pestañas sin meterse entre los botones de paneles
@@ -271,79 +335,87 @@
                 </svg>
             </span>
         {/if}
-        {#if app.preferences?.showEnvironmentSelector !== false && favoriteRepls.length > 0}<div class="repl-favorites">{#each favoriteRepls as environment (environment.id)}
-            <button type="button" class="repl-favorite" title={`Abrir ${environment.label}`} onclick={() => app.createTab(environment.id)}>★ {environment.label.replace(' · REPL', '')}</button>
+    {:else if id === 'favorites'}
+        {#if app.preferences?.showEnvironmentSelector !== false && favoriteRepls.length > 0}<div class="repl-favorites" data-control={id}>{#each favoriteRepls as environment (environment.id)}
+            <button type="button" class="repl-favorite" title={app.t('palette.action.openRepl', 'Abrir {name} en una pestaña nueva').replace('{name}', environment.label)} onclick={() => app.createTab(environment.id)}>★ {environment.label.replace(' · REPL', '')}</button>
         {/each}</div>{/if}
-    </div>
-
-    <div class="toolbar-group">
+    {:else if id === 'projects'}
         {#if app.preferences?.showProjectsPanel !== false}<button
             type="button"
             data-panel-toggle
+            data-control={id}
             data-testid="toolbar-projects"
             data-tip={app.t('toolbar.projects', 'Proyectos')}
             aria-label={app.t('toolbar.projects', 'Proyectos')}
+            aria-expanded={panels.isOpen('projects')}
             class:active={panels.isOpen('projects')}
             onclick={() => {
                 if (panels.toggle('projects')) onOpenProjects();
             }}
         >
-            <svg class="panel-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25a1 1 0 0 1 1-1h3.4l1.5 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z" /></svg>
-            <span class="panel-label">{app.t('toolbar.projects', 'Proyectos')}</span>
+            <ControlFace {id} label={app.t('toolbar.projects', 'Proyectos')} iconClass="panel-icon" labelClass="panel-label">
+                {#snippet icon()}<svg class="panel-icon face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25a1 1 0 0 1 1-1h3.4l1.5 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z" /></svg>{/snippet}
+            </ControlFace>
         </button>{/if}
-
+    {:else if id === 'library'}
         {#if app.preferences?.showScriptsPanel !== false}<button
             type="button"
             data-panel-toggle
+            data-control={id}
             data-testid="toolbar-library"
             data-tip={app.t('toolbar.scripts', 'Biblioteca')}
             aria-label={app.t('toolbar.scripts', 'Biblioteca')}
+            aria-expanded={panels.isOpen('scripts')}
             class:active={panels.isOpen('scripts')}
             onclick={() => {
                 if (panels.toggle('scripts')) onOpenScripts();
             }}
         >
-            <svg class="panel-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.25 2.5h8.5a.75.75 0 0 1 .75.75v10.25h-8.5a.75.75 0 0 1-.75-.75zM3.25 12.75a1 1 0 0 1 1-1h8.25M5.75 5.25h4.5M5.75 7.75h3" /></svg>
-            <span class="panel-label">{app.t('toolbar.scripts', 'Biblioteca')}</span>
+            <ControlFace {id} label={app.t('toolbar.scripts', 'Biblioteca')} iconClass="panel-icon" labelClass="panel-label">
+                {#snippet icon()}<svg class="panel-icon face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.25 2.5h8.5a.75.75 0 0 1 .75.75v10.25h-8.5a.75.75 0 0 1-.75-.75zM3.25 12.75a1 1 0 0 1 1-1h8.25M5.75 5.25h4.5M5.75 7.75h3" /></svg>{/snippet}
+            </ControlFace>
         </button>{/if}
-
+    {:else if id === 'dependencies'}
         {#if app.preferences?.showDependenciesPanel !== false}<button
             type="button"
             data-panel-toggle
+            data-control={id}
             data-testid="toolbar-dependencies"
             data-tip={app.t('toolbar.deps', 'Entorno y dependencias')}
             aria-label={app.t('toolbar.deps', 'Entorno y dependencias')}
+            aria-expanded={panels.isOpen('deps')}
             class:active={panels.isOpen('deps')}
             onclick={() => {
                 if (panels.toggle('deps')) onOpenDeps();
             }}
         >
-            <svg class="panel-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.75 13.5 4.6v6.8L8 14.25 2.5 11.4V4.6zM2.5 4.6 8 7.45l5.5-2.85M8 7.45v6.8" /></svg>
-            <span class="panel-label">{app.t('toolbar.deps', 'Entorno y dependencias')}</span>
+            <ControlFace {id} label={app.t('toolbar.deps', 'Entorno y dependencias')} iconClass="panel-icon" labelClass="panel-label">
+                {#snippet icon()}<svg class="panel-icon face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.75 13.5 4.6v6.8L8 14.25 2.5 11.4V4.6zM2.5 4.6 8 7.45l5.5-2.85M8 7.45v6.8" /></svg>{/snippet}
+            </ControlFace>
         </button>{/if}
-
-        <!-- El botón del chat de agentes ya no va aquí: está al final de la
-             fila de pestañas, con un icono (TabBar.svelte, 14-11). -->
-
+    {:else if id === 'settings'}
         <button
             type="button"
             data-panel-toggle
+            data-control={id}
             data-testid="toolbar-settings"
             data-tip={app.t('toolbar.settings', 'Ajustes')}
             aria-label={app.t('toolbar.settings', 'Ajustes')}
+            aria-expanded={panels.isOpen('settings')}
             class:active={panels.isOpen('settings')}
             onclick={() => {
                 if (panels.toggle('settings')) onOpenSettings();
             }}
         >
-            <svg class="panel-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7" /><circle cx="10.5" cy="4.5" r="1.5" /><circle cx="5.5" cy="11.5" r="1.5" /></svg>
-            <span class="panel-label">{app.t('toolbar.settings', 'Ajustes')}</span>
+            <ControlFace {id} label={app.t('toolbar.settings', 'Ajustes')} iconClass="panel-icon" labelClass="panel-label">
+                {#snippet icon()}<svg class="panel-icon face-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7" /><circle cx="10.5" cy="4.5" r="1.5" /><circle cx="5.5" cy="11.5" r="1.5" /></svg>{/snippet}
+            </ControlFace>
         </button>
-
-        <!-- Selector rápido de idioma -->
+    {:else if id === 'language'}
         {#if app.preferences?.showLanguageButton !== false}<div class="lang-container">
             <button
                 type="button"
+            data-control={id}
                 class="icon lang-btn"
                 class:active={langMenuOpen}
                 data-tip={app.t('toolbar.language', 'Cambiar idioma')}
@@ -354,12 +426,12 @@
                     langMenuOpen = !langMenuOpen;
                 }}
             >
-                <svg viewBox="0 0 16 16" aria-hidden="true" width="15" height="15">
+                <ControlFace {id} label={app.t('toolbar.language', 'Cambiar idioma')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true" width="15" height="15">
                     <path
                         d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM2.5 8a5.48 5.48 0 0 1 1.05-3.25h8.9a5.48 5.48 0 0 1 1.05 3.25 5.48 5.48 0 0 1-1.05 3.25h-8.9A5.48 5.48 0 0 1 2.5 8zM8 2.6c1.1 1.45 1.75 3.4 1.75 5.4S9.1 11.95 8 13.4C6.9 11.95 6.25 10 6.25 8S6.9 3.4 8 2.6z"
                         fill="currentColor"
                     />
-                </svg>
+                </svg>{/snippet}</ControlFace>
             </button>
 
             {#if langMenuOpen}
@@ -368,7 +440,9 @@
                     onmousedown={() => (langMenuOpen = false)}
                     role="presentation"
                 ></div>
-                <div class="lang-menu" role="menu">
+            {/if}
+            {#if langMenuOpen}
+                <div class="lang-menu" data-part="menu" role="menu" use:besideBar>
                     {#each languageOptions as item (item.id)}
                         <button
                             type="button"
@@ -387,7 +461,13 @@
                 </div>
             {/if}
         </div>{/if}
-    </div>
+    {/if}
+{/snippet}
+
+<div class="toolbar" data-part="toolbar" data-column={isColumn(app.skin?.layout.toolbar) ? '' : undefined} bind:this={toolbar}>
+    <div class="toolbar-group grow"><BarItems bar="toolbar" side="start" {control} /></div>
+    {#if centered}<div class="toolbar-group"><BarItems bar="toolbar" side="center" {control} /></div>{/if}
+    <div class="toolbar-group" class:balanced={centered}><BarItems bar="toolbar" side="end" {control} /></div>
 </div>
 
 <style>
@@ -412,16 +492,16 @@
         /* Es una fila estructural del layout, no contenido flexible. Con el
            `flex-shrink: 1` implícito, abrir un explorador con mucho contenido
            podía quitarle altura y recortar los botones por arriba y abajo. */
-        flex: 0 0 40px;
+        flex: 0 0 var(--toolbar-size, 40px);
         align-items: center;
         gap: 8px;
-        height: 40px;
-        min-height: 40px;
+        height: var(--toolbar-size, 40px);
+        min-height: var(--toolbar-size, 40px);
         padding: 0 10px;
         background: var(--surface-alt);
         border-bottom: 1px solid var(--border);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     /* El selector y las etiquetas ceden espacio al estrechar la ventana;
@@ -447,6 +527,16 @@
         overflow: visible;
     }
 
+    /* Con botones en el centro, los dos lados miden lo mismo. */
+    .toolbar-group.balanced {
+        flex: 1 1 0;
+        justify-content: flex-end;
+    }
+
+    /* El selector y los favoritos crecen en su sitio; en otro, su ancho. */
+    .toolbar-group:not(.grow) > .env-container { flex: 0 1 240px; width: auto; }
+    .toolbar-group:not(.grow) > .repl-favorites { flex: 0 1 auto; width: auto; max-width: 320px; }
+
     .env-select {
         display: flex;
         align-items: center;
@@ -461,7 +551,7 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         text-align: left;
     }
 
@@ -547,7 +637,6 @@
         padding: 5px 7px;
         border: 1px solid var(--border);
         border-radius: 4px;
-        color: var(--muted);
         background: var(--surface-alt);
     }
 
@@ -556,15 +645,16 @@
         min-width: 0;
         border: 0;
         outline: 0;
-        color: var(--text);
+        color: inherit;
+        font: inherit;
         background: transparent;
         line-height: 1.2;
     }
 
     .env-group-title {
         padding: 5px 8px 4px;
-        color: var(--muted);
-        font-size: 10px;
+        color: color-mix(in srgb, currentColor 75%, transparent);
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 700;
         letter-spacing: 0.035em;
         text-transform: uppercase;
@@ -617,7 +707,6 @@
         gap: 6px;
         min-width: 30px;
         overflow-x: auto;
-        scrollbar-width: thin;
     }
 
     .repl-favorites::-webkit-scrollbar {
@@ -663,13 +752,12 @@
     }
 
     .env-copy strong {
-        font-size: 11px;
-        font-weight: 600;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .env-copy small {
         color: var(--muted);
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .env-check {
@@ -686,34 +774,26 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         line-height: 1.2;
         white-space: nowrap;
         cursor: pointer;
     }
 
-    .toolbar-group:not(.grow) > button {
+    .toolbar-group > :global(button[data-panel-toggle]) {
         overflow: hidden;
         text-overflow: ellipsis;
     }
 
-    /* Barra estrecha (ventana pequeña o interfaz al 137 % o más): los cuatro
-       botones de panel pasan a icono en vez de quedarse en «Pro…», «Bib…», y
-       el selector de entorno recupera el sitio (antes se quedaba en «(»). El
-       título y el nombre accesible siguen siendo la etiqueta. */
-    .toolbar {
-        container-type: inline-size;
-    }
-
-    .panel-icon {
+    .toolbar :global(.panel-icon) {
         display: none;
         width: 15px;
         height: 15px;
         flex: 0 0 auto;
     }
 
-    .panel-icon :global(path),
-    .panel-icon :global(circle) {
+    .toolbar :global(.panel-icon path),
+    .toolbar :global(.panel-icon circle) {
         fill: none;
         stroke: currentColor;
         stroke-width: 1.3;
@@ -721,7 +801,7 @@
         stroke-linejoin: round;
     }
 
-    .panel-label {
+    .toolbar :global(.panel-label) {
         overflow: hidden;
         text-overflow: ellipsis;
     }
@@ -747,7 +827,7 @@
         background: var(--surface);
         box-shadow: 0 4px 12px rgb(0 0 0 / 35%);
         color: var(--text);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 400;
         white-space: nowrap;
         pointer-events: none;
@@ -763,6 +843,10 @@
         transform: none;
     }
 
+    button[data-tip].active::after {
+        content: none;
+    }
+
     button.icon[data-tip]:hover::after,
     button.icon[data-tip]:focus-visible::after {
         opacity: 1;
@@ -770,29 +854,30 @@
         transition: opacity 0.1s ease 0.2s;
     }
 
-    @container (max-width: 640px) {
-        .toolbar-group:not(.grow) > button[data-panel-toggle] {
-            display: grid;
-            place-items: center;
-            padding: 4px 7px;
-            /* Sin etiqueta no hay nada que cortar, y el aviso sale fuera. */
-            overflow: visible;
-        }
+    /* Barra sin sitio (`fitLabels`): los cuatro botones de panel pasan a icono
+       en vez de quedarse en «Pro…», «Bib…», y el selector de entorno recupera
+       el sitio. El título y el nombre accesible siguen siendo la etiqueta. */
+    .toolbar:global(.tight) > .toolbar-group > :global(button[data-panel-toggle]) {
+        display: grid;
+        place-items: center;
+        padding: 4px 7px;
+        /* Sin etiqueta no hay nada que cortar, y el aviso sale fuera. */
+        overflow: visible;
+    }
 
-        .toolbar-group:not(.grow) > button[data-panel-toggle]:hover::after,
-        .toolbar-group:not(.grow) > button[data-panel-toggle]:focus-visible::after {
-            opacity: 1;
-            visibility: visible;
-            transition: opacity 0.1s ease 0.2s;
-        }
+    .toolbar:global(.tight) > .toolbar-group > :global(button[data-panel-toggle]:hover::after),
+    .toolbar:global(.tight) > .toolbar-group > :global(button[data-panel-toggle]:focus-visible::after) {
+        opacity: 1;
+        visibility: visible;
+        transition: opacity 0.1s ease 0.2s;
+    }
 
-        .toolbar-group:not(.grow) > button[data-panel-toggle] .panel-icon {
-            display: block;
-        }
+    .toolbar:global(.tight) > .toolbar-group > :global(button[data-panel-toggle] .panel-icon) {
+        display: block;
+    }
 
-        .toolbar-group:not(.grow) > button[data-panel-toggle] .panel-label {
-            display: none;
-        }
+    .toolbar:global(.tight) > .toolbar-group > :global(button[data-panel-toggle] .panel-label) {
+        display: none;
     }
 
     button:hover {
@@ -809,6 +894,11 @@
 
     button.icon {
         padding: 4px 8px;
+    }
+
+    /* Detectando: se atenúa la flecha, no el aviso que lo dice. */
+    button.icon[aria-busy='true'] > :global(*) {
+        opacity: 0.45;
     }
 
     .lang-container {
@@ -845,7 +935,7 @@
         flex-direction: column;
         min-width: min(175px, calc(100vw / var(--ui-scale, 1) - 20px));
         max-width: calc(100vw / var(--ui-scale, 1) - 20px);
-        max-height: calc(100vh / var(--ui-scale, 1) - 40px - 6px - 10px);
+        max-height: calc(100vh / var(--ui-scale, 1) - var(--toolbar-size, 40px) - 6px - 10px);
         overflow-x: hidden;
         overflow-y: auto;
         overscroll-behavior: contain;
@@ -867,7 +957,7 @@
         background: transparent;
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         text-align: left;
         cursor: pointer;
         transition: background 0.15s ease;
@@ -884,7 +974,7 @@
     }
 
     .flag-icon {
-        font-size: 14px;
+        font-size: calc(14px * var(--letters, 1));
         line-height: 1;
     }
 
@@ -897,7 +987,7 @@
     }
 
     .check-mark {
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         color: var(--accent);
     }
 </style>

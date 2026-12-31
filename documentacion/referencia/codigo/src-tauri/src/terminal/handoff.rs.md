@@ -33,7 +33,7 @@
 > registro de la delegación de conhost, que es la parte del sistema.
 > documentacion/sistema/integracion-con-windows/ dice cómo se conecta.
 
-*Rust · 672 líneas*
+*Rust · 705 líneas*
 
 ## Lo que expone
 
@@ -49,6 +49,8 @@
 | `open_console` | función | — |
 | `wait_for_process` | función | Espera a que termine el proceso cliente y devuelve su código. |
 | `wait_for_process` | función | — |
+| `process_exe` | función | La ruta del ejecutable de un proceso vivo. |
+| `process_exe` | función | — |
 | `HandoffPipes` | estructura | Los nombres de las tuberías de un traspaso hecho por [`launch`]. |
 | `HandoffPipes::unique` | función | Nombres únicos por proceso y por traspaso. |
 | `HandoffPipes::adopt_request` | función | La petición `adopt` que le corresponde. |
@@ -61,7 +63,7 @@
 
 **Usa:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md), [`src-tauri/src/app/open_contract.rs`](../app/open_contract.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/terminal/pty.rs`](pty.rs.md), [`src-tauri/src/terminal/stream.rs`](stream.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md), [`src-tauri/src/platform/windows/handoff_server.rs`](../platform/windows/handoff_server.rs.md), [`src-tauri/src/terminal/pty.rs`](pty.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
+**Lo usan:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md), [`src-tauri/src/platform/handoff_banner.rs`](../platform/handoff_banner.rs.md), [`src-tauri/src/platform/windows/handoff_server.rs`](../platform/windows/handoff_server.rs.md), [`src-tauri/src/terminal/pty.rs`](pty.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 

@@ -15,7 +15,7 @@ lo guardado (`github::local_repository_state`), nunca de una ruta que mande el
 panel. Si una pestaña entra (`cd`) en un repositorio de GitHub que no está ni
 clonado ni importado, abajo aparece «¿Añadirlo a Proyectos?» con **Importar…**
 y **No volver a sugerir** (`dismissedRepositories`); sale solo cuando no hay
-otro aviso abajo y se apaga en **Ajustes › General › Sugerir importar
+otro aviso abajo y se apaga en **Ajustes › Aplicación › Sugerir importar
 repositorios** (`suggestRepositoryImport`). Hoy solo se importan repositorios
 con un `origin` de GitHub.
 

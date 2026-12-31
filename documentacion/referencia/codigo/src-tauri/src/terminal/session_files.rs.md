@@ -13,7 +13,7 @@
 > `bannerclear-<tab>.txt`, el indicador configurable de `clear`,
 > `help-<tab>.txt` e `init-<tab>.<ext>`.
 
-*Rust · 619 líneas*
+*Rust · 668 líneas*
 
 ## Lo que expone
 
@@ -34,17 +34,17 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`clearReprintBanner`, `showSystemBanner`, `terminalCommandMarks`
+`clearReprintBanner`, `showSystemBanner`
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/terminal/aliases.rs`](aliases.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](shell_assist.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/environments/agent_chat_history.rs`](../environments/agent_chat_history.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/terminal/aliases.rs`](aliases.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](shell_assist.rs.md)
 
 **Lo usan:** [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md), [`src-tauri/src/terminal/powershell.rs`](powershell.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md), [`src-tauri/src/updater/commands.rs`](../updater/commands.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-8 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+9 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - El historial de powershell en e2e va a la carpeta de la prueba
 - Solo se borran las sesiones de procesos que ya no existen
@@ -52,5 +52,6 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 - Sin banner el archivo no anade filas que xterm no ve
 - El banner preserva unicode incluida la ene
 - Solo se borran los temporales de la pestana indicada
+- Una distro sin los discos de windows no carga archivos de alli
 - Los repl no reciben fastfetch automatico
 - Un banner vacio no crea salida inicial

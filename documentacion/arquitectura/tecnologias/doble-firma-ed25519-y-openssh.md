@@ -25,7 +25,20 @@ también la huella, faltarían las firmas.
 
 La firma de código de Windows (Authenticode) necesita un certificado de pago.
 Una sola firma sería un único punto de fallo. Dos firmas independientes, con
-formatos distintos, cuestan poco.
+formatos y claves distintos, cuestan poco. Si las dos claves fueran la misma,
+quien la robara podría falsificar ambas: `signSshManifest` lo comprueba y se
+niega a firmar.
+
+Las claves se generan una vez, fuera del repositorio:
+
+```bash
+openssl genpkey -algorithm ed25519 -out release-signing-private.pem
+openssl pkey -in release-signing-private.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' > release-signing-public.hex
+ssh-keygen -t ed25519 -C "wterminal-release-ssh" -f .ssh/lterminal-release-signing
+```
+
+Cada copia instalada solo confía en las públicas con las que se compiló:
+cambiar una clave obliga a compilar otra vez.
 
 ### 7.5 Ventajas, futuro y curiosidades
 

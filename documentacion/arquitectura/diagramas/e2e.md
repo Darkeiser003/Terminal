@@ -7,12 +7,12 @@
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Run as scripts/run-e2e-suite.mjs
-    participant Plan as tests/e2e/suites.mjs planSuites
-    participant Sc as tests/e2e/run-scenario.mjs runSmokeScenario
+    participant Run as scripts/<br/>run-e2e-suite.mjs
+    participant Plan as tests/e2e/suites.mjs<br/>planSuites
+    participant Sc as tests/e2e/<br/>run-scenario.mjs<br/>runSmokeScenario
     participant Smoke as tests/e2e/smoke.mjs
-    participant Drv as scripts/e2e-native-driver.mjs
-    participant Inst as scripts/test-installer.mjs runInstallerTest
+    participant Drv as scripts/<br/>e2e-native-driver.mjs
+    participant Inst as scripts/<br/>test-installer.mjs<br/>runInstallerTest
     Run->>Plan: suites pedidas y repeticiones
     loop cada escenario
         Run->>Sc: env E2E_* y límite de tiempo
@@ -27,4 +27,4 @@ sequenceDiagram
 
 ---
 
-[← Build y release](tema-build-y-release.md) · [Órdenes internas y su idioma →](ordenes-internas-y-su-idioma.md)
+[← GitHub al subir un commit](github-al-subir-un-commit.md) · [Órdenes internas y su idioma →](ordenes-internas-y-su-idioma.md)

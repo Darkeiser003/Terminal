@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { writeSource } from "./lib/write-source.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const checkOnly = process.argv.includes("--check");
@@ -10,7 +11,7 @@ function readJson(relativePath) {
 }
 
 function writeJson(relativePath, value) {
-  writeFileSync(resolve(root, relativePath), `${JSON.stringify(value, null, 2)}\n`);
+  writeSource(resolve(root, relativePath), `${JSON.stringify(value, null, 2)}\n`);
 }
 
 const metadata = readJson("src-tauri/config/package-metadata.json");
@@ -166,6 +167,6 @@ let updatedCargo = cargo;
 for (const [replacement, pattern] of expectedCargo) {
   updatedCargo = updatedCargo.replace(pattern, replacement);
 }
-writeFileSync(cargoPath, updatedCargo);
+writeSource(cargoPath, updatedCargo);
 
 console.log("Metadatos del paquete sincronizados desde src-tauri/config/package-metadata.json.");

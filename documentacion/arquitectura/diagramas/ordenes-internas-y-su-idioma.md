@@ -14,8 +14,8 @@ flowchart TD
     Paleta["Paleta de comandos<br/>App.svelte runPaletteEntry"] --> Parser
     IA["Una IA: wterminal --ctl ORDEN<br/>agent_control.rs classify"] --> Parser
     Parser{"internal_commands.rs parse<br/>¿empieza por : y es una orden conocida?"}
-    Parser -- no --> Shell["Va a la shell tal cual<br/>cmd, PowerShell, bash o el REPL"]
-    Parser -- sí --> Accion{"acción"}
+    Parser -- sí --> Accion{{"acción"}}
+    Parser -- no ---> Shell["Va a la shell tal cual<br/>cmd, PowerShell, bash o el REPL"]
     Accion -- "theme, font, language, terminal, set, uiScale" --> Guardar["app.savePreferences<br/>misma validación que Ajustes"]
     Accion -- "help, alias" --> Ayuda["ayuda en la shell, generada por<br/>aliases.rs build_help_topic_text con el Translator del idioma"]
     Accion -- keys --> Atajos["listShortcuts<br/>SHORTCUT_DEFINITIONS y la tecla actual de cada uno"]

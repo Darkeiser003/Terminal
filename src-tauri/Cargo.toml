@@ -49,7 +49,7 @@ once_cell = "1"
 # mientras esperan. Ya venía como dependencia de Tauri; no añade crates.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 dirs = "6"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = "0.2"
 sysinfo = { version = "0.36.1", default-features = false, features = ["system", "disk"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 base64 = "0.23.1"
@@ -87,9 +87,11 @@ windows = { version = "0.61", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
@@ -98,6 +100,11 @@ windows = { version = "0.61", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+# Las pruebas contra el Explorador (`platform/shell_probe`) seleccionan varios
+# archivos a la vez.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = ["Win32_UI_Shell_Common"] }
 
 [profile.release]
 codegen-units = 1

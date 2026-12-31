@@ -5,6 +5,9 @@
 ## 1. Cómo se organiza
 
 Dos niveles: grupos temáticos y, dentro, un subgrupo plegable por herramienta.
+Donde se elige entre muchas (editores, frameworks, asistentes de IA, cada
+distribución de WSL), cada una se pliega aparte dentro de su apartado. Una
+explicación sale una sola vez en cada tarjeta.
 De cada herramienta se ve **o** «instalar» (si falta) **o**
 actualizar/desinstalar/ver versión (si está), nunca las dos mitades a la vez.
 Cada componente separa una descripción concisa de su finalidad de la nota
@@ -29,7 +32,7 @@ entorno:
 
 | Apartado | Qué entra | Ejemplos |
 |---|---|---|
-| Shells | Lo que abre una pestaña propia, sola o lanzando otras shells | cmd, PowerShell 7, Nushell, bash, zsh, fish; gsudo y NSudo, que abren las shells elevadas |
+| Shells | Lo que abre una pestaña propia, sola o lanzando otras shells | cmd, PowerShell 7, Nushell, Xonsh, Elvish, bash, zsh, fish; gsudo y NSudo, que abren las shells elevadas |
 | Complementos de shell | Lo que no abre nada: se carga dentro de una shell que ya tienes y cambia cómo editas, sugiere o colorea | Clink (cmd), PSReadLine (PowerShell), ble.sh (bash) |
 | Sistema y herramientas | Programas que ejecutas dentro de una shell | git, fzf, ripgrep… |
 

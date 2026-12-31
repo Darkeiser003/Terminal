@@ -19,7 +19,7 @@ sale; si no, este mismo abre la ventana con la petición como primera pestaña.
 | `wterminal adopt --input <t> --output <t> [--signal <t>] [--reference <t>] [--client-pid N] [--title T] [--cwd D]` | Traspaso de una consola (punto 5) |
 | `wterminal handoff-launch [--title T] [--cwd D] -- <programa> [args…]` | El lado del sistema en pequeño: crea una pseudoconsola, arranca el programa en ella y se la traspasa a la WTerminal abierta; sale con el código del programa |
 | `wterminal integration status [--json]` | El estado de toda la integración (lo mismo que ve Ajustes) |
-| `wterminal integration set <elemento> on\|off` | `menus`, `admin-menu`, `search` o `assoc.<ext>.<run\|open\|default>` |
+| `wterminal integration set <elemento> on\|off` | `menus`, `any-file`, `admin-menu`, `search`, `default-terminal`, `default-terminal-admin`, `assoc.<ext>.<run\|open\|default>` o `assoc-group.<grupo>.<run\|open\|default>` |
 | `wterminal integration ps-profile [--print]` | Escribe el perfil `.ps1` de WTerminal y dice dónde (o lo imprime) |
 | `wterminal --open-path <ruta>` | Lo de los menús de antes: igual que `open --cwd <ruta>` |
 | `wterminal://open?cwd=…&shell=…&title=…&window=…` | Pestaña desde una URL. **Nunca ejecuta ni eleva**: `command`, `run`, `edit` y `admin` se ignoran (puede venir de una página web) |

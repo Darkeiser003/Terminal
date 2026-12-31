@@ -7,8 +7,10 @@
 // en disco. El módulo es puro para probarlo en Node con
 // `scripts/test-frontend-logic.mjs`.
 
-/** Suficiente para buscar en un día de trabajo sin crecer sin fin. */
-export const MAX_HISTORY = 1000;
+/** Tantas como líneas de historial guarda cada pestaña (`terminalScrollback`):
+ *  con 1000 se olvidaba lo que aún se podía ver subiendo (27-12). Es el valor
+ *  de fábrica de `commandHistoryMax` (0: no recordar ninguna). */
+export const MAX_HISTORY = 10_000;
 
 /** Más larga que esto es un pegado, no una orden que se quiera repetir. */
 const MAX_COMMAND_LENGTH = 4096;

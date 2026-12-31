@@ -3,10 +3,11 @@
 //! máximo posible»).
 //!
 //! - **Quién puede:** solo los procesos que WTerminal lanza para una IA (sus
-//!   pestañas y las preguntas del chat) reciben `WTERMINAL_CTL` (la dirección,
-//!   en 127.0.0.1) y `WTERMINAL_CTL_TOKEN` (una llave aleatoria de cada
-//!   arranque). Sin la llave, nada se atiende. Con `agentControl` apagado, ni
-//!   se publica ni se atiende.
+//!   pestañas y las preguntas del chat) reciben `WTERMINAL_CTL` (la tubería, o
+//!   el socket en Linux) y `WTERMINAL_CTL_TOKEN` (una llave aleatoria de cada
+//!   arranque). Solo el propio usuario puede abrirla, no hay ningún puerto de
+//!   red, y se abre al lanzar la primera IA. Sin la llave, nada se atiende. Con
+//!   `agentControl` apagado, ni se publica ni se atiende.
 //! - **Qué pueden pedir** ([`classify`]): una orden interna (`:panes 2`,
 //!   `:shell pwsh`, `:theme …`), buscar en el catálogo (`acciones <texto>`) o
 //!   lanzar una acción de Entorno y dependencias (`accion <id>`).
@@ -20,8 +21,6 @@
 //!   lo que hizo; nunca en la pestaña de la propia IA.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -38,8 +37,8 @@ pub const ENV_ADDR: &str = "WTERMINAL_CTL";
 pub const ENV_TOKEN: &str = "WTERMINAL_CTL_TOKEN";
 /// La pestaña de la propia IA: ahí nunca se escribe.
 pub const ENV_TAB: &str = "WTERMINAL_TAB_ID";
-/// Cabecera del protocolo: una línea `WTCTL1 <llave> <pestaña o ->` y otra
-/// con la orden; la respuesta, una línea con el código y el texto.
+/// Cabecera del protocolo: una línea `WTCTL1 <llave> <pestaña o -> <orden>`; la
+/// respuesta, otra con `[hecho, "texto"]` en JSON.
 const HEADER: &str = "WTCTL1";
 /// Lo que se espera a que el usuario conteste un permiso.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(180);
@@ -56,7 +55,6 @@ pub const BLOCKED_SETTINGS: &[&str] = &[
     "agentControl",
     "aiKeyOffer",
     "startAsAdmin",
-    "terminalAdminByDefault",
     "terminalLinksConfirm",
     "offerGsudo",
 ];
@@ -66,6 +64,7 @@ struct Server {
     token: String,
 }
 
+static APP: OnceCell<AppHandle> = OnceCell::new();
 static SERVER: OnceCell<Server> = OnceCell::new();
 static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Las órdenes que esperan la respuesta de la ventana: id → por dónde llega
@@ -153,58 +152,111 @@ struct ControlEvent {
     confirm: bool,
 }
 
-/// Arranca el servidor (una vez). Con `agentControl` apagado no se arranca.
+/// La ventana que hará lo que pidan. No abre nada: eso, con la primera IA.
 pub fn start(app: AppHandle) {
-    if !crate::preferences::current().agent_control || SERVER.get().is_some() {
-        return;
+    let _ = APP.set(app);
+}
+
+fn open() -> std::io::Result<Server> {
+    let app = APP
+        .get()
+        .cloned()
+        .ok_or_else(|| std::io::Error::other("la ventana no está lista"))?;
+    let addr =
+        listen(move |line| serde_json::to_string(&answer(&app, line)).unwrap_or_default() + "\n")?;
+    log_info!(
+        "Control de las IA abierto",
+        serde_json::json!({ "addr": addr })
+    );
+    Ok(Server {
+        addr,
+        token: random_token(),
+    })
+}
+
+/// Una tubería que solo pueden abrir este usuario y SYSTEM, sin clientes remotos.
+#[cfg(windows)]
+fn listen(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> std::io::Result<String> {
+    use crate::platform::control_pipe;
+    let sid = control_pipe::current_user_sid()
+        .ok_or_else(|| std::io::Error::other("sin SID de usuario"))?;
+    let name = format!(
+        r"\\.\pipe\WTerminal.ia.{}.{}",
+        std::process::id(),
+        &random_token()[..16]
+    );
+    let sddl = control_pipe::security_sddl(&sid, crate::platform::is_process_elevated());
+    let (opened, wait) = mpsc::channel();
+    control_pipe::spawn_server(name.clone(), sddl, handler, move |_| {
+        let _ = opened.send(());
+    });
+    wait.recv_timeout(Duration::from_secs(5))
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(name)
+}
+
+#[cfg(windows)]
+fn ask(addr: &str, line: &str) -> std::io::Result<String> {
+    crate::platform::control_pipe::request(addr, line, Duration::from_secs(10))
+}
+
+/// Un socket que solo puede abrir este usuario.
+#[cfg(not(windows))]
+fn listen(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> std::io::Result<String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let path = crate::paths::temp_dir().join(format!("ia-{}.sock", &random_token()[..16]));
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let handler = std::sync::Arc::new(handler);
+    std::thread::Builder::new()
+        .name("agent-control".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let handler = std::sync::Arc::clone(&handler);
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    if BufReader::new((&stream).take(8_192))
+                        .read_line(&mut line)
+                        .is_ok()
+                    {
+                        let _ = (&stream).write_all(handler(line.trim_end()).as_bytes());
+                    }
+                });
+            }
+        })?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(not(windows))]
+fn ask(addr: &str, line: &str) -> std::io::Result<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(addr)?;
+    stream.set_read_timeout(Some(REPLY_TIMEOUT + Duration::from_secs(10)))?;
+    stream.write_all(format!("{line}\n").as_bytes())?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    Ok(reply)
+}
+
+/// Las variables para un proceso de IA que lanza WTerminal (`tab`: su
+/// pestaña, si tiene). Abre el control la primera vez. Vacío si está apagado o
+/// no se pudo abrir.
+pub fn spawn_env(tab: Option<&str>) -> Vec<(String, String)> {
+    if !crate::preferences::current().agent_control {
+        return Vec::new();
     }
-    let listener = match TcpListener::bind("127.0.0.1:0") {
-        Ok(listener) => listener,
+    let server = match SERVER.get_or_try_init(open) {
+        Ok(server) => server,
         Err(error) => {
             log_warn!(
                 "No se pudo abrir el control de las IA",
                 serde_json::json!({ "error": error.to_string() })
             );
-            return;
+            return Vec::new();
         }
     };
-    let Ok(addr) = listener.local_addr() else {
-        return;
-    };
-    let token = random_token();
-    if SERVER
-        .set(Server {
-            addr: addr.to_string(),
-            token,
-        })
-        .is_err()
-    {
-        return;
-    }
-    log_info!(
-        "Control de las IA abierto",
-        serde_json::json!({ "addr": addr.to_string() })
-    );
-    std::thread::Builder::new()
-        .name("agent-control".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let app = app.clone();
-                std::thread::spawn(move || handle(stream, app));
-            }
-        })
-        .ok();
-}
-
-/// Las variables para un proceso de IA que lanza WTerminal (`tab`: su
-/// pestaña, si tiene). Vacío con el control apagado o sin servidor.
-pub fn spawn_env(tab: Option<&str>) -> Vec<(String, String)> {
-    let Some(server) = SERVER.get() else {
-        return Vec::new();
-    };
-    if !crate::preferences::current().agent_control {
-        return Vec::new();
-    }
     let mut vars = vec![
         (ENV_ADDR.to_string(), server.addr.clone()),
         (ENV_TOKEN.to_string(), server.token.clone()),
@@ -223,24 +275,11 @@ pub fn agent_control_reply(id: u64, ok: bool, text: String) {
     }
 }
 
-fn handle(stream: TcpStream, app: AppHandle) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let mut reader = BufReader::new(stream.take(8_192));
-    let mut header = String::new();
-    let mut command = String::new();
-    if reader.read_line(&mut header).is_err() || reader.read_line(&mut command).is_err() {
-        return;
-    }
-    let mut stream = reader.into_inner().into_inner();
-    let (ok, text) = answer(&app, header.trim(), command.trim());
-    let _ = stream.write_all(format!("{}\n{text}\n", if ok { 0 } else { 1 }).as_bytes());
-}
-
-fn answer(app: &AppHandle, header: &str, command: &str) -> (bool, String) {
+fn answer(app: &AppHandle, line: &str) -> (bool, String) {
     let Some(server) = SERVER.get() else {
         return (false, "El control está apagado.".into());
     };
-    let mut parts = header.split_whitespace();
+    let mut parts = line.trim().splitn(4, ' ');
     if parts.next() != Some(HEADER) || !same_token(parts.next().unwrap_or(""), &server.token) {
         log_warn!("Control de las IA: llave incorrecta");
         return (false, "Llave incorrecta.".into());
@@ -252,6 +291,7 @@ fn answer(app: &AppHandle, header: &str, command: &str) -> (bool, String) {
         );
     }
     let agent_tab = parts.next().filter(|tab| *tab != "-").map(str::to_string);
+    let command = parts.next().unwrap_or("").trim();
     let request = match classify(command) {
         Ok(request) => request,
         Err(reason) => return (false, reason),
@@ -358,21 +398,18 @@ pub fn run_cli(args: &[String]) -> i32 {
         return 2;
     };
     let tab = std::env::var(ENV_TAB).unwrap_or_else(|_| "-".to_string());
-    let reply = (|| -> std::io::Result<String> {
-        let mut stream = TcpStream::connect(addr.as_str())?;
-        stream.set_read_timeout(Some(REPLY_TIMEOUT + Duration::from_secs(10)))?;
-        stream.write_all(format!("{HEADER} {token} {tab}\n{command}\n").as_bytes())?;
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply)?;
-        Ok(reply)
-    })();
+    // Una sola línea: con un salto, lo de detrás se perdería sin avisar.
+    if command.contains(['\n', '\r']) {
+        eprintln!("La orden tiene que ser una sola línea corta.");
+        return 1;
+    }
+    let reply = ask(&addr, &format!("{HEADER} {token} {tab} {command}")).and_then(|reply| {
+        serde_json::from_str::<(bool, String)>(&reply).map_err(std::io::Error::other)
+    });
     match reply {
-        Ok(reply) => {
-            let (code, text) = reply.split_once('\n').unwrap_or(("1", reply.as_str()));
-            let mut out = std::io::stdout();
-            let _ = out.write_all(text.as_bytes());
-            let _ = out.flush();
-            code.trim().parse().unwrap_or(1)
+        Ok((ok, text)) => {
+            println!("{text}");
+            i32::from(!ok)
         }
         Err(error) => {
             eprintln!("No se pudo hablar con WTerminal: {error}");
@@ -432,6 +469,21 @@ mod tests {
         );
         assert!(classify(":panes 2\n:panes 3").is_err());
         assert!(classify("").is_err());
+    }
+
+    #[test]
+    fn una_orden_va_y_vuelve_sin_abrir_ningun_puerto() {
+        let addr = listen(|line| {
+            serde_json::to_string(&(true, format!("{line}\nsegunda línea"))).unwrap() + "\n"
+        })
+        .unwrap();
+        assert!(addr.contains("ia"), "{addr}");
+        assert!(addr.parse::<std::net::SocketAddr>().is_err(), "{addr}");
+        let reply = ask(&addr, "WTCTL1 llave - :panes 2").unwrap();
+        assert_eq!(
+            serde_json::from_str::<(bool, String)>(&reply).unwrap(),
+            (true, "WTCTL1 llave - :panes 2\nsegunda línea".to_string())
+        );
     }
 
     #[test]

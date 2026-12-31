@@ -216,11 +216,20 @@ fn header_lines(notice: &Notice) -> Vec<Line> {
             format!("│ {}", ellipsize(&notice.command_preview, interior)),
         ),
     ];
+    // La nota explica la acción: entera, en las líneas que haga falta.
     if let Some(note) = &notice.note {
-        lines.push(line(
-            Tone::Muted,
-            format!("│ {}", ellipsize(note, interior)),
-        ));
+        let mut row = String::new();
+        for word in flatten_text(note).split(' ') {
+            if !row.is_empty() && row.chars().count() + 1 + word.chars().count() > interior {
+                lines.push(line(Tone::Muted, format!("│ {row}")));
+                row.clear();
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            row.push_str(word);
+        }
+        lines.push(line(Tone::Muted, format!("│ {row}")));
     }
     lines.push(line(Tone::Frame, bottom_rule()));
     lines
@@ -390,15 +399,28 @@ fn cmd_file_echo(line: &Line) -> String {
 /// con el que arrancó: `claude` recién instalado «no se reconocía». Al cerrar
 /// cada acción se añaden a la sesión las carpetas nuevas del PATH de máquina y
 /// de usuario, sin quitar ni reordenar nada (las de WTerminal siguen delante).
-const PATH_REFRESH_PS: &str = "$wtPath = $env:Path.TrimEnd(';'); foreach ($wtEntry in ([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')).Split(';')) { if ($wtEntry -and ($wtPath.Split(';') -notcontains $wtEntry)) { $wtPath += ';' + $wtEntry } }";
+///
+/// Las nuevas van delante de `…\Microsoft\WindowsApps`, no al final (20-12):
+/// ahí están los accesos de la Microsoft Store (`python.exe`, `python3.exe`),
+/// que con Python recién instalado le ganaban y decían «no se encontró
+/// Python» (la instalación real: 68 frameworks de Python fallaron así).
+const PATH_REFRESH_PS: &str = "$wtList = New-Object System.Collections.Generic.List[string]; foreach ($wtEntry in $env:Path.Split(';')) { if ($wtEntry) { $wtList.Add($wtEntry) } }; $wtNew = New-Object System.Collections.Generic.List[string]; foreach ($wtEntry in ([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')).Split(';')) { if ($wtEntry -and ($wtList -notcontains $wtEntry) -and ($wtNew -notcontains $wtEntry)) { $wtNew.Add($wtEntry) } }; $wtAt = $wtList.Count; for ($wtI = 0; $wtI -lt $wtList.Count; $wtI++) { if ($wtList[$wtI].TrimEnd('\\') -like '*\\Microsoft\\WindowsApps') { $wtAt = $wtI; break } }; $wtList.InsertRange($wtAt, $wtNew); $wtPath = $wtList -join ';'";
+
+/// Las variables de usuario y de máquina que la sesión aún no tiene, como
+/// `NOMBRE=valor` en `$wtVars`. Solo las nuevas: nunca pisa una que ya
+/// exista. 20-12, instalación real: el instalador de Swift pone
+/// `MIMALLOC_DISABLE_REDIRECT=1` en el usuario y, sin ella, `swift` y su
+/// `clang` no arrancan (0xC0000142); la pestaña no la veía y «Ver versión»
+/// fallaba. Sin `^`, `|` ni comillas dobles: va dentro de un `for /f` de cmd.
+const NEW_VARIABLES_PS: &str = "$wtVars = foreach ($wtScope in 'Machine', 'User') { foreach ($wtVar in [Environment]::GetEnvironmentVariables($wtScope).GetEnumerator()) { $wtName = [string]$wtVar.Key; $wtValue = [Environment]::ExpandEnvironmentVariables([string]$wtVar.Value); if ($wtName -ne 'Path' -and $wtName -notmatch '\\W' -and $wtValue -and $wtValue -notmatch '[\\r\\n]' -and -not $wtValue.Contains([char]34) -and -not (Test-Path -LiteralPath ('Env:' + $wtName))) { $wtName + '=' + $wtValue } } }";
 
 /// La misma actualización para cmd: PowerShell calcula el PATH nuevo y `set`
-/// lo aplica en la sesión. La ruta va sin comillas a propósito: en `for /f`
+/// lo aplica en la sesión; detrás, las variables nuevas (`NEW_VARIABLES_PS`). La ruta va sin comillas a propósito: en `for /f`
 /// una orden que empieza por comillas pierde las suyas (y `%SystemRoot%` no
 /// lleva espacios). `percent` es `%` en la línea tecleada y `%%` en un .cmd.
 fn cmd_path_refresh(percent: &str) -> String {
     format!(
-        r#"for /f "usebackq delims=" {percent}W in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "{PATH_REFRESH_PS}; $wtPath"`) do @set "PATH={percent}W""#
+        r#"for /f "usebackq tokens=1* delims==" {percent}W in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "{PATH_REFRESH_PS}; {NEW_VARIABLES_PS}; 'PATH=' + $wtPath; $wtVars"`) do @set "{percent}W={percent}X""#
     )
 }
 
@@ -505,6 +527,12 @@ fn cmd_framed(
 /// que en cmd. `[char]27` y no `` `e ``: Windows PowerShell 5.1 no lo conoce.
 const PS_ERASE_TYPED_LINE: &str = "Write-Host -NoNewline \"$([char]27)[1A$([char]27)[2K\"";
 
+/// Delante de una acción de la cola de instalaciones: sus preguntas («¿Moverlo a
+/// la carpeta propia?») se contestan solas con la respuesta de fábrica, que es
+/// no. La quita [`powershell_statements`] al acabar, para que en la pestaña se
+/// pueda seguir preguntando.
+pub const PS_NO_QUESTIONS: &str = "function global:Read-Host { '' }; ";
+
 /// Las sentencias de una acción en PowerShell, en orden: cabecera, la orden,
 /// el veredicto con `$?` y `$LASTEXITCODE`, el PATH nuevo, el cierre y la
 /// pausa. Se encadenan con `;` en una línea o van una por línea en un archivo.
@@ -519,14 +547,19 @@ fn powershell_statements(
     let mut parts: Vec<String> = vec!["Write-Host ''".to_string()];
     parts.extend(header_lines(notice).iter().map(powershell_echo));
     parts.push("Write-Host ''".to_string());
+    // Con Ctrl+C no se llega al veredicto: que no quede por bueno.
+    parts.push(format!("$global:{PS_ACTION_CODE_VAR} = 130"));
     parts.push(format!("$global:LASTEXITCODE = 0; {command}"));
     parts.push("$wstermOk = $?  -and ($LASTEXITCODE -eq 0)".to_string());
+    if command.contains(PS_NO_QUESTIONS) {
+        parts.push("Remove-Item Function:Read-Host -ErrorAction SilentlyContinue".to_string());
+    }
     // El pie y la pausa dejan `$?` en verdadero: el prompt (marca `D`)
     // toma de aquí cómo acabó la orden de verdad.
     parts.push(format!(
         "$global:{PS_ACTION_CODE_VAR} = if ($wstermOk) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }}"
     ));
-    parts.push(format!("{PATH_REFRESH_PS}; $env:Path = $wtPath"));
+    parts.push(format!("{PATH_REFRESH_PS}; $env:Path = $wtPath; {NEW_VARIABLES_PS}; foreach ($wtLine in $wtVars) {{ $wtPair = $wtLine.Split([char]61, 2); Set-Item -LiteralPath ('Env:' + $wtPair[0]) -Value $wtPair[1] }}"));
     parts.push("Write-Host ''".to_string());
     let bien = ok
         .iter()
@@ -708,27 +741,27 @@ fn sh_framed(
 /// comando, no un mensaje fijo: decir "completado" después de que winget haya
 /// fallado sería peor que no decir nada.
 ///
-/// `transport` dice si la shell ve la carpeta de sesión del equipo: en Docker,
-/// ADB o Wine no la ve y la acción se teclea entera, encadenada en una línea.
+/// `env` dice si la shell ve la carpeta de sesión del equipo: en Docker, ADB,
+/// Wine o una distro de WSL sin los discos de Windows no la ve y la acción se teclea entera, encadenada en una línea.
 pub fn decorate(
     command: &str,
     notice: &Notice,
-    kind: ShellKind,
-    transport: Transport,
+    env: &crate::environments::Environment,
     pause: bool,
     t: &Translator,
 ) -> String {
     // Las pruebas de unidad no escriben en la carpeta de sesión real.
-    let frame_dir = if cfg!(test) || !uses_session_files(kind, transport) {
-        None
-    } else {
-        crate::session_files::dir()
-    };
+    let frame_dir =
+        if cfg!(test) || !env.loads_host_files() || !uses_session_files(env.kind, env.transport) {
+            None
+        } else {
+            crate::session_files::dir()
+        };
     decorate_via(
         command,
         notice,
-        kind,
-        transport,
+        env.kind,
+        env.transport,
         pause,
         t,
         frame_dir.as_deref(),
@@ -859,7 +892,11 @@ mod tests {
         pause: bool,
         t: &Translator,
     ) -> String {
-        super::decorate(command, notice, kind, Transport::Native, pause, t)
+        let env = crate::environments::Environment {
+            kind,
+            ..Default::default()
+        };
+        super::decorate(command, notice, &env, pause, t)
     }
 
     #[test]
@@ -1063,6 +1100,20 @@ mod tests {
         let notice = aviso().note(Some("Requiere reiniciar Windows.".to_string()));
         let salida = decorate("x", &notice, ShellKind::Bash, false, &t());
         assert!(salida.contains("Requiere reiniciar Windows."));
+        // Una explicación larga sale entera y ninguna línea se sale de la caja.
+        let larga =
+            "Encadena WinGet, Microsoft Store, Chocolatey y Scoop; lo que no está se salta. "
+                .repeat(3);
+        let filas = header_lines(&aviso().note(Some(larga.clone())));
+        assert!(filas
+            .iter()
+            .all(|fila| fila.text.chars().count() <= RULE_WIDTH));
+        let texto = filas
+            .iter()
+            .map(|fila| fila.text.trim_start_matches("│ "))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(texto.contains(larga.trim()));
         // Y una nota vacía no deja una línea en blanco dentro de la caja.
         let sin = aviso().note(Some(String::new()));
         assert!(sin.note.is_none());
@@ -1571,6 +1622,28 @@ mod tests {
         assert!(bien.contains("CODE=0 VAR=queda"), "{bien}");
         let mal = run("(exit 3)");
         assert!(mal.contains("CODE=3") && mal.contains("✘"), "{mal}");
+    }
+
+    /// En la cola de instalaciones nadie contesta: ni pausa ni preguntas, y al
+    /// acabar la pestaña vuelve a poder preguntar.
+    #[test]
+    fn una_accion_de_la_cola_no_pregunta_ni_espera() {
+        let command = format!("{PS_NO_QUESTIONS}$x = Read-Host '¿Moverlo?'");
+        let queued = decorate(&command, &aviso(), ShellKind::Powershell, false, &t());
+        assert!(!queued.contains("$null = Read-Host"), "{queued}");
+        let (asks, restores) = (
+            queued.find("¿Moverlo?"),
+            queued.find("Remove-Item Function:Read-Host"),
+        );
+        assert!(asks < restores, "{queued}");
+        let single = decorate(
+            "winget install x",
+            &aviso(),
+            ShellKind::Powershell,
+            true,
+            &t(),
+        );
+        assert!(single.contains("$null = Read-Host") && !single.contains("Remove-Item Function:"));
     }
 
     #[test]

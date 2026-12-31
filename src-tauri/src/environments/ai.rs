@@ -183,13 +183,17 @@ pub fn total_memory_gb() -> Option<f32> {
         let mut system = sysinfo::System::new();
         system.refresh_memory();
         let bytes = system.total_memory();
-        (bytes > 0).then(|| bytes as f32 / (1024.0 * 1024.0 * 1024.0))
+        (bytes > 0).then_some(bytes as f32 / (1024.0 * 1024.0 * 1024.0))
     })
 }
 
 /// Texto de requisitos que acompaña a cada modelo en el panel, comparado con
 /// la memoria de este equipo cuando se conoce.
-pub fn requirements_hint(model: &OllamaModel, total_gb: Option<f32>) -> String {
+pub fn requirements_hint(
+    model: &OllamaModel,
+    total_gb: Option<f32>,
+    t: &crate::i18n::Translator,
+) -> String {
     let (low, high) = model.download_gb;
     let download = if (high - low).abs() < f32::EPSILON {
         format!("{high:.1} GB")
@@ -199,19 +203,26 @@ pub fn requirements_hint(model: &OllamaModel, total_gb: Option<f32>) -> String {
     .replace(".0 GB", " GB")
     .replace(".0–", "–");
     let needed = required_memory_gb(model);
-    let verdict = match total_gb {
-        Some(total) if total + 0.5 < needed as f32 => format!(
-            " Este equipo tiene {total:.0} GB de RAM: no cabe entero en memoria y, sin una GPU con suficiente VRAM, irá muy lento o no arrancará."
-        ),
-        Some(total) if total < needed as f32 + 4.0 => format!(
-            " Este equipo tiene {total:.0} GB de RAM: cabe justo; cierra otras aplicaciones mientras lo usas."
-        ),
-        Some(total) => format!(" Este equipo tiene {total:.0} GB de RAM: cabe con margen."),
-        None => String::new(),
+    let requirements = t.tp(
+        "ai.requirements",
+        &[("download", download), ("needed", needed.to_string())],
+        "Descarga ≈ {download}. Necesita ≈ {needed} GB de memoria libre (RAM, o VRAM de la GPU para que responda rápido).",
+    );
+    let Some(total) = total_gb else {
+        return requirements;
     };
-    format!(
-        "Descarga ≈ {download}. Necesita ≈ {needed} GB de memoria libre (RAM, o VRAM de la GPU para que responda rápido).{verdict}"
-    )
+    let (key, fallback) = if total + 0.5 < needed as f32 {
+        ("ai.requirementsTooBig", "Este equipo tiene {total} GB de RAM: no cabe entero en memoria y, sin una GPU con suficiente VRAM, irá muy lento o no arrancará.")
+    } else if total < needed as f32 + 4.0 {
+        ("ai.requirementsTight", "Este equipo tiene {total} GB de RAM: cabe justo; cierra otras aplicaciones mientras lo usas.")
+    } else {
+        (
+            "ai.requirementsFits",
+            "Este equipo tiene {total} GB de RAM: cabe con margen.",
+        )
+    };
+    let verdict = t.tp(key, &[("total", format!("{total:.0}"))], fallback);
+    format!("{requirements} {verdict}")
 }
 
 /// Para qué sirve el modelo (la «descripción» del panel; los requisitos van
@@ -410,20 +421,21 @@ mod tests {
             .find(|model| model.tag == "qwen3.8:27b")
             .unwrap();
         assert_eq!(required_memory_gb(qwen), 20);
-        let poca = requirements_hint(qwen, Some(16.0));
+        let t = crate::i18n::Translator::new("es");
+        let poca = requirements_hint(qwen, Some(16.0), &t);
         assert!(
             poca.contains("Descarga ≈ 18 GB")
                 && poca.contains("≈ 20 GB")
                 && poca.contains("no cabe"),
             "{poca}"
         );
-        assert!(requirements_hint(qwen, Some(22.0)).contains("cabe justo"));
-        assert!(requirements_hint(qwen, Some(64.0)).contains("cabe con margen"));
+        assert!(requirements_hint(qwen, Some(22.0), &t).contains("cabe justo"));
+        assert!(requirements_hint(qwen, Some(64.0), &t).contains("cabe con margen"));
         let rango = OLLAMA_MODELS
             .iter()
             .find(|model| model.tag == "qwen3.5:9b")
             .unwrap();
-        assert!(requirements_hint(rango, None).contains("Descarga ≈ 6.6–7.6 GB"));
+        assert!(requirements_hint(rango, None, &t).contains("Descarga ≈ 6.6–7.6 GB"));
     }
 
     #[test]

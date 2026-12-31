@@ -6,7 +6,7 @@
 
 En Windows, WTerminal arranca **sin** permisos de administrador y no escribe
 por su cuenta la marca de compatibilidad `RUNASADMIN`. Quien los necesite tiene
-en Ajustes → Comportamiento → Permisos de administrador «Reiniciar como
+en Ajustes → Sistema → Permisos de administrador «Reiniciar como
 administrador», «Reiniciar sin permisos de administrador» y una sola elección
 «Al abrir WTerminal»: sin permisos (de fábrica), «Iniciar siempre como
 administrador» (lo pide WTerminal) o la marca de Windows en WTerminal.exe; el

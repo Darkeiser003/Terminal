@@ -14,11 +14,15 @@
 // no es un aviso sino una pregunta que la IA espera, y apagarla sería
 // conceder o negar sin preguntar.
 
+import type { SettingsTabId } from './settings-tabs';
+
 export type NoticeKey =
     | 'offerShellAssist'
     | 'checkPackageUpdatesOnStartup'
+    | 'checkProjectUpdatesOnStartup'
     | 'checkUpdatesOnStartup'
     | 'suggestMissingTools'
+    | 'checkWslVirtualization'
     | 'agentChatAdvisor'
     | 'aiKeyOffer'
     | 'offerPortableProfile'
@@ -28,7 +32,9 @@ export type NoticeKey =
     | 'offerGsudo'
     | 'showTerminalOnlyGuide'
     | 'showFirstSteps'
-    | 'commandDoneOtherTab';
+    | 'commandDoneOtherTab'
+    | 'pasteWarning'
+    | 'closeWarning';
 
 export interface NoticeSetting {
     key: NoticeKey;
@@ -36,7 +42,7 @@ export interface NoticeSetting {
     id: string;
     label: string;
     /** La pestaña de Ajustes donde está su casilla. */
-    section: 'terminal' | 'behavior';
+    section: SettingsTabId;
     /** El `data-testid` de su casilla. */
     target: string;
     /** Adónde llevar si la casilla no se ve (depende de otro ajuste). */
@@ -57,9 +63,16 @@ export const NOTICE_SETTINGS: readonly NoticeSetting[] = [
     {
         key: 'checkPackageUpdatesOnStartup',
         id: 'packageUpdates',
-        label: 'Actualizaciones de las aplicaciones (WinGet o el gestor del sistema)',
+        label: 'Actualizaciones de los programas (todos los orígenes)',
         section: 'behavior',
         target: 'settings-check-package-updates-on-startup',
+    },
+    {
+        key: 'checkProjectUpdatesOnStartup',
+        id: 'projectUpdates',
+        label: 'Versiones nuevas de tus proyectos de GitHub (releases y clones)',
+        section: 'behavior',
+        target: 'settings-check-project-updates-on-startup',
     },
     {
         key: 'checkUpdatesOnStartup',
@@ -79,28 +92,36 @@ export const NOTICE_SETTINGS: readonly NoticeSetting[] = [
         key: 'agentChatAdvisor',
         id: 'agentAdvice',
         label: 'Preguntar a la IA cuando falla una orden',
-        section: 'terminal',
+        section: 'ai',
         target: 'settings-agent-chat-advisor',
+    },
+    {
+        key: 'checkWslVirtualization',
+        id: 'wslVirtualization',
+        label: 'Algo impide virtualizar al abrir WSL',
+        section: 'environments',
+        target: 'settings-check-wsl-virtualization',
+        windowsOnly: true,
     },
     {
         key: 'aiKeyOffer',
         id: 'aiKey',
         label: 'Una IA pide su clave de API',
-        section: 'terminal',
+        section: 'ai',
         target: 'settings-ai-key-offer',
     },
     {
         key: 'offerPortableProfile',
         id: 'portableProfile',
         label: 'No tienes ningún perfil portable guardado',
-        section: 'behavior',
+        section: 'profiles',
         target: 'settings-offer-portable-profile',
     },
     {
         key: 'offerProfileUpdate',
         id: 'profileUpdate',
         label: 'Guardar los ajustes cambiados en tu perfil',
-        section: 'behavior',
+        section: 'profiles',
         target: 'settings-offer-profile-update',
     },
     {
@@ -121,7 +142,7 @@ export const NOTICE_SETTINGS: readonly NoticeSetting[] = [
         key: 'offerGsudo',
         id: 'gsudo',
         label: 'gsudo para abrir las pestañas de NSudo',
-        section: 'behavior',
+        section: 'system',
         target: 'settings-offer-gsudo',
         windowsOnly: true,
     },
@@ -129,7 +150,7 @@ export const NOTICE_SETTINGS: readonly NoticeSetting[] = [
         key: 'showTerminalOnlyGuide',
         id: 'terminalOnlyGuide',
         label: 'Guía del modo de pantalla limpia',
-        section: 'behavior',
+        section: 'appearance',
         target: 'settings-terminal-only-guide',
     },
     {
@@ -138,6 +159,20 @@ export const NOTICE_SETTINGS: readonly NoticeSetting[] = [
         label: 'Terminó la orden larga de otra pestaña',
         section: 'terminal',
         target: 'settings-command-done-other-tab',
+    },
+    {
+        key: 'pasteWarning',
+        id: 'paste',
+        label: 'Vas a pegar varias líneas',
+        section: 'terminal',
+        target: 'settings-paste-warning',
+    },
+    {
+        key: 'closeWarning',
+        id: 'close',
+        label: 'Vas a cerrar con órdenes en marcha',
+        section: 'terminal',
+        target: 'settings-close-warning',
     },
     {
         key: 'showFirstSteps',
@@ -151,11 +186,12 @@ export const NOTICE_SETTINGS: readonly NoticeSetting[] = [
 /** Lo que algunos avisos recuerdan en el navegador al pulsar «Ahora no». */
 export const DISMISSED_UPDATE_KEY = 'lterminal.dismissed-update-version';
 export const DISMISSED_PACKAGE_UPDATE_KEY = 'lterminal.dismissed-package-update';
+export const DISMISSED_PROJECT_UPDATE_KEY = 'lterminal.dismissed-project-update';
 
 /** Todos los avisos encendidos otra vez, y lo que se dejó «para luego»
  *  olvidado. Devuelve el cambio de ajustes que hay que guardar. */
 export function restoreAllNotices(): Partial<Record<NoticeKey, boolean>> {
-    for (const key of [DISMISSED_UPDATE_KEY, DISMISSED_PACKAGE_UPDATE_KEY]) {
+    for (const key of [DISMISSED_UPDATE_KEY, DISMISSED_PACKAGE_UPDATE_KEY, DISMISSED_PROJECT_UPDATE_KEY]) {
         try {
             localStorage.removeItem(key);
         } catch {

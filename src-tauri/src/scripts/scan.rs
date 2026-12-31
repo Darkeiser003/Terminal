@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::types::{
-    interpreter_for_ext, resource_type_for_ext, script_type_for_ext, FileCategory, ScriptType,
-};
+use super::types::{interpreter_for_ext, FileTypes, ScriptType, BINARIES, EXT_INTERPRETERS};
 
 pub const MAX_HERE_SCRIPTS: usize = 300;
 pub const DEFAULT_HERE_DEPTH: u32 = 2;
@@ -44,20 +42,6 @@ const HERE_IGNORED_DIRS: &[&str] = &[
     ".gemini", ".antigravity", ".vscode", ".idea", ".vs",
     ".cargo", ".rustup", ".docker", ".kube", ".m2", ".gradle", ".nuget",
     ".npm", ".pip", ".local", ".config",
-];
-
-/// Tipos que en un proyecto cualquiera son casi siempre código fuente, no algo
-/// que se quiera lanzar. Para ofrecerlos en «Aquí» tienen que dar alguna señal
-/// de que son ejecutables.
-const RUNTIME_SCRIPT_TYPES: &[ScriptType] = &[
-    ScriptType::Node,
-    ScriptType::Python,
-    ScriptType::Ruby,
-    ScriptType::Php,
-    ScriptType::Perl,
-    ScriptType::Lua,
-    ScriptType::Rscript,
-    ScriptType::Groovy,
 ];
 
 /// Carpetas cuyo nombre ya dice que lo que hay dentro son herramientas.
@@ -107,12 +91,14 @@ pub struct ScriptEntry {
     pub ext: String,
     #[serde(rename = "type")]
     pub kind: ScriptType,
-    pub category: FileCategory,
+    /// La casilla de «Tipos de archivo» a la que pertenece.
+    pub category: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interpreter: Option<String>,
     pub runnable: bool,
+    /// Se abre con la aplicación del sistema; hay archivos que hacen las dos
+    /// cosas.
     pub openable: bool,
-    pub instruction: &'static str,
     pub path: String,
     /// Subcarpeta relativa a la raíz escaneada: es lo que permite agrupar el
     /// panel por carpetas en vez de volcar una lista plana enorme.
@@ -164,7 +150,8 @@ pub enum Scope {
 
 struct Walk<'a> {
     scope: Scope,
-    categories: &'a [FileCategory],
+    types: &'a FileTypes,
+    wanted: &'a [String],
     max_results: usize,
     max_directories: usize,
     deadline: Option<Instant>,
@@ -320,17 +307,16 @@ fn is_executable_file(_path: &Path) -> bool {
     false
 }
 
-/// En «Aquí», un script de runtime solo se ofrece si parece pensado para
-/// lanzarse: trae shebang, tiene el bit de ejecución, está declarado en
-/// `package.json` o vive en una carpeta de herramientas.
-fn has_runtime_script_intent(
+/// En «Aquí», el código fuente solo se ofrece si parece pensado para lanzarse:
+/// trae shebang, tiene el bit de ejecución, está declarado en `package.json` o
+/// vive en una carpeta de herramientas.
+fn has_run_intent(
     full: &Path,
     root: &Path,
-    kind: ScriptType,
     has_shebang: bool,
     declared_bins: &HashSet<String>,
 ) -> bool {
-    if !RUNTIME_SCRIPT_TYPES.contains(&kind) || has_shebang || is_executable_file(full) {
+    if has_shebang || is_executable_file(full) {
         return true;
     }
     if declared_bins.contains(&normalized_key(full)) {
@@ -366,53 +352,88 @@ fn extension_of(name: &str) -> String {
     }
 }
 
+/// Si el archivo empieza por `#!`, sea cual sea su intérprete.
+fn starts_with_shebang(full: &Path) -> bool {
+    let mut start = [0u8; 2];
+    std::fs::File::open(full)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| &start == b"#!")
+}
+
+/// Lo que es un archivo, sin saber aún de qué carpeta sale.
 struct Descriptor {
-    kind: ScriptType,
-    interpreter: Option<String>,
+    entry: ScriptEntry,
+    is_source: bool,
     has_shebang: bool,
 }
 
-fn describe(full: &Path, name: &str, ext: &str, categories: &[FileCategory]) -> Option<Descriptor> {
-    let declared = script_type_for_ext(ext);
-    // Solo los scripts ejecutables necesitan leer los primeros bytes para que
-    // el shebang pueda corregir el intérprete de la extensión. Abrir también
-    // cada imagen, JSON, SQL o vídeo era I/O innecesario en carpetas grandes.
-    // Los archivos sin extensión sí dependen exclusivamente del shebang.
-    let shebang = match declared {
-        Some(kind) if kind.runnable() => read_shebang(full),
-        Some(_) => None,
-        None if ext.is_empty() => read_shebang(full),
-        None => None,
+/// `None` si el panel no conoce ese archivo o su casilla no está en `wanted`
+/// (sin `wanted`, valen todas).
+fn describe(
+    full: &Path,
+    name: String,
+    types: &FileTypes,
+    wanted: Option<&[String]>,
+) -> Option<Descriptor> {
+    let is_wanted = |id: &str| wanted.map_or(true, |wanted| wanted.iter().any(|one| one == id));
+    let ext = extension_of(&name);
+    let entry = |category: &str, kind, interpreter: Option<&str>, runnable, openable| ScriptEntry {
+        hint: sensitive_hint(&name),
+        name: name.clone(),
+        ext: ext.clone(),
+        kind,
+        category: category.to_string(),
+        interpreter: interpreter.map(str::to_string),
+        runnable,
+        openable,
+        path: full.to_string_lossy().to_string(),
+        rel_dir: String::new(),
+        source: String::new(),
     };
-
-    if let Some(kind) = declared.or(shebang.map(|(kind, _)| kind)) {
-        return Some(Descriptor {
-            kind,
-            interpreter: shebang
-                .map(|(_, bin)| bin.to_string())
-                .or_else(|| interpreter_for_ext(ext).map(str::to_string)),
-            has_shebang: shebang.is_some(),
-        });
-    }
-    if let Some(kind) = resource_type_for_ext(ext) {
-        return Some(Descriptor {
-            kind,
-            interpreter: (kind == ScriptType::Java).then(|| "java".to_string()),
+    if ext.is_empty() {
+        // Sin extensión manda el shebang: es de la casilla de su intérprete.
+        if let Some((kind, interpreter)) = read_shebang(full) {
+            let (of, _) = EXT_INTERPRETERS
+                .iter()
+                .find(|(_, candidate)| *candidate == interpreter)?;
+            let known = types.known(of).filter(|known| is_wanted(&known.type_id))?;
+            return Some(Descriptor {
+                entry: entry(&known.type_id, kind, Some(interpreter), true, false),
+                is_source: known.is_source,
+                has_shebang: true,
+            });
+        }
+        // Un archivo sin extensión y con el bit de ejecución es un programa,
+        // pero solo se mira si se piden: en una carpeta Unix cualquiera habría
+        // cientos.
+        return (is_wanted(BINARIES) && is_executable_file(full)).then(|| Descriptor {
+            entry: entry(BINARIES, ScriptType::Program, None, true, false),
+            is_source: false,
             has_shebang: false,
         });
     }
-    // Un archivo sin extensión y con el bit de ejecución es un programa, pero
-    // solo se ofrece si el panel tiene marcada esa categoría: en una carpeta
-    // Unix cualquiera habría cientos.
-    if ext.is_empty() && categories.contains(&FileCategory::Program) && is_executable_file(full) {
-        let _ = name;
-        return Some(Descriptor {
-            kind: ScriptType::Program,
-            interpreter: None,
-            has_shebang: false,
-        });
-    }
-    None
+    let known = types
+        .known(&ext)
+        .filter(|known| is_wanted(&known.type_id))?;
+    // El shebang puede corregir el intérprete de la extensión, y en el código
+    // fuente dice que se lanza. Abrir también cada imagen o cada base de datos
+    // sería leer disco para nada en carpetas grandes.
+    let default_interpreter = interpreter_for_ext(&ext);
+    let shebang = default_interpreter
+        .filter(|_| known.kind != ScriptType::Java)
+        .and_then(|_| read_shebang(full));
+    let interpreter = shebang.map(|(_, bin)| bin).or(default_interpreter);
+    Some(Descriptor {
+        entry: entry(
+            &known.type_id,
+            known.kind,
+            interpreter,
+            known.runnable,
+            known.openable,
+        ),
+        is_source: known.is_source,
+        has_shebang: shebang.is_some() || (known.is_source && starts_with_shebang(full)),
+    })
 }
 
 fn walk(
@@ -493,29 +514,19 @@ fn walk(
             continue;
         }
 
-        let ext = extension_of(&name);
-        let Some(descriptor) = describe(&full, &name, &ext, walk.categories) else {
+        let Some(found) = describe(&full, name, walk.types, Some(walk.wanted)) else {
             continue;
         };
-        let category = descriptor.kind.category();
-        if !walk.categories.contains(&category) {
-            continue;
-        }
         // «Aquí» es el lugar de acciones ejecutables del proyecto. Los
-        // recursos (HTML, JSON, imágenes, SQL, etc.) sí pertenecen a la
-        // Biblioteca cuando se habilita su categoría, pero no deben convertir
-        // cada archivo de configuración del proyecto en una acción rápida.
-        if walk.scope == Scope::Here && !descriptor.kind.runnable() {
+        // recursos (HTML, JSON, imágenes, etc.) sí pertenecen a la Biblioteca
+        // cuando se marca su casilla, pero no deben convertir cada archivo de
+        // configuración del proyecto en una acción rápida.
+        if walk.scope == Scope::Here && !found.entry.runnable {
             continue;
         }
         if walk.scope == Scope::Here
-            && !has_runtime_script_intent(
-                &full,
-                &walk.root,
-                descriptor.kind,
-                descriptor.has_shebang,
-                &walk.declared_bins,
-            )
+            && found.is_source
+            && !has_run_intent(&full, &walk.root, found.has_shebang, &walk.declared_bins)
         {
             continue;
         }
@@ -526,18 +537,9 @@ fn walk(
             .to_string_lossy()
             .replace('\\', "/");
         results.push(ScriptEntry {
-            hint: sensitive_hint(&name),
-            name,
-            ext,
-            kind: descriptor.kind,
-            category,
-            interpreter: descriptor.interpreter,
-            runnable: descriptor.kind.runnable(),
-            openable: descriptor.kind.openable(),
-            instruction: descriptor.kind.instruction(),
-            path: full.to_string_lossy().to_string(),
             rel_dir,
             source: walk.source.clone(),
+            ..found.entry
         });
     }
 
@@ -558,7 +560,9 @@ fn walk_recurse(
 
 pub struct ScanOptions<'a> {
     pub scope: Scope,
-    pub categories: &'a [FileCategory],
+    pub types: &'a FileTypes,
+    /// Las casillas marcadas.
+    pub wanted: &'a [String],
     pub max_depth: u32,
     pub source: String,
     /// Token compartido por el coordinador de escaneos. Si cambia mientras se
@@ -571,7 +575,8 @@ pub fn list_scripts(dir: &Path, options: &ScanOptions<'_>) -> ScanResult {
     let here = options.scope == Scope::Here;
     let mut state = Walk {
         scope: options.scope,
-        categories: options.categories,
+        types: options.types,
+        wanted: options.wanted,
         max_results: if here { MAX_HERE_SCRIPTS } else { usize::MAX },
         max_directories: if here {
             MAX_HERE_DIRECTORIES
@@ -619,48 +624,39 @@ pub fn list_scripts(dir: &Path, options: &ScanOptions<'_>) -> ScanResult {
 ///
 /// `rel_dir` sale del nombre de su carpeta y no de una raíz escaneada, que aquí
 /// no existe: es lo que permite seguir agrupando los anclados por carpeta.
-pub fn describe_path(path: &Path) -> Option<ScriptEntry> {
+pub fn describe_path(path: &Path, types: &FileTypes) -> Option<ScriptEntry> {
     if !path.is_file() {
         return None;
     }
     let name = path.file_name()?.to_string_lossy().to_string();
-    let ext = path
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
-        .unwrap_or_default();
-    // Todas las categorías: un anclado no debe desaparecer porque el filtro
+    // Todas las casillas: un anclado no debe desaparecer porque el filtro
     // activo del panel no incluya su tipo.
-    let categories = crate::scripts::types::all_categories();
-    let descriptor = describe(path, &name, &ext, &categories)?;
+    let found = describe(path, name, types, None)?;
     Some(ScriptEntry {
-        hint: sensitive_hint(&name),
-        name,
-        ext,
-        kind: descriptor.kind,
-        category: descriptor.kind.category(),
-        interpreter: descriptor.interpreter,
-        runnable: descriptor.kind.runnable(),
-        openable: descriptor.kind.openable(),
-        instruction: descriptor.kind.instruction(),
-        path: path.to_string_lossy().to_string(),
         rel_dir: path
             .parent()
             .and_then(|dir| dir.file_name())
             .map(|nombre| nombre.to_string_lossy().to_string())
             .unwrap_or_default(),
         source: "Scripts".to_string(),
+        ..found.entry
     })
 }
 
 /// Enumera exclusivamente la carpeta de Biblioteca elegida por el usuario. Las
 /// utilidades no se importan ni se etiquetan como contenido de fábrica: cada
 /// persona construye su biblioteca desde una carpeta que haya elegido.
-pub fn list_all_scripts(user_scripts_dir: &Path, categories: &[FileCategory]) -> Vec<ScriptEntry> {
+pub fn list_all_scripts(
+    user_scripts_dir: &Path,
+    types: &FileTypes,
+    wanted: &[String],
+) -> Vec<ScriptEntry> {
     list_scripts(
         user_scripts_dir,
         &ScanOptions {
             scope: Scope::Library,
-            categories,
+            types,
+            wanted,
             max_depth: DEFAULT_HERE_DEPTH,
             source: "scripts".to_string(),
             cancel_generation: None,
@@ -684,25 +680,41 @@ mod tests {
         file
     }
 
-    fn library(dir: &Path) -> Vec<ScriptEntry> {
+    fn types() -> FileTypes {
+        FileTypes::new(cfg!(windows), "mio=mio {file}", &|_, text| text.to_string())
+    }
+
+    fn scan(dir: &Path, scope: Scope, wanted: &[&str], max_depth: u32) -> ScanResult {
+        let types = types();
+        let wanted: Vec<String> = match wanted {
+            ["*"] => types.all_ids(),
+            ids => ids.iter().map(|id| id.to_string()).collect(),
+        };
         list_scripts(
             dir,
             &ScanOptions {
-                scope: Scope::Library,
-                // Las pruebas de clasificación no dependen de los tres
-                // filtros visuales de fábrica de cada SO. Se habilitan aquí
-                // solo los intérpretes que los casos de prueba ejercitan.
-                categories: &[
-                    FileCategory::Shell,
-                    FileCategory::Powershell,
-                    FileCategory::Node,
-                ],
-                max_depth: DEFAULT_HERE_DEPTH,
+                scope,
+                types: &types,
+                wanted: &wanted,
+                max_depth,
                 source: "scripts".into(),
                 cancel_generation: None,
             },
         )
-        .scripts
+    }
+
+    fn library(dir: &Path) -> Vec<ScriptEntry> {
+        let wanted = ["sh", "bash", "zsh", "ps1", "js"];
+        scan(dir, Scope::Library, &wanted, DEFAULT_HERE_DEPTH).scripts
+    }
+
+    /// Los nombres de lo que ofrece «Aquí» con todo marcado.
+    fn here(dir: &Path, max_depth: u32) -> Vec<String> {
+        names(&scan(dir, Scope::Here, &["*"], max_depth).scripts)
+    }
+
+    fn names(found: &[ScriptEntry]) -> Vec<String> {
+        found.iter().map(|script| script.name.clone()).collect()
     }
 
     #[test]
@@ -781,16 +793,7 @@ mod tests {
 
         assert_eq!(library(dir.path()).len(), 1);
 
-        let con_imagenes = list_scripts(
-            dir.path(),
-            &ScanOptions {
-                scope: Scope::Library,
-                categories: &[FileCategory::Shell, FileCategory::Image],
-                max_depth: 1,
-                source: "scripts".into(),
-                cancel_generation: None,
-            },
-        );
+        let con_imagenes = scan(dir.path(), Scope::Library, &["sh", "media-images"], 1);
         assert_eq!(con_imagenes.scripts.len(), 2);
         let foto = con_imagenes
             .scripts
@@ -808,18 +811,7 @@ mod tests {
         write(&dir.path().join("target"), "tambien-malo.sh", "");
         write(dir.path(), "bueno.sh", "");
 
-        let found = list_scripts(
-            dir.path(),
-            &ScanOptions {
-                scope: Scope::Here,
-                categories: &super::super::types::all_categories(),
-                max_depth: 5,
-                source: "here".into(),
-                cancel_generation: None,
-            },
-        );
-        let nombres: Vec<&str> = found.scripts.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(nombres, vec!["bueno.sh"]);
+        assert_eq!(here(dir.path(), 5), ["bueno.sh"]);
     }
 
     #[test]
@@ -828,35 +820,14 @@ mod tests {
         write(dir.path(), "indice.js", "module.exports = {}\n");
         write(&dir.path().join("scripts"), "build.js", "console.log(1)\n");
 
-        let found = list_scripts(
-            dir.path(),
-            &ScanOptions {
-                scope: Scope::Here,
-                categories: &super::super::types::all_categories(),
-                max_depth: 3,
-                source: "here".into(),
-                cancel_generation: None,
-            },
-        );
-        let nombres: Vec<&str> = found.scripts.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(nombres, vec!["build.js"]);
+        assert_eq!(here(dir.path(), 3), ["build.js"]);
     }
 
     #[test]
     fn en_aqui_un_js_con_shebang_si_se_ofrece() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "cli.js", "#!/usr/bin/env node\n");
-        let found = list_scripts(
-            dir.path(),
-            &ScanOptions {
-                scope: Scope::Here,
-                categories: &super::super::types::all_categories(),
-                max_depth: 1,
-                source: "here".into(),
-                cancel_generation: None,
-            },
-        );
-        assert_eq!(found.scripts.len(), 1);
+        assert_eq!(here(dir.path(), 1), ["cli.js"]);
     }
 
     #[test]
@@ -870,18 +841,96 @@ mod tests {
         write(dir.path(), "herramienta.js", "console.log(1)\n");
         write(dir.path(), "otro.js", "console.log(2)\n");
 
-        let found = list_scripts(
-            dir.path(),
-            &ScanOptions {
-                scope: Scope::Here,
-                categories: &super::super::types::all_categories(),
-                max_depth: 1,
-                source: "here".into(),
-                cancel_generation: None,
-            },
+        assert_eq!(here(dir.path(), 1), ["herramienta.js"]);
+    }
+
+    /// En un proyecto de Rust, Go o Java todo son fuentes: solo se ofrece lo que
+    /// está en una carpeta de herramientas o trae shebang.
+    #[test]
+    fn en_aqui_las_fuentes_de_un_proyecto_no_se_ofrecen_y_sus_herramientas_si() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["main.rs", "main.go", "App.java", "app.db", "reglas.mk"] {
+            write(&root.join("src"), name, "");
+        }
+        write(&root.join("tools"), "generar.rs", "fn main() {}\n");
+        write(&root.join("scripts"), "informe.sql", "select 1;\n");
+        write(root, "calculo.jl", "#!/usr/bin/env julia\nprintln(1)\n");
+        assert_eq!(here(root, 3), ["calculo.jl", "generar.rs", "informe.sql"]);
+        // En la Biblioteca salen todas: es una carpeta elegida a propósito.
+        let all = scan(root, Scope::Library, &["*"], 3).scripts;
+        assert_eq!(all.len(), 8, "{:?}", names(&all));
+    }
+
+    /// Lo que no es código fuente se ofrece donde esté, como un `.sh`.
+    #[test]
+    fn en_aqui_las_otras_shells_las_maquinas_y_las_del_usuario_salen_siempre() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "a.nu", "b.xsh", "c.elv", "d.mysh", "e.vbox", "f.mio", "g.jar",
+        ] {
+            write(dir.path(), name, "");
+        }
+        // Un recurso no es una acción: se queda en la Biblioteca.
+        write(dir.path(), "h.png", "");
+        write(dir.path(), "i.mysql", "");
+        assert_eq!(
+            here(dir.path(), 0),
+            ["a.nu", "b.xsh", "c.elv", "d.mysh", "e.vbox", "f.mio", "g.jar"]
         );
-        let nombres: Vec<&str> = found.scripts.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(nombres, vec!["herramienta.js"]);
+    }
+
+    #[test]
+    fn solo_sale_lo_de_las_casillas_marcadas() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.rs", "b.go", "c.pyw", "d.phar", "e.mts", "f.psd1"] {
+            write(dir.path(), name, "");
+        }
+        let with = |ids: &[&str]| names(&scan(dir.path(), Scope::Library, ids, 0).scripts);
+        assert_eq!(with(&["rs"]), ["a.rs"]);
+        assert_eq!(with(&["py", "php", "ts"]), ["c.pyw", "d.phar", "e.mts"]);
+        assert_eq!(with(&["ps1", "go"]), ["b.go", "f.psd1"]);
+        assert!(with(&[]).is_empty());
+    }
+
+    #[test]
+    fn un_archivo_sin_extension_es_de_la_casilla_de_su_interprete() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "desplegar", "#!/usr/bin/env bash\n");
+        write(dir.path(), "limpiar", "#!/usr/bin/env python3\n");
+        let found = scan(dir.path(), Scope::Here, &["py"], 0).scripts;
+        assert_eq!(names(&found), ["limpiar"]);
+        assert_eq!(found[0].category, "py");
+        assert_eq!(found[0].kind, ScriptType::Python);
+        assert_eq!(
+            names(&scan(dir.path(), Scope::Here, &["bash"], 0).scripts),
+            ["desplegar"]
+        );
+    }
+
+    #[test]
+    fn un_archivo_suelto_se_describe_como_en_el_escaneo() {
+        let dir = tempfile::tempdir().unwrap();
+        let types = types();
+        for name in ["a.rs", "b.PS1", "c.pkg.tar.zst", "d.mio", "e.db"] {
+            let path = write(dir.path(), name, "");
+            let alone = describe_path(&path, &types).unwrap_or_else(|| panic!("{name}"));
+            let found = scan(dir.path(), Scope::Library, &["*"], 0).scripts;
+            let scanned = found.iter().find(|script| script.name == name).unwrap();
+            assert_eq!(
+                (&alone.ext, alone.kind),
+                (&scanned.ext, scanned.kind),
+                "{name}"
+            );
+            assert_eq!(alone.category, scanned.category, "{name}");
+            assert_eq!(
+                (alone.runnable, alone.openable),
+                (scanned.runnable, scanned.openable),
+                "{name}"
+            );
+        }
+        assert_eq!(describe_path(&write(dir.path(), "x.txt", ""), &types), None);
+        assert_eq!(describe_path(&dir.path().join("no-esta.rs"), &types), None);
     }
 
     #[test]
@@ -900,7 +949,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "personal.cmd", "@echo off\r\n");
 
-        let found = list_all_scripts(dir.path(), &super::super::types::all_categories());
+        let types = types();
+        let found = list_all_scripts(dir.path(), &types, &types.all_ids());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "personal.cmd");
         assert_eq!(found[0].source, "scripts");
@@ -924,16 +974,7 @@ mod tests {
     fn el_escaneo_informa_de_lo_que_ha_recorrido() {
         let dir = tempfile::tempdir().unwrap();
         write(&dir.path().join("a"), "x.sh", "");
-        let result = list_scripts(
-            dir.path(),
-            &ScanOptions {
-                scope: Scope::Here,
-                categories: &super::super::types::all_categories(),
-                max_depth: 2,
-                source: "here".into(),
-                cancel_generation: None,
-            },
-        );
+        let result = scan(dir.path(), Scope::Here, &["*"], 2);
         assert_eq!(result.info.depth, 2);
         assert!(result.info.visited_directories >= 2);
         assert_eq!(result.info.stop_reason, None);
@@ -944,11 +985,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "script.sh", "#!/bin/sh\n");
         let generation = Arc::new(AtomicU64::new(2));
+        let types = types();
         let result = list_scripts(
             dir.path(),
             &ScanOptions {
                 scope: Scope::Here,
-                categories: &super::super::types::all_categories(),
+                types: &types,
+                wanted: &types.all_ids(),
                 max_depth: 2,
                 source: "here".into(),
                 cancel_generation: Some((generation, 1)),

@@ -14,6 +14,7 @@
     import { WebLinksAddon } from '@xterm/addon-web-links';
     import { alignSixelWithConpty } from '../lib/sixel-conpty';
     import { attachBannerImages, type BannerImageController } from '../lib/banner-image';
+    import { installQueue } from '../lib/install-queue.svelte';
     import { invalidateLinkCache } from '../lib/link-cache';
     import { busyDelayMs, commandLabel, DEFAULT_BUSY_TAB_EXCLUDE, isExcludedCommand } from '../lib/busy-tabs';
     import { AI_COMMAND_MIN_MS, aiCommandName, endsWithShellPrompt, environmentFullScreenReason, flattenCsiParams, FULL_SCREEN_MIN_COLS, fullScreenTransition, isAiCommandLine, isInteractivePythonCommandLine, type EnvironmentWidthOptions, type FullScreenAppReason } from '../lib/full-screen-app';
@@ -26,8 +27,8 @@
     import { panels, type PanelId } from '../lib/panels.svelte';
     import * as perf from '../lib/performance';
     import { retryUntilReady } from '../lib/terminal-ready';
-    import { horizontalScrollAfterResize, normalizeWheelDelta, type HorizontalScrollBeforeResize } from '../lib/terminal-scroll';
-    import { EMPTY_OUTPUT_LINE, inputReservationColumns, isShellInputLine, longestVisibleLogicalLineWidth, measureOutputChunk, occupiedTerminalColumns, requiredTerminalColumns, scrollbackForColumns, withoutTerminalControls, type OutputLineCarry } from '../lib/terminal-columns';
+    import { horizontalScrollAfterGesture, horizontalScrollAfterResize, normalizeWheelDelta, type HorizontalScrollBeforeResize } from '../lib/terminal-scroll';
+    import { bannerTitleRow, EMPTY_OUTPUT_LINE, inputReservationColumns, isShellInputLine, longestVisibleLogicalLineWidth, measureOutputChunk, occupiedTerminalColumns, requiredTerminalColumns, scrollbackForColumns, withoutTerminalControls, type OutputLineCarry } from '../lib/terminal-columns';
     import {
         interactiveReplBannerSignalsReady,
         interactiveReplInputLine,
@@ -35,7 +36,7 @@
         replLanguageId,
     } from '../lib/terminal-prompt';
     import { clampUiScale, cursorInactiveStyle, cursorOptions, effectiveUiScale, searchDecorations, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN, terminalFont, terminalFontWeight, terminalTheme, themePreferencePatch, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from '../lib/theme';
-    import { CommandTracker, failureLine, formatDuration, inferCmdExitCode, outputRange, type CommandRecord } from '../lib/command-marks';
+    import { CommandTracker, failureLine, formatDuration, inferCmdExitCode, outputRange, wasCancelled, type CommandRecord } from '../lib/command-marks';
     import {
         bufferText,
         outputFileName,
@@ -48,9 +49,15 @@
         type TerminalLineRejection,
     } from '../lib/terminalRegistry';
     import { matchesShortcut, SHORTCUT_DEFINITIONS } from '../lib/shortcuts';
+    import { asksBeforePaste, cleanPaste, pasteLines } from '../lib/paste';
+    import { hiddenMenuItems, rightClickAction, TERMINAL_MENU_CONTROLS, TERMINAL_MENU_LABELS, type TerminalMenuItem } from '../lib/terminal-menu';
+    import { menuGroups } from '../lib/skin-parts';
+    import { keepInside } from '../lib/keep-inside';
+    import ControlFace from './ControlFace.svelte';
+    import MenuItems from './MenuItems.svelte';
     import { formatShortcut } from '../lib/command-palette';
     import { defaultTerminalLabel } from '../lib/windows-integration';
-    import type { Environment, Preferences } from '../lib/types';
+    import type { Environment, Preferences, SkinEntry } from '../lib/types';
 
     interface Props {
         tabId: string;
@@ -313,7 +320,7 @@
         caseSensitive: false,
         incremental: true,
         decorations: app.preferences
-            ? searchDecorations(app.preferences)
+            ? searchDecorations(app.painted ?? app.preferences)
             : searchDecorations({ accentColor: '#b8bec6', terminalBackground: '#0d0d0d' }),
     });
 
@@ -377,7 +384,7 @@
             if (fallback.count > 0) {
                 searchResultIndex = 0;
                 searchResultCount = fallback.count;
-                if (fallback.firstLine >= 0) term?.scrollToLine(fallback.firstLine);
+                if (fallback.firstLine >= 0) scrollToLine(fallback.firstLine);
                 return;
             }
             if (visibleRowsSearch(query)) {
@@ -498,7 +505,7 @@
         if (pendingInternalEcho) {
             const echo = pendingInternalEcho;
             pendingInternalEcho = null;
-            text = `\r\n\x1b[2m${echo}\x1b[0m${text.startsWith('\r\n') ? '' : '\r\n'}${text}`;
+            text = `\r\n\x1b[90m${echo}\x1b[0m${text.startsWith('\r\n') ? '' : '\r\n'}${text}`;
         }
         // El Intro que da a la orden una fila estable deja otro prompt vacío
         // debajo; la respuesta lo sustituye en vez de salir una línea más
@@ -569,7 +576,19 @@
         });
     }
 
-    async function clearPromptInput(line: string): Promise<void> {
+    /** Lo tecleado mientras una orden interna sigue en marcha espera a que
+     *  acabe, como lo que se escribe con la shell ocupada: su Intro de cierre
+     *  ejecutaba a medias la orden siguiente y las respuestas salían del revés
+     *  (28-12). `null`: no hay ninguna en marcha. */
+    let heldInput: string[] | null = null;
+    /** Teclas que xterm entrega con la misma forma que una respuesta VT. */
+    const NAVIGATION_KEY = /^(?:\x1b[[O][0-9;]*[A-FHPQSZ~])+$/u;
+
+    function clearPromptInput(line: string): Promise<void> {
+        return sendAndSettle('\u007f'.repeat(line.length));
+    }
+
+    async function sendAndSettle(data: string): Promise<void> {
         // `sendInput` solo confirma que el backend aceptó los DEL. En cmd y
         // PowerShell el eco de esos caracteres llega después, como salida de
         // ConPTY. Si pintamos el crédito antes de que termine esa cola, el
@@ -598,7 +617,7 @@
         window.addEventListener('winslim:terminal-output-busy', onBusy);
         window.addEventListener('winslim:terminal-output-idle', onIdle);
         timer = window.setTimeout(cleanup, 650);
-        await api.sendInput(tabId, '\u007f'.repeat(line.length));
+        await api.sendInput(tabId, data);
         // Dejar que el evento busy de una respuesta inmediata entre en la
         // cola antes de decidir que no hubo salida que esperar.
         await new Promise<void>((resolve) => window.setTimeout(resolve, 24));
@@ -799,10 +818,10 @@
     async function configureTheme(argument?: string): Promise<void> {
         const wanted = (argument ?? 'list').trim();
         if (!wanted || ['list', 'lista'].includes(wanted.toLowerCase())) {
-            writeInternal(`\r\n${app.t('terminal.cmd.themesHeader', 'Temas disponibles:')}`);
+            writeInternal(`\r\n${app.t('terminal.cmd.themesHeader', 'Estilos disponibles:')}`);
             for (const theme of app.themes) writeInternal(`  ${theme.id} — ${theme.label}`);
             for (const theme of app.preferences?.customThemes ?? []) writeInternal(`  ${theme.id} — ${theme.label}`);
-            writeInternal(usage(':theme <id> | :theme list'));
+            writeInternal(usage(':style <id> | :style list'));
             return;
         }
         const theme = [...app.themes, ...(app.preferences?.customThemes ?? [])].find((candidate) => candidate.id.toLowerCase() === wanted.toLowerCase()
@@ -815,7 +834,53 @@
         // interfaz pinta con los colores de las preferencias.
         const patch = app.preferences ? themePreferencePatch(theme.id, app.preferences, app.themes) : null;
         await app.savePreferences(patch ?? { themeId: theme.id });
-        writeInternal(`\r\n${translated('terminal.cmd.themeApplied', 'Tema aplicado: {name}.', { name: theme.label })}`);
+        writeInternal(`\r\n${translated('terminal.cmd.themeApplied', 'Estilo aplicado: {name}.', { name: theme.label })}`);
+    }
+
+    async function configureSkin(argument?: string): Promise<void> {
+        const wanted = (argument ?? 'list').trim();
+        if (['list', 'lista'].includes(wanted.toLowerCase())) {
+            writeInternal(`\r\n${app.t('settings.skins', 'Temas')}:`);
+            for (const skin of app.skins) {
+                writeInternal(`  ${skin.id === app.skin?.id ? '*' : ' '} ${skin.id} — ${app.skinText(skin, 'name')}${app.skinStyles(skin).length ? ` (${app.skinStyles(skin).map((style) => style.id || 'original').join(', ')})` : ''}`);
+            }
+            writeInternal(usage(':theme <id> | :theme default | :theme list | :theme style <id>'));
+            return;
+        }
+        // La salida que funciona aunque el tema haya escondido la interfaz.
+        if (['default', 'none', 'off', 'ninguno'].includes(wanted.toLowerCase())) {
+            await app.clearSkin();
+            writeInternal(`\r\n${app.t('terminal.cmd.skinCleared', 'Sin tema: vuelve la ventana de siempre.')}`);
+            return;
+        }
+        const fold = (text: string) => foldLocalized(text, app.catalog.language);
+        const said = fold(wanted);
+        const styleIn = (skin: SkinEntry, name: string) => app.skinStyles(skin).find((style) => (style.id || 'original') === name || fold(style.label) === name);
+        const unknownStyle = (skin: SkinEntry, name: string) => writeInternal(`\r\n[${translated('terminal.cmd.skinStyleNotFound', 'El tema «{theme}» no tiene el estilo «{name}». Tiene: {list}.', {
+            theme: app.skinText(skin, 'name'), name, list: app.skinStyles(skin).map((style) => style.id || 'original').join(', '),
+        })}]`);
+        // `:theme style <estilo>`: el del tema que ya está puesto.
+        if (/^style\s/u.test(said) && app.skin) {
+            const name = said.slice(5).trim();
+            const style = styleIn(app.skin, name);
+            if (!style) return unknownStyle(app.skin, name);
+            await app.setSkinStyle(style.id);
+            writeInternal(`\r\n${translated('terminal.cmd.skinStyleApplied', 'Estilo del tema: {name}.', { name: style.label })}`);
+            return;
+        }
+        // El nombre puede llevar espacios: lo que sobra detrás es el estilo.
+        const named = app.skins.flatMap((skin) => [skin.id, fold(app.skinText(skin, 'name'))].map((name) => ({ skin, name })))
+            .find(({ name }) => said === name || said.startsWith(`${name} `));
+        const skin = named?.skin;
+        if (!skin) {
+            writeInternal(`\r\n[${translated('terminal.cmd.skinNotFound', 'No hay ningún tema instalable «{name}». Usa :theme list.', { name: wanted })}]`);
+            return;
+        }
+        const styleName = said.slice(named!.name.length).trim();
+        const style = styleName ? styleIn(skin, styleName) : undefined;
+        if (styleName && !style) return unknownStyle(skin, styleName);
+        await app.trySkin(skin.id, style?.id);
+        writeInternal(`\r\n${translated('skin.trial', 'Probando el tema «{name}». Si no lo conservas, se quita solo en {seconds} s.', { name: app.skinText(skin, 'name'), seconds: String(app.skinTrial?.seconds ?? 0) })}`);
     }
 
     async function configureFont(argument?: string): Promise<void> {
@@ -863,7 +928,7 @@
             ['letter-spacing', preferences.terminalLetterSpacing], ['padding', preferences.terminalPadding],
             ['scrollback', preferences.terminalScrollback], ['scroll-sensitivity', preferences.terminalScrollSensitivity],
             ['cursor', preferences.terminalCursorStyle], ['font-weight', preferences.terminalFontWeight],
-            ['cursor-blink', preferences.terminalCursorBlink],
+            ['cursor-blink', preferences.terminalCursorBlink], ['copy-on-select', preferences.copyOnSelect],
             ['density', preferences.uiDensity], ['background', preferences.terminalBackground],
             ['foreground', preferences.terminalForeground], ['selection', preferences.terminalSelectionColor],
             ['cursor-color', preferences.terminalCursorColor], ['fastfetch-color', preferences.fastfetchColor],
@@ -907,7 +972,9 @@
             writeInternal(`\r\n${key} = ${show(current)}`);
             return;
         }
-        let value: unknown = raw;
+        // Vacío, como lo enseña `:set`: sin esto un color o un atajo puesto a
+        // mano no se podía quitar desde aquí.
+        let value: unknown = raw === '""' ? '' : raw;
         if (typeof current === 'boolean') {
             const lower = raw.toLowerCase();
             if (['on', 'true', 'yes', 'si', 'sí', '1'].includes(lower)) value = true;
@@ -952,6 +1019,7 @@
             'scroll-sensitivity': 'terminalScrollSensitivity', sensitivity: 'terminalScrollSensitivity',
             cursor: 'terminalCursorStyle', 'font-weight': 'terminalFontWeight', weight: 'terminalFontWeight',
             'cursor-blink': 'terminalCursorBlink', blink: 'terminalCursorBlink',
+            'copy-on-select': 'copyOnSelect', copy: 'copyOnSelect',
             density: 'uiDensity',
             background: 'terminalBackground', bg: 'terminalBackground',
             foreground: 'terminalForeground', fg: 'terminalForeground',
@@ -980,7 +1048,7 @@
                 writeInternal(`\r\n[${app.t('terminal.cmd.validNumber', 'Debe ser un número válido.')}]`);
                 return;
             }
-        } else if (['terminalCursorBlink'].includes(field)) {
+        } else if (['terminalCursorBlink', 'copyOnSelect'].includes(field)) {
             if (['on', 'true', 'yes', 'si', 'sí', '1'].includes(raw.toLowerCase())) value = true;
             else if (['off', 'false', 'no', '0'].includes(raw.toLowerCase())) value = false;
             else {
@@ -1038,11 +1106,11 @@
         return translated('terminal.cmd.usage', 'Uso: {usage}', { usage: syntax });
     }
 
-    /** «Está oculto en Ajustes. Actívalo desde Ajustes > Comportamiento»,
+    /** «Está oculto en Ajustes. Actívalo desde Ajustes > Personalización»,
      *  con los nombres de la pestaña y del panel en el idioma de la interfaz. */
     function hiddenPanelMessage(key: string, fallback: string): string {
         const settingsName = app.t('toolbar.settings', 'Ajustes');
-        const path = `${settingsName} > ${app.t('settings.behavior', 'Comportamiento')}`;
+        const path = `${settingsName} > ${app.t('settings.personalization', 'Personalización')}`;
         return translated(key, fallback, { settings: settingsName, path });
     }
 
@@ -1100,7 +1168,6 @@
                 await api.setDefaultTerminalAdmin(on(words[1]));
             } else if (words.length === 2 && words[0] === 'banner') {
                 await app.savePreferences({ handoffBanner: on(words[1]) });
-                await api.setWindowsIntegrationItem('default-terminal-banner', on(words[1]));
             }
             const extras = (await api.getWindowsIntegration()).extras;
             const handoff = await api.defaultTerminalStatus();
@@ -1115,8 +1182,7 @@
             } else {
                 writeInternal(`  ${app.t('settings.defaultTerminalHandoff', 'Abrir las consolas de Windows en WTerminal')}: ${yes(handoff.enabled)}`);
                 writeInternal(`  ${app.t('settings.defaultTerminalAdmin', 'También las consolas de administrador')}: ${yes(handoff.admin)}`);
-                const shells = handoff.bannerShells.length ? ` (${handoff.bannerShells.join(', ')})` : '';
-                writeInternal(`  ${app.t('settings.defaultTerminalBanner', 'Banner de WTerminal en las shells traspasadas')}: ${yes(app.preferences?.handoffBanner !== false)}${shells}`);
+                writeInternal(`  ${app.t('settings.defaultTerminalBanner', 'Banner de WTerminal en las shells traspasadas')}: ${yes(app.preferences?.handoffBanner !== false)}`);
             }
             if (handoff.windowsTerminal) writeInternal(`  ${app.t('settings.defaultTerminalWindowsTerminal', 'Windows Terminal está instalado: Windows usa su OpenConsole, cuya versión decide Windows Terminal, y si eliges otra terminal en el ajuste de Windows, esto se desactiva. Funciona igual; sin Windows Terminal se usa el de WTerminal.')}`);
             if (extras.controlPipe) writeInternal(`  ${translated('settings.controlPipe', 'Tubería de control: {pipe}', { pipe: extras.controlPipe })}`);
@@ -1168,7 +1234,7 @@
             // carpeta; esta acción significa siempre «la ruta de la shell».
             const result = await api.openDirectory(tabId, undefined, true);
             if (!result.ok) {
-                writeInternal(`\r\n[${result.error ?? app.t('explorer.failed', 'No se pudo abrir el explorador de archivos.')}]`);
+                writeInternal(`\r\n[${result.error ?? app.t('explorer.failed', 'Error en el explorador de archivos.')}]`);
             }
         } catch (error) {
             writeInternal(`\r\n[${String(error)}]`);
@@ -1249,8 +1315,10 @@
             await configurePanel('scripts');
         } else if (command.action === 'panel') {
             await configurePanel(command.argument);
-        } else if (command.action === 'theme') {
+        } else if (command.action === 'style') {
             await configureTheme(command.argument);
+        } else if (command.action === 'theme') {
+            await configureSkin(command.argument);
         } else if (command.action === 'font') {
             await configureFont(command.argument);
         } else if (command.action === 'language') {
@@ -1401,6 +1469,25 @@
     function closeActivationGeometryBarrier(): void {
         activationGeometryResolve?.();
     }
+    /** El cursor de ConPTY nunca pasa de su última fila. Si xterm creció antes
+     *  y entretanto llegó salida, el suyo está más abajo: esas líneas ConPTY
+     *  las subió al historial y xterm las dejó a la vista, y desde ahí cada
+     *  orden salía por encima de su prompt. Se suben también aquí. */
+    function scrollLikeConpty(): void {
+        const buffer = term?.buffer.active;
+        if (!term || buffer?.type !== 'normal' || lastPtySize.rows <= 0 || buffer.cursorY < lastPtySize.rows) return;
+        const { rows } = term;
+        term.resize(currentDisplayCols(), lastPtySize.rows);
+        term.resize(currentDisplayCols(), rows);
+    }
+    async function resizePty(cols: number, rows: number): Promise<void> {
+        // Lo recibido y sin interpretar todavía también cuenta.
+        if (term && rows > lastPtySize.rows) await new Promise<void>((resolve) => term!.write('', resolve));
+        if (destroyed) return;
+        scrollLikeConpty();
+        await api.resize(tabId, cols, rows, fullScreenApp);
+        lastPtySize = { cols, rows };
+    }
     // Las acciones de teclado pueden llegar en una ráfaga mucho más rápida
     // que el primer `onData`. Precalentar ConPTY al recibir el foco evita que
     // la primera orden larga se empiece a ecoar con las columnas del
@@ -1422,8 +1509,7 @@
             .then(() => resizeQueue)
             .then(async () => {
                 const rows = Math.max(1, term?.rows ?? 1);
-                await api.resize(tabId, target, rows, fullScreenApp);
-                lastPtySize = { cols: target, rows };
+                await resizePty(target, rows);
             })
             .catch(() => undefined);
         return commandPtyWarmupQueue;
@@ -1526,6 +1612,14 @@
     // subido, no seguía la salida: lo que se escribía no aparecía. La posición
     // se guarda al ocultarse y se restaura tras el primer ajuste visible.
     let hiddenScrollState: { atBottom: boolean; viewportY: number } | null = null;
+
+    /** Salta a una línea del historial. El `scrollToLine` de xterm suma desde
+     *  su barra, que tras un cambio de tamaño se pone al día un frame después:
+     *  la primera vez puede quedarse a unas filas, y la segunda ya acierta. */
+    function scrollToLine(line: number): void {
+        term?.scrollToLine(line);
+        if (term && term.buffer.active.viewportY !== line) term.scrollToLine(line);
+    }
     // Al reactivarla, el área de scroll interna de xterm conserva la posición
     // y el alto de antes de ocultarse, y el renderer aplica su tamaño nuevo
     // cuando la página queda inactiva. Mientras tanto el área tiene rango 0:
@@ -1553,7 +1647,7 @@
             term.scrollToBottom();
             userScrolledBack = false;
         } else {
-            term.scrollToLine(Math.min(hiddenScrollState.viewportY, term.buffer.active.baseY));
+            scrollToLine(Math.min(hiddenScrollState.viewportY, term.buffer.active.baseY));
         }
     }
     function noteScrollRestore(key: string): void {
@@ -1763,6 +1857,7 @@
     let fullScreenApp = false;
     let fullScreenAppReason: FullScreenAppReason | null = null;
     let fullScreenAppSince = 0;
+    let appChangedColors = false;
     // Columnas que la vista quiere mostrar (lo que xterm tendría sin el
     // mínimo). Sustituye a `term.cols` donde la lógica significa «ancho
     // visible», no «ancho de la rejilla».
@@ -1879,8 +1974,7 @@
                     pendingInputPtyColumns = 0;
                     const targetRows = Math.max(1, term?.rows ?? rows);
                     await replayTransientShrink(targetRows);
-                    await api.resize(tabId, targetColumns, targetRows, fullScreenApp);
-                    lastPtySize = { cols: targetColumns, rows: targetRows };
+                    await resizePty(targetColumns, targetRows);
                     if (destroyed || !term) return;
                     // El IPC confirma que ConPTY aceptó la petición antes de
                     // que cmd/PowerShell haya publicado la nueva geometría en
@@ -2197,7 +2291,10 @@
     // aunque xterm repinte el cursor. Se libera únicamente al empezar una
     // nueva edición o al volver explícitamente al extremo izquierdo/derecho.
     let horizontalUserScrolled = false;
+    /** Dónde lee: lo dejó ahí su gesto o, tras un recálculo, la app. */
+    let horizontalReadLeft = 0;
     let horizontalProgrammaticScrollToken = 0;
+    let horizontalProgrammaticScrollLeft = 0;
     // Solo un gesto real (puntero pulsado o rueda reciente) cuenta como scroll
     // del usuario. El navegador también desplaza el host por su cuenta para
     // mantener visible el textarea de xterm, que sigue al cursor; tomar ese
@@ -2211,6 +2308,8 @@
         const token = ++horizontalProgrammaticScrollToken;
         horizontalProgrammaticScroll = true;
         viewport.scrollLeft = value;
+        horizontalProgrammaticScrollLeft = viewport.scrollLeft;
+        horizontalReadLeft = viewport.scrollLeft;
         let framesLeft = Math.max(1, holdFrames);
         const release = () => {
             if (token !== horizontalProgrammaticScrollToken) return;
@@ -2265,8 +2364,22 @@
      *  Un programa a pantalla completa se queda en el ancho de la vista. */
     function ensureVisibleTextReachable(): void {
         if (!terminalHost || !term || fullScreenApp || term.buffer.active.type === 'alternate') return;
+        const needed = visibleTextWidth();
+        const clientWidth = terminalHost.clientWidth;
+        // Sin el margen: una línea que cabe justa no necesita barra.
+        if (needed - TEXT_END_MARGIN_COLS * terminalCellWidth() <= clientWidth + 1) return;
+        const published = Number.parseFloat(terminalHost.style.getPropertyValue('--terminal-content-width')) || clientWidth;
+        if (needed <= published + 1) return;
+        terminalHost.style.setProperty('--terminal-content-width', `${needed}px`);
+        syncTerminalRootWidth(needed);
+    }
+
+    const TEXT_END_MARGIN_COLS = 2;
+    /** Píxeles que ocupa la fila más larga a la vista, con un margen para que su
+     *  final no quede pegado al borde; 0 si no hay texto. */
+    function visibleTextWidth(): number {
         const cellWidth = terminalCellWidth();
-        if (!(cellWidth > 0)) return;
+        if (!term || !(cellWidth > 0)) return 0;
         const buffer = term.buffer.active;
         let columns = 0;
         for (let row = 0; row < term.rows; row += 1) {
@@ -2277,14 +2390,14 @@
             if (line) columns = Math.max(columns, line.translateToString(true).trimEnd().length);
         }
         columns = Math.min(columns, term.cols);
-        if (!columns) return;
-        const needed = Math.ceil((columns + 2) * cellWidth);
-        const clientWidth = terminalHost.clientWidth;
-        if (needed <= clientWidth + 1) return;
-        const published = Number.parseFloat(terminalHost.style.getPropertyValue('--terminal-content-width')) || clientWidth;
-        if (needed <= published + 1) return;
-        terminalHost.style.setProperty('--terminal-content-width', `${needed}px`);
-        syncTerminalRootWidth(needed);
+        return columns ? Math.ceil((columns + TEXT_END_MARGIN_COLS) * cellWidth) : 0;
+    }
+
+    /** Hasta dónde se desplaza para ver el final del texto, con el mismo margen
+     *  de 40 celdas que publica `fitAndReport`. */
+    function horizontalTextEnd(viewport: HTMLElement): number {
+        const width = visibleTextWidth();
+        return width ? width + Math.ceil(terminalCellWidth() * 40) - viewport.clientWidth : Infinity;
     }
 
     // Algunos builds de xterm mantienen la anchura de su raíz en el tamaño
@@ -2338,17 +2451,12 @@
             // volver a inflar el spacer en este mismo frame. Respetar `width`
             // mantiene el máximo del scroll alineado con los glifos medidos;
             // el margen de celdas se añade en `fitAndReport` cuando hace falta.
-            const renderedWidth = width > terminalHost.clientWidth + 1
+            // El screen no se mide: la hoja lo iguala a la raíz y, con la cola
+            // marcada, le suma 8 px. Contarlos volvía a marcar la cola y dejaba
+            // una barra horizontal sin nada que enseñar.
+            const renderedWidth = width > terminalHost.clientWidth + 1 || horizontalReadInProgress
                 ? width
-                : Math.max(
-                    width,
-                    ...(horizontalReadInProgress
-                        ? []
-                        : [
-                            root.getBoundingClientRect().width,
-                            root.querySelector<HTMLElement>('.xterm-screen')?.getBoundingClientRect().width ?? 0,
-                        ]),
-                );
+                : Math.max(width, root.getBoundingClientRect().width);
             const renderedCssWidth = `${Math.max(terminalHost.clientWidth, Math.ceil(renderedWidth))}px`;
             if (spacer.style.width !== renderedCssWidth) spacer.style.setProperty('width', renderedCssWidth, 'important');
             if (spacer.style.minWidth !== renderedCssWidth) spacer.style.setProperty('min-width', renderedCssWidth, 'important');
@@ -2792,6 +2900,29 @@
         return false;
     }
 
+    let shortRowsView = '';
+    let shortRowsTimer: number | undefined;
+    /** Una línea larga del historial, o la reserva de su salida, deja el panel
+     *  ancho; sobre filas cortas eso es una barra sin nada que enseñar. Con la
+     *  vista quieta se encoge lo que se desplaza, no la rejilla: el historial no se
+     *  reenvuelve, y `ensureVisibleTextReachable` lo amplía si hace falta. */
+    function narrowOverShortRows(idleBar: boolean): void {
+        const buffer = term?.buffer.active;
+        const view = idleBar && buffer ? `${buffer.viewportY}/${buffer.length}` : '';
+        if (view === shortRowsView) return;
+        shortRowsView = view;
+        window.clearTimeout(shortRowsTimer);
+        if (!view) return;
+        shortRowsTimer = window.setTimeout(() => {
+            // Otro reajuste puede volver a ensanchar con la vista en el mismo sitio.
+            shortRowsView = '';
+            if (!terminalHost) return;
+            terminalHost.style.setProperty('--terminal-content-width', `${terminalHost.clientWidth}px`);
+            syncTerminalRootWidth(terminalHost.clientWidth);
+            scheduleHorizontalScrollState();
+        }, 300);
+    }
+
     function updateHorizontalScrollState(): void {
         horizontalStateFrame = undefined;
         ensureVisibleTextReachable();
@@ -2816,6 +2947,8 @@
         if (terminalHost) terminalHost.style.overflowX = physicalOverflow ? 'auto' : 'hidden';
         horizontalCanScrollRight = canScrollRight && (visibleOverflow || physicalOverflow);
         if (host) host.dataset.horizontalOverflow = String(horizontalCanScrollRight);
+        narrowOverShortRows(viewport.scrollWidth > viewport.clientWidth + 1 && viewport.scrollLeft <= 1
+            && !visibleOverflow && !terminalOutputBusy && !fullScreenApp && !userEditing && inputWideReservationColumns === 0);
         const buffer = term?.buffer.active;
         const cursorRowVisible = buffer !== undefined
             && buffer.cursorY + buffer.baseY >= buffer.viewportY
@@ -2833,11 +2966,24 @@
     }
 
     function onHorizontalViewportScroll(): void {
-        if (!horizontalProgrammaticScroll) {
-            const userGesture = horizontalPointerDown
-                || performance.now() - lastHorizontalGestureAt < HORIZONTAL_GESTURE_WINDOW_MS;
+        const userGesture = horizontalPointerDown
+            || performance.now() - lastHorizontalGestureAt < HORIZONTAL_GESTURE_WINDOW_MS;
+        // La app acaba de colocar la vista, pero no aquí: la ha movido el
+        // usuario mientras tanto. Darlo por propio deshacía su gesto.
+        const movedByUser = userGesture
+            && Math.abs((getHorizontalViewport()?.scrollLeft ?? 0) - horizontalProgrammaticScrollLeft) > 1;
+        if (!userGesture && horizontalUserScrolled) {
+            // Al volver el foco a la ventana, el navegador enseña el textarea
+            // de xterm, en el prompt: a quien leía el final de una línea larga
+            // lo llevaba a la izquierda (build 41, 30-12). El evento llega
+            // antes de pintar: devolverlo aquí no se ve.
+            const viewport = getHorizontalViewport();
+            const wanted = viewport ? Math.min(horizontalReadLeft, viewport.scrollWidth - viewport.clientWidth) : 0;
+            if (viewport && Math.abs(viewport.scrollLeft - wanted) > 1) setHorizontalScrollLeft(viewport, wanted);
+        } else if (!horizontalProgrammaticScroll || movedByUser) {
             if (userGesture) {
                 horizontalUserScrolled = true;
+                horizontalReadLeft = getHorizontalViewport()?.scrollLeft ?? 0;
                 // No expirar mientras el usuario está arrastrando o leyendo una
                 // línea larga. La entrada de una tecla nueva lo libera abajo.
                 horizontalScrollLockUntil = Number.POSITIVE_INFINITY;
@@ -2889,8 +3035,11 @@
     function onInnerHorizontalScroll(event: Event): void {
         const target = event.target;
         if (target === terminalHost || !(target instanceof HTMLElement) || target instanceof HTMLTextAreaElement) return;
-        if (target.scrollLeft === 0) return;
+        // En vertical solo ese contenedor: el historial lo mueve xterm aparte.
+        const vertical = target.matches('.xterm-scrollable-element') && target.scrollTop !== 0;
+        if (target.scrollLeft === 0 && !vertical) return;
         target.scrollLeft = 0;
+        if (vertical) target.scrollTop = 0;
         window.requestAnimationFrame(() => {
             if (!destroyed) keepCursorHorizontallyVisible();
         });
@@ -2918,6 +3067,7 @@
         const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
         viewport.scrollLeft = Math.max(0, Math.min(maxScrollLeft, viewport.scrollLeft + normalizedDelta));
         horizontalUserScrolled = true;
+        horizontalReadLeft = viewport.scrollLeft;
         horizontalScrollLockUntil = Number.POSITIVE_INFINITY;
         scheduleHorizontalScrollState();
     }
@@ -2933,7 +3083,8 @@
         const viewport = getHorizontalViewport();
         if (!viewport) return;
         const reset = () => {
-            if (destroyed || !userEditing) return;
+            // Teclear suelta la lectura; si ya la ha retomado, no se la quita.
+            if (destroyed || !userEditing || horizontalUserScrolled) return;
             if (viewport.scrollLeft > 0) setHorizontalScrollLeft(viewport, 0);
         };
         reset();
@@ -3242,7 +3393,7 @@
 
     function handleTerminalOutputBusy(event: Event): void {
         if (!eventBelongsToPane(event)) return;
-        const detail = (event as CustomEvent<{ tabId?: string; data?: string; kind?: string }>).detail;
+        const detail = (event as CustomEvent<{ tabId?: string; data?: string; kind?: string; newSession?: boolean }>).detail;
         // ConPTY manda secuencias invisibles nada más arrancar: el aviso sigue
         // hasta que haya algo que leer.
         if (detail?.data && withoutTerminalControls(detail.data).trim()) clearStartupHint();
@@ -3268,13 +3419,12 @@
             inputPtyWarmupDone = false;
             inputLogicalLength = 0;
             inputLineSubmitted = false;
-            // Sin `data` es el borrado del backend, que sustituye la sesión: una
-            // orden abierta en la anterior no la cierra el primer prompt de la
-            // nueva. Un `CSI 2J` dentro de la salida no acaba con ninguna orden.
-            if (detail.data === undefined) {
-                commandTracker?.clear();
-                commandJumpLine = null;
-            }
+            // Una orden abierta en la sesión anterior no la cierra el primer
+            // prompt de la nueva. Un `clear` escrito sí termina con el suyo:
+            // al olvidarlo, la pestaña se quedaba ocupada y llamada «clear»
+            // (26-12).
+            if (detail.newSession) commandTracker?.clear();
+            if (detail.data === undefined) commandJumpLine = null;
         }
         // Reservar el ancho a partir del bloque PTY antes de que App.svelte
         // lo escriba en xterm. Esto cubre salidas que ConPTY ya fragmentó
@@ -3354,6 +3504,7 @@
     function onTerminalOutputIdle(event: Event): void {
         if (!eventBelongsToPane(event)) return;
         terminalOutputBusy = false;
+        scheduleHorizontalScrollState();
         if (ptySyncPendingAfterOutput) {
             ptySyncPendingAfterOutput = false;
             syncPtyToTerminalAfterOutput();
@@ -3382,6 +3533,9 @@
             && Date.now() - fullScreenAppSince > AI_COMMAND_MIN_MS
             && shellPromptAtCursor()) {
             setFullScreenApp(null);
+            // Si no los tocó ella, se quedan: el perfil de la shell puede tener
+            // los suyos (base16-shell y parecidos).
+            if (appChangedColors) restoreThemeColors();
         }
         // Aplicar la mayor reserva una sola vez, después de que la cola de
         // escritura de xterm haya quedado vacía. Durante la ráfaga se acumula
@@ -3563,7 +3717,9 @@
                 outputBurstWide = false;
                 reservedOutputColumns = 0;
                 pendingOutputColumns = 0;
-                if (terminalHost && viewportColumns >= 4) {
+                // Encoger el lienzo lleva la barra a cero: a quien está leyendo
+                // una línea larga no se le mueve la vista (build 31, 27-12).
+                if (terminalHost && viewportColumns >= 4 && !horizontalUserScrolled) {
                     terminalHost.style.setProperty('--terminal-content-width', `${terminalHost.clientWidth}px`);
                 }
                 requestAnimationFrame(() => fitAndReport());
@@ -3701,6 +3857,7 @@
         // otro entorno empieza como shell aunque el anterior dejara la
         // pantalla alternativa activa.
         setFullScreenApp(environmentFullScreenReason(detail.envId, environmentWidthOptions()));
+        restoreThemeColors();
         if (!environmentSwitchPending) {
             environmentSwitchSnapshot = {
                 inputReady,
@@ -4205,8 +4362,14 @@
             || /\bREPL\b/iu.test(tabLabel);
     }
 
+    /** Una consola que Windows ha traspasado (`ADOPTED_ENV_ID`): el programa ya
+     *  está en marcha y puede no ser una shell ni tener prompt. */
+    function paneIsAdopted(): boolean {
+        return app.tabs.find((tab) => tab.id === tabId)?.envId === 'handoff';
+    }
+
     function startupBannerExpected(): boolean {
-        if (paneIsRepl() || app.preferences?.showSystemBanner === false) return false;
+        if (paneIsAdopted() || paneIsRepl() || app.preferences?.showSystemBanner === false) return false;
         const cellHeight = terminalCellHeight();
         const physicalRows = terminalHost && cellHeight > 0
             ? Math.floor(terminalHost.clientHeight / cellHeight)
@@ -4231,6 +4394,12 @@
         // abrir la entrada aunque esa hidratación llegue más tarde.
         const renderedRows = [...terminalHost?.querySelectorAll<HTMLElement>('.xterm-rows > div') ?? []]
             .map((row) => row.textContent ?? '').join('\n');
+        // Su consola guarda lo que se teclee hasta que el programa lo lea: se
+        // escribe desde que hay algo que ver.
+        if (paneIsAdopted()) {
+            const { baseY, cursorX, cursorY } = term.buffer.active;
+            return reportStartupReady(baseY + cursorX + cursorY > 0);
+        }
         const environmentId = startupEnvironmentId ?? app.tabs.find((tab) => tab.id === tabId)?.envId;
         const startupLanguage = /(?:^|:)lang:/u.test(environmentId ?? '') ? replLanguageId(environmentId) : '';
         if ((startupLanguage === 'java' && /(?:^|\n)\s*jshell>\s?/mu.test(renderedRows))
@@ -4258,46 +4427,28 @@
         if (!startupBannerExpected()) return reportStartupReady(terminalPromptVisible());
         const buffer = term.buffer.active;
         const start = Math.max(0, buffer.length - Math.max(term.rows + 20, 64));
-        let text = '';
-        let titleRow = -1;
+        const lines: string[] = [];
         for (let row = start; row < buffer.length; row += 1) {
-            const line = buffer.getLine(row)?.translateToString(true) ?? '';
-            if (/WTerminal|LTerminal/u.test(line)) titleRow = row;
-            text += `${line}\n`;
+            lines.push(buffer.getLine(row)?.translateToString(true) ?? '');
         }
-        const titleIndex = Math.max(
-            text.lastIndexOf('WTerminal'),
-            text.lastIndexOf('LTerminal'),
-        );
-        const latestBanner = titleIndex >= 0 ? text.slice(titleIndex) : text;
-        const separatorCount = (latestBanner.match(/-{20,}/g) ?? []).length;
-        // El perfil completo tiene separador de apertura y cierre. El perfil
-        // esencial no dibuja marcos, pero siempre conserva CPU/Memoria/Uptime;
-        // exigir sus dos filas evita liberar la entrada al ver solo la cabecera
-        // mientras el resto del bloque aún llega desde la PTY.
-        const fullBannerComplete = separatorCount >= 2;
-        const compactBannerComplete = separatorCount === 0
-            && /(?:Uptime|Tiempo activo)/i.test(latestBanner)
-            && /(?:Memory|Memoria)/i.test(latestBanner);
-        return reportStartupReady((terminalPromptVisible()
-                || shellPromptAfterBanner(latestBanner)
-                || (titleRow >= 0 && promptMarkedBelow(titleRow)))
-            && /(?:WTerminal|LTerminal)\s+\d/i.test(latestBanner)
-            && (fullBannerComplete || compactBannerComplete));
+        const promptVisible = terminalPromptVisible();
+        const title = bannerTitleRow(lines);
+        if (title < 0) return reportStartupReady(false);
+        // Un prompt por debajo del título: no el de la sesión anterior, que
+        // puede seguir en pantalla mientras llega el banner. Sin mirar las
+        // etiquetas de las filas, que cambian con el idioma y se pueden ocultar.
+        // Vale aunque lleve una orden detrás: en la pestaña de una acción que
+        // deja un programa preguntando (`gh auth login` y su Y/n) el prompt queda
+        // encima de la salida, lejos del cursor.
+        const below = lines.slice(title + 1).filter((line) => line.trim() !== '');
+        return reportStartupReady(promptMarkedBelow(start + title)
+            || below.some((line) => isShellInputLine(line))
+            || (promptVisible && below.length >= 2));
     }
 
     /** La shell marcó el final de un prompt por debajo de `row`. */
     function promptMarkedBelow(row: number): boolean {
         return lastPromptMark !== undefined && !lastPromptMark.isDisposed && lastPromptMark.line > row;
-    }
-
-    /** Una línea de prompt de shell después del banner, aunque lleve una orden
-     *  detrás: la shell ya terminó de arrancar. Es la pestaña que abre una
-     *  acción del panel y deja corriendo un programa que pregunta (`gh auth
-     *  login` y su Y/n): el prompt queda encima de la salida, lejos del
-     *  cursor, y las teclas esperaban al seguro de 35 s sin responder. */
-    function shellPromptAfterBanner(latestBanner: string): boolean {
-        return latestBanner.split('\n').some((line) => isShellInputLine(line));
     }
 
     function terminalPromptlessReplStartupReady(): boolean {
@@ -4331,8 +4482,7 @@
             const rows = term.rows;
             const cols = fullScreenApp ? protectedPtyColumns(term.cols) : term.cols;
             if (!force && ptyAlreadyHas(cols, rows)) return;
-            await api.resize(tabId, cols, rows, fullScreenApp);
-            lastPtySize = { cols, rows };
+            await resizePty(cols, rows);
         });
     }
 
@@ -4342,6 +4492,9 @@
 
     function noteXtermGeometry(): void {
         if (!term || lastPtySize.rows === 0 || term.rows >= lastPtySize.rows) return;
+        // Solo se empujan líneas al historial si el cursor estaba abajo. Sin eso
+        // no hay nada que repetir, y el vaivén de tamaño cortaba `timeout`.
+        if (term.buffer.active.cursorY < term.rows - 1) return;
         if (!xtermTransientShrink || term.rows < xtermTransientShrink.rows) {
             xtermTransientShrink = { cols: term.cols, rows: term.rows };
         }
@@ -4354,8 +4507,7 @@
         xtermTransientShrink = null;
         if (!shrink || shrink.rows >= finalRows || shrink.rows >= lastPtySize.rows) return;
         const cols = protectedPtyColumns(shrink.cols);
-        await api.resize(tabId, cols, shrink.rows, fullScreenApp);
-        lastPtySize = { cols, rows: shrink.rows };
+        await resizePty(cols, shrink.rows);
     }
 
     /** Columnas que puede recibir ConPTY sin encoger una reserva de entrada
@@ -4401,8 +4553,7 @@
             const targetCols = protectedPtyColumns(term.cols);
             if (ptyAlreadyHas(targetCols, rows)) return;
             await replayTransientShrink(rows);
-            await api.resize(tabId, targetCols, rows, fullScreenApp);
-            lastPtySize = { cols: targetCols, rows };
+            await resizePty(targetCols, rows);
             if (!destroyed && term && term.cols !== targetCols) term.resize(targetCols, rows);
         }).catch((error) => {
             if (!destroyed) console.debug('[TerminalPane] resize aplazado omitido', error);
@@ -4493,6 +4644,13 @@
         syncPtyWidthForFullScreen();
     }
 
+    /** Los colores del tema: Crush cambia el fondo de la terminal (OSC 11) y al
+     *  salir no lo devolvía, así que lo siguiente salía con el suyo (26-12). */
+    function restoreThemeColors(): void {
+        appChangedColors = false;
+        term?.write('\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07');
+    }
+
     /** El ajuste en modo pantalla completa: filas y columnas visibles, sin
      *  reservas ni desplazamiento horizontal. La PTY lo recibe por
      *  `term.resize` (columnas) y por el aviso de xterm (filas). */
@@ -4502,9 +4660,9 @@
         const dims = fitAddon.proposeDimensions();
         if (!dims) return;
         const cols = Math.max(FULL_SCREEN_MIN_COLS, measuredVisibleColumns());
-        const rows = Math.max(1, dims.rows);
         terminalHost.style.setProperty('--terminal-content-width', `${terminalHost.clientWidth}px`);
         terminalHost.dataset.horizontalTail = 'false';
+        const rows = Math.min(Math.max(1, dims.rows), fittingRows());
         syncTerminalRootWidth(terminalHost.clientWidth);
         if (cols < term.cols) scheduleFullScreenRepaint();
         if (cols !== currentDisplayCols() || cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
@@ -4536,14 +4694,23 @@
                 // algo fallara, xterm la suelta solo pasado un segundo.
                 term.write('\x1b[?2026h\x1b[2J');
                 try {
-                    await api.resize(tabId, cols, rows, true);
-                    lastPtySize = { cols, rows };
+                    await resizePty(cols, rows);
                     await new Promise((resolve) => window.setTimeout(resolve, FULL_SCREEN_REPAINT_PAUSE_MS));
                 } finally {
                     if (!destroyed && term) term.write('\x1b[?2026l');
                 }
             });
         }, FULL_SCREEN_REPAINT_DELAY_MS);
+    }
+
+    /** Filas enteras que caben desde donde empiezan las de xterm (encima van
+     *  los elementos que dan ancho a la barra) hasta la barra horizontal. */
+    function fittingRows(): number {
+        const cellHeight = terminalCellHeight();
+        const rows = terminalHost?.querySelector('.xterm-rows');
+        if (!terminalHost || !rows || cellHeight <= 0) return Number.POSITIVE_INFINITY;
+        const top = rows.getBoundingClientRect().top - terminalHost.getBoundingClientRect().top - terminalHost.clientTop;
+        return Math.max(1, Math.floor((terminalHost.clientHeight - top) / cellHeight + 0.01));
     }
 
     function fitAndReport(minimumCols = 0, forceReflow = false): void {
@@ -4785,24 +4952,14 @@
                 const wasAtBottom = bufferBeforeResize.viewportY >= bufferBeforeResize.baseY - 1;
                 // Verificar que el alto total ocupado por las filas no sobrepase la caja
                 // usable del host para evitar que la última línea de comandos se solape con el borde.
-                const core = (term as any)._core;
-                const cellHeight = core?._renderService?.dimensions?.css?.cell?.height;
-                if (cellHeight && cellHeight > 0) {
-                    const style = window.getComputedStyle(terminalHost);
-                    const paddingTop = parseFloat(style.paddingTop) || 0;
-                    const paddingBottom = parseFloat(style.paddingBottom) || 0;
-                    const availableHeight = terminalHost.clientHeight - paddingTop - paddingBottom;
-                    if (dims.rows * cellHeight > availableHeight && dims.rows > 1) {
-                        dims.rows -= 1;
-                    }
-                }
+                dims.rows = Math.min(dims.rows, fittingRows());
                 const viewport = getHorizontalViewport();
                 const previousScrollLeft = viewport?.scrollLeft ?? 0;
                 const previousMaximumScrollLeft = viewport
                     ? Math.max(0, viewport.scrollWidth - viewport.clientWidth)
                     : 0;
                 const wasAtHorizontalEnd = previousMaximumScrollLeft > 0
-                    && previousScrollLeft >= previousMaximumScrollLeft - 2;
+                    && previousScrollLeft >= Math.min(previousMaximumScrollLeft, horizontalTextEnd(viewport!)) - 2;
                 // Una redimensión que sigue a `Enter` no debe conservar el
                 // pequeño `scrollLeft` que dejó el cursor al final de la
                 // edición. Ese desplazamiento intermedio corta el prompt y
@@ -4810,7 +4967,7 @@
                 // barra. Solo preservamos la posición cuando es una decisión
                 // explícita del usuario o mientras la línea sigue editándose
                 // (y entonces sin saltar al extremo: manda el cursor).
-                const scrollBeforeResize: HorizontalScrollBeforeResize = {
+                let scrollBeforeResize: HorizontalScrollBeforeResize = {
                     userScrolled: horizontalUserScrolled,
                     editing: userEditing,
                     previousScrollLeft,
@@ -5056,7 +5213,7 @@
                     const maximumScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
                     setHorizontalScrollLeft(
                         viewport,
-                        horizontalScrollAfterResize(scrollBeforeResize, maximumScrollLeft),
+                        horizontalScrollAfterResize(scrollBeforeResize, maximumScrollLeft, horizontalTextEnd(viewport)),
                         3,
                     );
                     // El ancho físico del xterm/spacer se publica después del
@@ -5067,9 +5224,12 @@
                     const restoreHorizontalPosition = () => {
                         if (destroyed) return;
                         const currentMaximum = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+                        const textEnd = horizontalTextEnd(viewport);
+                        scrollBeforeResize = horizontalScrollAfterGesture(scrollBeforeResize, viewport.scrollLeft,
+                            horizontalProgrammaticScrollLeft, horizontalUserScrolled, currentMaximum, textEnd);
                         setHorizontalScrollLeft(
                             viewport,
-                            horizontalScrollAfterResize(scrollBeforeResize, currentMaximum),
+                            horizontalScrollAfterResize(scrollBeforeResize, currentMaximum, textEnd),
                             3,
                         );
                         // Una tecla escrita durante el reajuste ya movió la
@@ -5122,6 +5282,13 @@
             // Ampliar aquí, en el mismo paso que la rejilla, que la fila más
             // ancha a la vista se alcance desde el primer momento.
             ensureVisibleTextReachable();
+            // Con el ancho nuevo puede haber salido la barra horizontal, que
+            // le quita sitio a la última fila: se ajusta aquí y no un segundo
+            // después, cuando lo viera el ResizeObserver.
+            if (fittingRows() < term.rows) {
+                term.resize(term.cols, fittingRows());
+                if (!userScrolledBack) term.scrollToBottom();
+            }
             scheduleHorizontalScrollState();
             // El inspector del WebView y algunos gestores de ventanas cambian
             // el viewport sin emitir un resize convencional. Exponer las
@@ -5183,8 +5350,7 @@
                 }
                 try {
                     await replayTransientShrink(rows);
-                    await api.resize(tabId, targetCols, rows, fullScreenApp);
-                    lastPtySize = { cols: targetCols, rows };
+                    await resizePty(targetCols, rows);
                     if (destroyed) return;
                     // El resize del PTY puede provocar un repintado propio de
                     // ConPTY después del resize local de xterm. Reaplicar la
@@ -5262,13 +5428,15 @@
             // las URL detectadas (ver `syncTerminalLinks`).
             linkHandler: terminalLinkHandler(preferences?.terminalLinks !== false),
             scrollback: preferences?.terminalScrollback ?? 5000,
+            screenReaderMode: app.readsAloud,
+            minimumContrastRatio: app.terminalContrast,
             fontFamily: preferences ? terminalFont(preferences, app.fonts) : 'monospace',
             fontSize: preferences?.terminalFontSize ?? 14,
             lineHeight: preferences?.terminalLineHeight ?? 1.5,
             letterSpacing: preferences?.terminalLetterSpacing ?? 0,
             fontWeight: preferences ? terminalFontWeight(preferences) : 400,
             scrollSensitivity: preferences?.terminalScrollSensitivity ?? 3,
-            theme: preferences ? terminalTheme(preferences, app.themes) : undefined,
+            theme: app.painted ? terminalTheme(app.paintedFor(tabId)!, app.themes) : undefined,
             // El PTY de Windows es ConPTY. Declararlo permite a xterm aplicar
             // sus heurísticas de wrapping al cambiar de 1 a varios paneles;
             // sin esta marca el reflow trata las filas como Unix y puede
@@ -5308,7 +5476,18 @@
             // (28-11: «Out of Memory» compilando con cargo en modo detallado).
             const scrollback = scrollbackForColumns(app.preferences?.terminalScrollback ?? 10000, gridCols);
             if (term && term.options.scrollback !== scrollback) term.options.scrollback = scrollback;
+            // Al quitar una fila, xterm baja también la vista: quien leía el
+            // historial veía moverse el texto (al salir la barra horizontal, al
+            // encoger la ventana). La marca sigue a la línea que estaba arriba.
+            const buffer = term?.buffer.active;
+            const reading = term && buffer?.type === 'normal' && buffer.viewportY < buffer.baseY
+                ? term.registerMarker(buffer.viewportY - buffer.baseY - buffer.cursorY)
+                : undefined;
             resizeGrid(gridCols, rows);
+            if (reading) {
+                if (reading.line >= 0) scrollToLine(reading.line);
+                reading.dispose();
+            }
             // Diagnóstico de los E2E: columnas reales de la rejilla.
             if (host && term) host.dataset.gridCols = String(term.cols);
         };
@@ -5348,6 +5527,12 @@
         };
         term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, watchPrivateMode(true));
         term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, watchPrivateMode(false));
+        for (const code of [4, 10, 11, 12]) {
+            term.parser.registerOscHandler(code, (data) => {
+                if (fullScreenApp && !data.includes('?')) appChangedColors = true;
+                return false;
+            });
+        }
         const environmentReason = environmentFullScreenReason(
             app.tabs.find((tab) => tab.id === tabId)?.envId,
             environmentWidthOptions(),
@@ -5396,12 +5581,15 @@
         const xtermRoot = terminalHost.querySelector<HTMLElement>('.xterm');
         if (xtermRoot) {
             rootWidthObserver = new ResizeObserver(() => {
-                if (destroyed || rootWidthSyncFrame !== undefined) return;
+                if (destroyed) return;
+                // Todo lo que ensancha el panel pasa por la raíz de xterm.
+                scheduleHorizontalScrollState();
+                if (rootWidthSyncFrame !== undefined) return;
                 rootWidthSyncFrame = window.requestAnimationFrame(() => {
                     rootWidthSyncFrame = undefined;
                     if (destroyed || !terminalHost || !xtermRoot.isConnected) return;
+                    // Solo la raíz: ver `refreshSpacer`.
                     const rootWidth = xtermRoot.getBoundingClientRect().width;
-                    const screenWidth = xtermRoot.querySelector<HTMLElement>('.xterm-screen')?.getBoundingClientRect().width ?? 0;
                     const cellWidth = terminalCellWidth();
                     const visibleColumns = cellWidth > 0
                         ? Math.max(1, Math.floor(terminalHost.clientWidth / cellWidth))
@@ -5416,7 +5604,6 @@
                     const width = Math.max(
                         terminalHost.clientWidth,
                         Math.ceil(rootWidth),
-                        Math.ceil(screenWidth),
                         reservedInputWidth,
                         inputReservationActive ? styleWidth : 0,
                     );
@@ -5426,8 +5613,7 @@
                     if (spacer.style.width !== cssWidth) spacer.style.setProperty('width', cssWidth, 'important');
                     if (spacer.style.minWidth !== cssWidth) spacer.style.setProperty('min-width', cssWidth, 'important');
                     const renderedOverflow = inputReservationActive
-                        || rootWidth > terminalHost.clientWidth + 1
-                        || screenWidth > terminalHost.clientWidth + 1;
+                        || rootWidth > terminalHost.clientWidth + 1;
                     terminalHost.dataset.horizontalTail = String(renderedOverflow);
                     terminalHost.style.overflowX = renderedOverflow ? 'auto' : 'hidden';
                     const pane = terminalHost.closest<HTMLElement>('.tab-pane');
@@ -5450,6 +5636,7 @@
             openSearch();
         };
         terminalHost.addEventListener('keydown', terminalSearchHandler, true);
+        terminalHost.addEventListener('paste', onNativePaste, true);
         horizontalViewport = terminalHost;
         horizontalViewport?.addEventListener('scroll', onHorizontalViewportScroll, { passive: true });
         // `scroll` no burbujea: en captura llega el de los elementos interiores.
@@ -5495,7 +5682,7 @@
         term.onRender(() => restoreScrollAfterRender());
         mountFinished('ok', { cols: term.cols, rows: term.rows });
 
-        term.onData((data) => {
+        const handleInput = (data: string): void => {
             // xterm puede activar el informe de foco y emitir ESC[I / ESC[O al
             // entrar o salir de un diálogo. Esas secuencias sí deben llegar a
             // la shell, pero no son texto editado: si envenenan `mirroredLine`
@@ -5508,6 +5695,14 @@
             // WebKit. No son edición del usuario: marcarlas como tal
             // bloqueaba la limpieza segura de una casilla que se encogía.
             const terminalResponse = /^(?:(?:\x1b\[[0-9;?]*[ -/]*[@-~])|(?:\x1bO.)|(?:\x1b\].*\x07))+$/u.test(editingData);
+            if (heldInput && editingData && (!terminalResponse || NAVIGATION_KEY.test(editingData))) {
+                if (!editingData.includes('\u0003')) {
+                    heldInput.push(data);
+                    return;
+                }
+                // Ctrl+C descarta lo adelantado y devuelve el teclado a la shell.
+                heldInput = null;
+            }
             // `onData` solo recibe teclas del usuario, no la salida de la
             // shell. Mantener este estado separado del espejo ASCII también
             // cubre nano, REPLs y entradas con teclas de control.
@@ -5605,7 +5800,7 @@
                 if (hiddenScrollState) hiddenScrollState = { atBottom: true, viewportY: 0 };
                 term?.scrollToBottom();
             }
-            if (editingData.includes('\r') || editingData.includes('\n') || editingData.includes('\u0003')) {
+            if (!editingData.startsWith('\x1b[200~') && /[\r\n\u0003]/u.test(editingData)) {
                 userEditing = false;
                 inputLineSubmitted = true;
                 flushPendingBannerSettingsRefresh();
@@ -5614,6 +5809,9 @@
                 inputLineSubmitted = false;
                 submittedCommand = null;
             }
+            // En un pegado protegido los saltos son texto: la shell no ejecuta
+            // nada hasta el Intro, y aquí no se da la orden por enviada.
+            const heldPaste = editingData.startsWith('\x1b[200~');
             const mirroredData = editingData
                 .replaceAll('\x1b[200~', '')
                 .replaceAll('\x1b[201~', '');
@@ -5633,7 +5831,7 @@
             // línea completa (pegado, IME y algunas configuraciones de Fish).
             // Solo se intercepta una línea única; un pegado multilínea sigue
             // viajando intacto a la shell.
-            const terminators = [...mirroredLineData.matchAll(/[\r\n]/g)];
+            const terminators = heldPaste ? [] : [...mirroredLineData.matchAll(/[\r\n]/g)];
             const enterAt = terminators.length === 1 ? terminators[0].index : undefined;
             const beforeEnter = enterAt === undefined ? mirroredLineData : mirroredLineData.slice(0, enterAt);
             const afterEnter = enterAt === undefined ? '' : mirroredLineData.slice(enterAt + 1);
@@ -5656,8 +5854,9 @@
                 mirroredLine = '';
                 inputLineSubmitted = true;
                 exposeInputMirror('internal-enter');
+                heldInput = [];
                 void runInternal(line)
-                    .then(({ handled, shellPrintsPrompt }) => {
+                    .then(async ({ handled, shellPrintsPrompt }) => {
                         if (!handled) {
                             void api.sendInput(tabId, data);
                             return;
@@ -5674,8 +5873,9 @@
                         // código null).
                         if (!shellPrintsPrompt) {
                             commandTracker?.appEnter();
-                            void api.sendInput(tabId, '\r');
+                            await sendAndSettle('\r');
                         }
+                        if (destroyed) return;
                         term?.scrollToBottom();
                         // El Enter de cierre y la salida interna son
                         // asíncronos. Dar un frame a ConPTY antes de volver a
@@ -5692,6 +5892,11 @@
                         // comportamiento normal de la shell y no perder Enter.
                         console.error('[TerminalPane] internal command failed', error);
                         void api.sendInput(tabId, data);
+                    })
+                    .finally(() => {
+                        const held = heldInput ?? [];
+                        heldInput = null;
+                        if (!destroyed) for (const chunk of held) handleInput(chunk);
                     });
                 return;
             }
@@ -5823,7 +6028,8 @@
                 inputResizeBarrier = resizeQueue;
             }
             enqueueTerminalInput(data, inputResizeBarrier ?? resizeQueue);
-        });
+        };
+        term.onData(handleInput);
 
         // Las acciones de navegación no se resuelven aquí: App.svelte las
         // captura una sola vez, antes del textarea oculto de xterm, y consulta
@@ -6076,6 +6282,7 @@
         outputInputResolve?.();
         outputInputResolve = undefined;
         if (tinyLayoutFitTimer !== undefined) window.clearTimeout(tinyLayoutFitTimer);
+        window.clearTimeout(shortRowsTimer);
         if (rootWidthSyncFrame !== undefined) window.cancelAnimationFrame(rootWidthSyncFrame);
         if (fitQuietTimer) window.clearTimeout(fitQuietTimer);
         if (wideReleaseTimer) window.clearTimeout(wideReleaseTimer);
@@ -6097,6 +6304,7 @@
         horizontalViewport?.removeEventListener('wheel', onTerminalWheel, { capture: true });
         if (terminalSearchHandler) terminalHost?.removeEventListener('keydown', terminalSearchHandler, true);
         terminalSearchHandler = undefined;
+        terminalHost?.removeEventListener('paste', onNativePaste, true);
         searchAddon?.dispose();
         searchAddon = undefined;
         searchOpen = false;
@@ -6121,8 +6329,42 @@
     });
 
     async function pasteFromClipboard(): Promise<void> {
-        const text = await api.readClipboard();
-        if (text) void api.sendInput(tabId, text);
+        await pasteText(await api.readClipboard() ?? '');
+    }
+
+    /** Ctrl+V del sistema, Mayús+Insert o el botón central: el navegador lo
+     *  entrega como evento y xterm lo mandaría sin preguntar. */
+    function onNativePaste(event: ClipboardEvent): void {
+        event.preventDefault();
+        event.stopPropagation();
+        void pasteText(event.clipboardData?.getData('text/plain') ?? '');
+    }
+
+    /** Todo lo que se pega entra por aquí: limpio, preguntando antes si son
+     *  varias líneas y con `term.paste`, que se lo entrega a la shell como un
+     *  pegado y no como si se teclearan. */
+    async function pasteText(raw: string): Promise<void> {
+        const text = cleanPaste(raw);
+        if (!term || !text) return;
+        const lines = pasteLines(text);
+        const held = term.modes.bracketedPasteMode;
+        if (asksBeforePaste(app.preferences, lines.length, held, fullScreenApp)) {
+            const shown = lines.slice(0, 200).join('\n');
+            const yes = await app.ask({
+                id: 'paste',
+                title: app.t('paste.askTitle', '¿Pegar {n} líneas?').replace('{n}', String(lines.length)),
+                text: held
+                    ? app.t('paste.askHeld', 'Esta shell las recibe juntas y no ejecuta nada hasta que pulses Intro.')
+                    : app.t('paste.askRuns', 'Esta shell puede ejecutar cada línea nada más pegarla. Revisa que sea lo que quieres.'),
+                detail: lines.length > 200 ? `${shown}\n…` : shown,
+                yes: app.t('menu.paste', 'Pegar'),
+                never: () => void app.savePreferences({ pasteWarning: false }),
+            });
+            if (destroyed) return;
+            term?.focus();
+            if (!yes) return;
+        }
+        term?.paste(text);
     }
 
     /** Rango seleccionado en xterm (filas absolutas; `end` excluido), o null
@@ -6237,17 +6479,33 @@
         return app.t('menu.searchSelection', 'Buscar «{text}»').replace('{text}', shown);
     }
 
+    /** Las opciones del menú que se ven (20-12: el menú es modular). */
+    const hiddenMenu = $derived(hiddenMenuItems(app.preferences?.terminalMenuHidden));
+    function showsMenuItem(id: string): boolean {
+        const item = TERMINAL_MENU_CONTROLS[id];
+        return !hiddenMenu.has(item) && !(item === 'clear' && paneIsRepl()) && !(item === 'openDirectory' && app.preferences?.showExplorerPanel === false);
+    }
+
     function onContextMenu(event: MouseEvent): void {
         event.preventDefault();
         event.stopPropagation();
-        // El menú incluye la acción de carpeta y mide ~210x170: se aparta de
-        // los bordes para que tampoco quede cortado en ventanas pequeñas.
-        // El límite horizontal debe usar la anchura nueva (190px mínimo), no
-        // la de la versión anterior del menú (150px).
-        menu = {
-            x: Math.max(8, Math.min(event.clientX, window.innerWidth - 276)),
-            y: Math.max(8, Math.min(event.clientY, window.innerHeight - 240))
-        };
+        // Clic derecho para pegar, o copiar/pegar, como las consolas de
+        // Windows (20-12); con Mayús, el menú igualmente.
+        const direct = rightClickAction(app.preferences?.terminalRightClick, Boolean(term?.hasSelection()), event.shiftKey);
+        if (direct === 'copy') {
+            void api.writeClipboard(term?.getSelection() ?? '');
+            term?.clearSelection();
+            term?.focus();
+            return;
+        }
+        if (direct === 'paste') {
+            void pasteFromClipboard();
+            term?.focus();
+            return;
+        }
+        if (!menuGroups('terminal-menu', app.skin, showsMenuItem).length) return;
+        // `keepInside` lo aparta de los bordes: su tamaño depende del tema.
+        menu = { x: event.clientX, y: event.clientY };
         perf.mark('ui.context-menu.open', { tabId, x: event.clientX, y: event.clientY });
     }
 
@@ -6289,6 +6547,7 @@
         clearTimeout(busyWatchTimer);
         busyWatchTimer = undefined;
         busyWatchCommand = command.trim() || null;
+        app.noteRunning(tabId, busyWatchCommand);
         const prefs = app.preferences;
         if (!busyWatchCommand || !prefs || (prefs.busyTabRename === false && prefs.busyTabColor === false)) return;
         const watched = busyWatchCommand;
@@ -6304,7 +6563,10 @@
         clearTimeout(busyWatchTimer);
         busyWatchTimer = undefined;
         busyWatchCommand = null;
+        app.noteRunning(tabId, null);
         app.clearBusyTab(tabId);
+        agentAdviceSeq += 1;
+        agentAdvice = null;
     }
 
     function commandSummary(record: CommandRecord): string {
@@ -6375,6 +6637,7 @@
         busyWatchTimer = undefined;
         const watchedCommand = busyWatchCommand ?? record.command ?? null;
         busyWatchCommand = null;
+        app.noteRunning(tabId, null);
         // cmd no da el código en su marca: una orden que no existe se reconoce
         // por el mensaje de Windows y cuenta como fallida (9009, su ERRORLEVEL).
         if (record.exitCode === null && cmdNotFound) {
@@ -6389,6 +6652,8 @@
             host.dataset.lastDurationMs = String(record.durationMs);
             host.dataset.lastCommandFromApp = record.command ? '1' : '0';
         }
+        // La cola de instalaciones ya cuenta en su aviso cómo acaba cada una.
+        const queued = installQueue.tabId === tabId;
         if (record.exitCode !== null && record.exitCode !== 0) {
             const summary = commandSummary(record);
             term.registerDecoration({ marker: failureLine(record) as IMarker, width: 1 })?.onRender((element) => {
@@ -6397,7 +6662,7 @@
             });
             // Modo consejero (encendido de fábrica): ofrecer preguntar al
             // agente por este fallo. Solo lo ofrece; preguntar es del usuario.
-            if (app.preferences?.agentChatAdvisor === true && app.preferences.agentChat !== false) {
+            if (app.preferences?.agentChatAdvisor === true && app.preferences.agentChat !== false && !queued && !wasCancelled(record.exitCode)) {
                 showAgentAdvice(record.exitCode);
             }
         } else {
@@ -6405,9 +6670,11 @@
             agentAdvice = null;
         }
         const failed = record.exitCode !== null && record.exitCode !== 0;
+        // Si era una instalación de la app, se repite su detección (20-12).
+        app.noteCommandFinished(tabId, record.exitCode);
         app.finishBusyTab(tabId, failed);
         const prefs = app.preferences;
-        if (prefs?.commandDoneNotice === false) return;
+        if (prefs?.commandDoneNotice === false || queued) return;
         const doneMs = busyDelayMs(prefs?.commandDoneSeconds, prefs?.commandDoneSecondsLowPower, prefs?.lowPowerMode === true, 10);
         if ((record.durationMs ?? 0) < doneMs) return;
         // Un editor o un monitor que se cierra no es una orden que acabe.
@@ -6478,13 +6745,36 @@
         const target = commandTracker.jumpTarget(commandJumpLine ?? buffer.baseY + buffer.cursorY, direction);
         commandJumpLine = target;
         if (target === null) term.scrollToBottom();
-        else term.scrollToLine(target);
+        else scrollToLine(target);
     }
 
-    function runMenu(action: 'copy' | 'cut' | 'delete' | 'paste' | 'search' | 'saveOutput' | 'copyLastOutput' | 'openDirectory' | 'settings'): void {
+    /** El atajo de cada opción: el suyo de siempre, o el que diga Ajustes. */
+    const menuShortcut = (action: TerminalMenuItem): string | undefined => {
+        const saved = app.preferences;
+        const keys: Partial<Record<TerminalMenuItem, string | undefined>> = {
+            copy: 'Ctrl+Shift+C', cut: 'Ctrl+Shift+X', delete: app.t('menu.deleteKey', 'Supr'), paste: 'Ctrl+Shift+V',
+            search: saved?.shortcutSearchTerminal ?? 'Ctrl+Shift+F', clear: saved?.shortcutClearTerminal, saveOutput: saved?.shortcutSaveTerminalOutput,
+            copyLastOutput: saved?.shortcutCopyLastOutput, settings: saved?.shortcutOpenSettings, openDirectory: saved?.shortcutOpenSystemExplorer,
+        };
+        return keys[action];
+    };
+
+    function runMenu(action: 'copy' | 'cut' | 'delete' | 'paste' | 'selectAll' | 'clear' | 'search' | 'saveOutput' | 'copyLastOutput' | 'openDirectory' | 'settings'): void {
         perf.mark('ui.context-menu.action', { tabId, action });
         const searchText = menuState.searchText;
         menu = null;
+        if (action === 'selectAll') {
+            term?.selectAll();
+            term?.focus();
+            return;
+        }
+        if (action === 'clear') {
+            // `clear` es el alias de cada shell y pasa por ConPTY (como el
+            // atajo y la paleta); vaciar solo xterm despegaba el prompt.
+            submitLineFromApp('clear');
+            term?.focus();
+            return;
+        }
         if (action === 'search') {
             searchSelection(searchText);
             return;
@@ -6634,7 +6924,9 @@
         term.options.letterSpacing = preferences.terminalLetterSpacing;
         term.options.fontWeight = terminalFontWeight(preferences);
         term.options.scrollSensitivity = preferences.terminalScrollSensitivity;
-        term.options.theme = terminalTheme(preferences, app.themes);
+        term.options.screenReaderMode = app.readsAloud;
+        term.options.minimumContrastRatio = app.terminalContrast;
+        term.options.theme = terminalTheme(app.paintedFor(tabId) ?? preferences, app.themes);
         syncTerminalLinks(preferences.terminalLinks !== false);
         // Cambiar color/forma durante un parpadeo puede dejar la capa del
         // cursor en estado oculto hasta el siguiente tick. Refrescar solo la
@@ -6661,6 +6953,17 @@
         host.addEventListener('mousedown', activate, { capture: true });
         host.addEventListener('focusin', activate, { capture: true });
         host.addEventListener('contextmenu', onContextMenu, { capture: true });
+        // Copiar al seleccionar (22-11, Romen: «seleccionar ya copia»; el
+        // 20-12 volvió el manejador, que se había perdido): se copia al SOLTAR
+        // el ratón, no en cada evento de selección. Al arrastrar, xterm emite
+        // uno por celda y copiar en todos dejaría el portapapeles a trozos. La
+        // selección sigue marcada para que se vea qué se copió.
+        const copySelectionOnRelease = (event: MouseEvent) => {
+            if (event.button !== 0 || app.preferences?.copyOnSelect === false || !term?.hasSelection()) return;
+            const selection = term.getSelection();
+            if (selection) void api.writeClipboard(selection);
+        };
+        host.addEventListener('mouseup', copySelectionOnRelease, { capture: true });
         // Gestos que sí son del usuario para el eje horizontal (ver
         // `onHorizontalViewportScroll`) y el vertical: puntero pulsado y rueda.
         const markGesture = () => {
@@ -6697,9 +7000,22 @@
             host.removeEventListener('mousedown', activate, { capture: true });
             host.removeEventListener('focusin', activate, { capture: true });
             host.removeEventListener('contextmenu', onContextMenu, { capture: true });
+            host.removeEventListener('mouseup', copySelectionOnRelease, { capture: true });
         };
     });
 </script>
+
+<!-- Antes que la terminal: con el menú abierto, Escape es suyo. -->
+<svelte:window onkeydowncapture={(event) => {
+    if (!menu || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    menu = null;
+}} />
+
+{#snippet menuKeys(raw: string | undefined)}
+    {#if raw}<span class="menu-shortcut">{formatShortcut(raw)}</span>{/if}
+{/snippet}
 
 <div
     class="tab-pane"
@@ -6795,7 +7111,7 @@
         <div class="terminal-width-spacer" aria-hidden="true"></div>
     </div>
     {#if searchOpen}
-        <div class="terminal-search" role="search" data-testid="terminal-search">
+        <div class="terminal-search" data-part="search" role="search" data-testid="terminal-search">
             <input
                 bind:this={searchInput}
                 value={searchQuery}
@@ -6845,61 +7161,27 @@
     <!-- Cualquier clic fuera lo cierra, incluido el que elige una opción: el
          botón se atiende antes por estar encima. -->
     <div class="menu-backdrop" onmousedown={() => (menu = null)} role="presentation"></div>
-    <div class="menu" style="left: {menu.x}px; top: {menu.y}px" role="menu" data-testid="terminal-context-menu">
-        <button
-            type="button"
-            role="menuitem"
-            data-testid="terminal-menu-copy"
-            disabled={!menuState.hasSelection}
-            onclick={() => runMenu('copy')}
-        >
-            <span>{app.t('menu.copy', 'Copiar')}</span><span class="menu-shortcut">Ctrl+Shift+C</span>
-        </button>
-        <button
-            type="button"
-            role="menuitem"
-            data-testid="terminal-menu-cut"
-            disabled={!menuState.editable}
-            title={menuState.editable ? '' : app.t('menu.editableHint', 'Selecciona texto de la línea que estás escribiendo')}
-            onclick={() => runMenu('cut')}
-        >
-            <span>{app.t('menu.cutInput', 'Cortar entrada')}</span><span class="menu-shortcut">Ctrl+Shift+X</span>
-        </button>
-        <button
-            type="button"
-            role="menuitem"
-            data-testid="terminal-menu-delete"
-            disabled={!menuState.editable}
-            title={menuState.editable ? '' : app.t('menu.editableHint', 'Selecciona texto de la línea que estás escribiendo')}
-            onclick={() => runMenu('delete')}
-        >
-            <span>{app.t('menu.deleteInput', 'Borrar entrada')}</span><span class="menu-shortcut">{app.t('menu.deleteKey', 'Supr')}</span>
-        </button>
-        <button type="button" role="menuitem" data-testid="terminal-menu-paste" onclick={() => runMenu('paste')}>
-            <span>{app.t('menu.paste', 'Pegar')}</span><span class="menu-shortcut">Ctrl+Shift+V</span>
-        </button>
-        <button type="button" role="menuitem" data-testid="terminal-menu-search" onclick={() => runMenu('search')}>
-            <span>{menuSearchLabel(menuState.searchText)}</span>{#if app.preferences?.shortcutSearchTerminal ?? 'Ctrl+Shift+F'}<span class="menu-shortcut">{formatShortcut(app.preferences?.shortcutSearchTerminal ?? 'Ctrl+Shift+F')}</span>{/if}
-        </button>
-        <button type="button" role="menuitem" data-testid="terminal-menu-save-output" onclick={() => runMenu('saveOutput')}>
-            <span>{app.t('menu.saveOutput', 'Guardar la salida…')}</span>
-        </button>
-        <button type="button" role="menuitem" data-testid="terminal-menu-copy-output" onclick={() => runMenu('copyLastOutput')}>
-            <span>{app.t('menu.copyLastOutput', 'Copiar la salida de la última orden')}</span>
-        </button>
-        <button type="button" role="menuitem" onclick={() => runMenu('settings')}>
-            <span>{app.t('toolbar.settings', 'Ajustes')}</span>{#if app.preferences?.shortcutOpenSettings}<span class="menu-shortcut">{app.preferences.shortcutOpenSettings}</span>{/if}
-        </button>
-        <div class="menu-separator" role="separator"></div>
-        {#if app.preferences?.showExplorerPanel !== false}<button
-            type="button"
-            role="menuitem"
-            disabled={!canOpenCurrentDirectory}
-            title={app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}
-            onclick={() => runMenu('openDirectory')}
-        >
-            {app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}
-        </button>{/if}
+    <div class="menu" data-part="menu" style="left: {menu.x}px; top: {menu.y}px" role="menu" data-testid="terminal-context-menu" use:keepInside>
+        <!-- Cada opción sale si no está oculta en Ajustes › Terminal (20-12,
+             `terminalMenuHidden`); el orden lo pone el tema. -->
+        <MenuItems menu="terminal-menu" shows={showsMenuItem}>
+            {#snippet control(id)}
+                {@const action = TERMINAL_MENU_CONTROLS[id]}
+                {@const line = action === 'cut' || action === 'delete'}
+                <button
+                    type="button"
+                    role="menuitem"
+                    data-control={id}
+                    data-testid={`terminal-${id}`}
+                    disabled={(action === 'copy' && !menuState.hasSelection) || (line && !menuState.editable) || (action === 'openDirectory' && !canOpenCurrentDirectory)}
+                    title={line && !menuState.editable ? app.t('menu.editableHint', 'Selecciona texto de la línea que estás escribiendo') : undefined}
+                    onclick={() => runMenu(action)}
+                >
+                    <ControlFace {id} label={action === 'search' ? menuSearchLabel(menuState.searchText) : app.t(TERMINAL_MENU_LABELS[action].key, TERMINAL_MENU_LABELS[action].fallback)} labelClass="shown" />
+                    {@render menuKeys(menuShortcut(action))}
+                </button>
+            {/snippet}
+        </MenuItems>
     </div>
 {/if}
 
@@ -6909,6 +7191,7 @@
     <div class="link-backdrop" onmousedown={() => closeLinkDialog(false)} role="presentation"></div>
     <div
         class="link-dialog"
+        data-protected
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={`terminal-link-title-${tabId}`}
@@ -6953,7 +7236,7 @@
         top: 6px;
         right: 12px;
         z-index: 3;
-        color: var(--text-muted, #9aa0a8);
+        color: var(--muted);
         font-size: 12px;
         pointer-events: none;
     }
@@ -6963,6 +7246,10 @@
         min-width: 0;
         min-height: 0;
         flex: 1 1 auto;
+        /* El «Margen interior» de Ajustes, por fuera: dentro lo contaría xterm
+           al repartir filas y columnas. A la derecha y abajo van las barras de
+           desplazamiento, pegadas al borde como en cualquier ventana. */
+        margin: var(--terminal-padding) 0 0 var(--terminal-padding);
         padding: 0;
         /* xterm mantiene el scroll vertical en `.xterm-viewport`. El host es
            la única superficie horizontal para la rejilla ancha; el viewport
@@ -6986,6 +7273,13 @@
         overflow-x: hidden !important;
     }
 
+    /* Con solo el eje X oculto, el navegador pone el otro en `auto`: el
+       textarea de xterm, que tras estrechar la ventana sigue donde estaba el
+       cursor, sacaba una segunda barra vertical. */
+    .terminal-host :global(.xterm .xterm-scrollable-element) {
+        overflow-y: hidden !important;
+    }
+
     .terminal-search {
         position: absolute;
         z-index: 8;
@@ -6996,9 +7290,9 @@
         gap: 4px;
         min-width: min(360px, calc(100% - 28px));
         padding: 4px;
-        border: 1px solid var(--panel-border, #3d4148);
+        border: 1px solid var(--border);
         border-radius: 5px;
-        background: color-mix(in srgb, var(--panel-bg, #17191c) 96%, transparent);
+        background: color-mix(in srgb, var(--surface) 96%, transparent);
         box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
     }
 
@@ -7007,11 +7301,11 @@
         flex: 1;
         height: 26px;
         padding: 0 7px;
-        border: 1px solid var(--input-border, #454a52);
+        border: 1px solid var(--border);
         border-radius: 3px;
         outline: none;
-        background: var(--input-bg, #101112);
-        color: var(--text-primary, #e4e6e8);
+        background: transparent;
+        color: var(--text);
         font: 12px var(--terminal-font);
     }
 
@@ -7021,7 +7315,7 @@
 
     .terminal-search-count {
         min-width: 60px;
-        color: var(--text-muted, #9aa0a8);
+        color: var(--muted);
         font: 10px var(--terminal-font);
         text-align: center;
         white-space: nowrap;
@@ -7034,13 +7328,13 @@
         border: 1px solid transparent;
         border-radius: 3px;
         background: transparent;
-        color: var(--text-primary, #e4e6e8);
+        color: var(--text);
         cursor: pointer;
     }
 
     .terminal-search button:hover {
-        border-color: var(--panel-border, #3d4148);
-        background: var(--button-hover, #262a30);
+        border-color: var(--border);
+        background: var(--surface-hover);
     }
 
     /* La raíz de xterm debe conservar el ancho de la rejilla cuando supera la
@@ -7151,7 +7445,7 @@
         padding-right: 4px;
         background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--terminal-bg) 92%, transparent) 72%);
         color: var(--muted);
-        font-size: 20px;
+        font-size: calc(20px * var(--letters, 1));
         line-height: 1;
         opacity: 0;
         pointer-events: none;
@@ -7277,7 +7571,9 @@
         z-index: 61;
         display: flex;
         min-width: 240px;
-        max-width: min(340px, calc(100vw - 16px));
+        max-width: min(440px, calc(100vw - 16px));
+        max-height: calc(var(--frame-height, 100vh) - 8px);
+        overflow: auto;
         flex-direction: column;
         padding: 4px;
         border: 1px solid var(--border);
@@ -7297,12 +7593,13 @@
         background: transparent;
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         text-align: left;
         cursor: pointer;
     }
 
-    .menu button > span:first-child {
+    .menu button > :global(.face-label) {
+        flex: 1 1 auto;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -7311,8 +7608,8 @@
     /* El atajo de cada acción, para no tener que sabérselo. */
     .menu-shortcut {
         flex: none;
-        color: var(--muted);
-        font-size: 11px;
+        color: color-mix(in srgb, currentColor 65%, transparent);
+        font-size: 0.9em;
     }
 
     .menu button:hover:not(:disabled) {
@@ -7322,12 +7619,6 @@
     .menu button:disabled {
         color: var(--muted);
         cursor: default;
-    }
-
-    .menu-separator {
-        height: 1px;
-        margin: 3px 4px;
-        background: var(--border);
     }
 
     .link-backdrop {
@@ -7351,7 +7642,7 @@
         background: var(--surface);
         box-shadow: 0 6px 18px rgb(0 0 0 / 40%);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .agent-advice button {
@@ -7394,7 +7685,7 @@
         background: var(--surface);
         box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .ai-key-offer small {
@@ -7433,7 +7724,7 @@
     .ai-key-actions button.primary {
         border-color: var(--accent);
         background: var(--accent);
-        color: var(--accent-contrast, #fff);
+        color: var(--app-bg);
     }
 
     .ai-key-actions button:disabled {
@@ -7456,12 +7747,12 @@
         background: var(--surface);
         box-shadow: 0 12px 32px rgb(0 0 0 / 55%);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         transform: translate(-50%, -50%);
     }
 
     .link-dialog strong {
-        font-size: 13px;
+        font-size: calc(13px * var(--letters, 1));
     }
 
     /* La URL entera, partida donde haga falta: nada del destino queda oculto
@@ -7541,7 +7832,7 @@
         background: var(--surface);
         box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 
     .ai-tab-hint button {
@@ -7581,7 +7872,7 @@
         background: var(--surface);
         box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         pointer-events: none;
     }
 

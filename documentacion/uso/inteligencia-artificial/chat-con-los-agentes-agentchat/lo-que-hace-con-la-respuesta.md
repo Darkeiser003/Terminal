@@ -17,8 +17,8 @@
   una IA»).
 - Está ordenado de arriba abajo (14-11): el agente en su fila, con ↗ para
   abrirlo en su pestaña; debajo, modelo, intensidad y permisos juntos; después
-  el modo rápido y el aviso de «Omitir permisos» si toca. Abajo, el campo de la
-  pregunta y, en su barra, el clip, «contexto», «memoria» y «Enviar».
+  el modo rápido y el aviso de «Acceso completo» si toca. Abajo, el campo de la
+  pregunta y, en su barra, el clip, «contexto de la última salida en consola», «memoria» y «Enviar».
 - **Nunca ejecuta nada por su cuenta.**
 - Los avisos (no se pudo insertar, contexto, adjuntos, copiado) salen abajo con
   el color de aviso y un filete, para que se vean (14-11: en gris pasaban

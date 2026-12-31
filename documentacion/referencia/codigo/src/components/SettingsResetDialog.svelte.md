@@ -10,11 +10,11 @@
 > a fábrica sin avisar. Aquí se elige qué apartados, cada uno con lo que
 > hace y su riesgo, y nada viene marcado: «Cancelar» es lo que se enfoca.
 
-*Svelte 5 · 401 líneas*
+*Svelte 5 · 430 líneas*
 
 ## Relaciones
 
-**Usa:** [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/settings-reset.ts`](../lib/settings-reset.ts.md), [`src/lib/types.ts`](../lib/types.ts.md)
+**Usa:** [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/settings-reset.ts`](../lib/settings-reset.ts.md), [`src/lib/settings-tabs.ts`](../lib/settings-tabs.ts.md), [`src/lib/types.ts`](../lib/types.ts.md)
 
 **Lo usan:** [`src/components/SettingsPanel.svelte`](SettingsPanel.svelte.md)
 
@@ -24,6 +24,6 @@ Usa 19 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`common.cancel` · `profileOffer.failed` · `profileOffer.saving` · `settings.appearance` · `settings.behavior` · `settings.resetDialog.all` · `settings.resetDialog.confirm` · `settings.resetDialog.confirmAll` · `settings.resetDialog.dangerSummary` · `settings.resetDialog.intro` · `settings.resetDialog.noProfile` · `settings.resetDialog.none` · `settings.resetDialog.profiles` · `settings.resetDialog.riskCaution` · `settings.resetDialog.riskDanger` · `settings.resetDialog.riskSafe` · `settings.resetDialog.title` · `settings.saveProfileNow` · `settings.terminal`
+`common.cancel` · `profileOffer.failed` · `profileOffer.saving` · `settings.programsChanged` · `settings.resetDialog.all` · `settings.resetDialog.confirm` · `settings.resetDialog.confirmAll` · `settings.resetDialog.dangerSummary` · `settings.resetDialog.intro` · `settings.resetDialog.noProfile` · `settings.resetDialog.none` · `settings.resetDialog.nothingChanged` · `settings.resetDialog.onlyChanged` · `settings.resetDialog.profiles` · `settings.resetDialog.riskCaution` · `settings.resetDialog.riskDanger` · `settings.resetDialog.riskSafe` · `settings.resetDialog.title` · `settings.saveProfileNow`
 
 </details>

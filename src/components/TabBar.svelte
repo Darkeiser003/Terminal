@@ -3,6 +3,11 @@
     // Port de `renderTabStrip` en renderer.js.
 
     import { app, MAX_PANES, MAX_TAB_NAME, TAB_COLORS, type TabColor } from '../lib/appState.svelte';
+    import BarItems from './BarItems.svelte';
+    import { keepInside } from '../lib/keep-inside';
+    import ControlFace from './ControlFace.svelte';
+    import MenuItems from './MenuItems.svelte';
+    import { isColumn } from '../lib/skin-parts';
     import { getTerminal } from '../lib/terminalRegistry';
     import type { TabSummary } from '../lib/types';
 
@@ -50,9 +55,7 @@
 
     /** Un menú abierto junto al borde no puede salirse de la ventana. */
     function placeMenu(node: HTMLElement): void {
-        const bounds = node.getBoundingClientRect();
-        if (bounds.right > window.innerWidth - 4) node.style.left = `${Math.max(4, window.innerWidth - bounds.width - 4)}px`;
-        if (bounds.bottom > window.innerHeight - 4) node.style.top = `${Math.max(4, window.innerHeight - bounds.height - 4)}px`;
+        keepInside(node);
         node.querySelector<HTMLElement>('button')?.focus();
     }
 
@@ -146,7 +149,10 @@
         if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
         const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
         dropTargetId = targetId;
-        dropAfter = event.clientX >= bounds.left + bounds.width / 2;
+        const inColumn = app.skin?.layout.tabs === 'left' || app.skin?.layout.tabs === 'right';
+        dropAfter = inColumn
+            ? event.clientY >= bounds.top + bounds.height / 2
+            : event.clientX >= bounds.left + bounds.width / 2;
     }
 
     function drop(event: DragEvent, targetId: string): void {
@@ -207,11 +213,11 @@
      *  port de Electron, donde este botón sí existía. */
     const rotulo = $derived(
         panes >= maximo
-            ? app.t('tabs.splitBackTitle', 'Volver a una sola terminal (Ctrl+Shift+\\)')
+            ? app.t('tabs.splitBackTitle', 'Volver a una sola terminal ({shortcutCyclePanes})')
             : app
                   .t(
                       'tabs.splitAddTitle',
-                      'Añadir otra terminal a la vista, hasta {max} (Ctrl+Shift+\\)'
+                      'Añadir otra terminal a la vista, hasta {max} ({shortcutCyclePanes})'
                   )
                   .replace('{max}', String(maximo))
     );
@@ -244,7 +250,9 @@
     });
 </script>
 
-<div class="tab-strip">
+<!-- Cada botón con su nombre de `theme-parts.json`: el orden lo pone BarItems. -->
+{#snippet control(id: string, last: boolean)}
+    {#if id === 'explorer-toggle'}
     <!-- El explorador se abre y se cierra desde aquí y con Ctrl+Shift+E, igual
          que en la versión Electron.
 
@@ -255,13 +263,14 @@
          se ve sin cambiar de icono. -->
     {#if app.preferences?.showExplorerPanel !== false}<button
         type="button"
+            data-control={id}
         class="side-toggle"
         class:on={app.explorerVisible}
         aria-pressed={app.explorerVisible}
-        title={app.t('tabs.explorerTitle', 'Mostrar u ocultar el explorador de archivos (Ctrl+Shift+E)')}
+        title={app.t('tabs.explorerTitle', 'Mostrar u ocultar el explorador de archivos ({shortcutToggleExplorer})')}
         onclick={() => (app.explorerVisible = !app.explorerVisible)}
     >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
+        <ControlFace {id} label={app.t('toolbar.explorer', 'Explorador')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true">
             <path
                 d="M1.5 3.5h4l1.4 1.6h7.6v7.4H1.5z"
                 fill="none"
@@ -269,20 +278,21 @@
                 stroke-width="1.3"
                 stroke-linejoin="round"
             />
-        </svg>
+        </svg>{/snippet}</ControlFace>
     </button>{/if}
-
+    {:else if id === 'split'}
     <!-- La vista dividida existía desde el principio pero solo por teclado
          (Ctrl+Shift+\), así que no la encontraba nadie. El icono dibuja la
          rejilla que hay ahora mismo, y el clic rota 1 → 2 → 3 → 4 → 1. -->
     <button
         type="button"
+            data-control={id}
         class="side-toggle panes"
         class:on={panes > 1}
         title={rotulo}
         onclick={() => app.cyclePanes()}
     >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
+        <ControlFace {id} label={app.t('skin.control.split', 'Dividir la vista')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true">
             {#each celdas as celda, i (i)}
                 <rect
                     x={celda.x}
@@ -295,27 +305,30 @@
                     stroke-width="1.2"
                 />
             {/each}
-        </svg>
+        </svg>{/snippet}</ControlFace>
     </button>
-
+    {:else if id === 'unsplit'}
     <!-- Rotar hasta volver a 1 no se descubre y abre pestañas por el camino:
          este botón deshace la división sin cerrar ninguna. -->
     {#if panes > 1}<button
         type="button"
+            data-control={id}
         class="side-toggle"
         data-testid="tabs-unsplit"
         title={app.t('tabs.unsplit', 'Separar: ver una sola sesión; las demás pestañas siguen abiertas')}
         aria-label={app.t('tabs.unsplit', 'Separar: ver una sola sesión; las demás pestañas siguen abiertas')}
         onclick={() => app.setPaneCount(1)}
     >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
+        <ControlFace {id} label={app.t('skin.control.unsplit', 'Una sola vista')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
+        </svg>{/snippet}</ControlFace>
     </button>{/if}
-
+    {:else if id === 'tab-list'}
     {#each app.tabs as tab (tab.id)}
         <div
             class="tab"
+            data-part="tab"
+            data-shell={app.shellOf(tab.id)}
             data-tab-id={tab.id}
             class:active={tab.id === app.activeTabId}
             class:dragging={tab.id === draggedTabId}
@@ -380,32 +393,36 @@
             >✕</button>
         </div>
     {/each}
-
+    {:else if id === 'new-tab'}
     <button
         type="button"
+            data-control={id}
         class="tab-new"
-        title={app.t('tabs.new', 'Nueva pestaña')}
+        title={app.t('tabs.new', 'Nueva pestaña ({shortcutNewTab})')}
         onclick={() => app.createTab()}
-    >+</button>
-
+    ><ControlFace {id} label={app.t('skin.control.new-tab', 'Nueva pestaña')}>{#snippet icon()}<span class="face-icon">+</span>{/snippet}</ControlFace></button>
+    {:else if id === 'running'}
     {#if app.runningBusyTabs.length >= 2}
         <!-- Las órdenes largas que siguen en marcha, juntas en una vista. -->
         <button
             type="button"
+            data-control={id}
             class="tab-watch"
             data-testid="tab-watch-running"
             title={app.t('tabs.watchRunningHint', 'Ver juntas las pestañas con órdenes en marcha (hasta cuatro)')}
             onclick={() => void app.watchRunningTabs()}
         ><span class="tab-busy" data-status="running" aria-hidden="true"></span>{app.t('tabs.watchRunning', 'En marcha · {count}').replace('{count}', String(app.runningBusyTabs.length))}</button>
     {/if}
-
+    {:else if id === 'chat-toggle'}
     <!-- El chat de agentes, al final de la fila y fijo a la derecha, justo
          encima de donde se abre (14-11, Romen: «mover el botón ahí, y en vez
          de palabras un símbolo, como el de las carpetas o la vista dividida,
          fácil de identificar con una IA»): los destellos de siempre. -->
     {#if app.preferences?.agentChat !== false && app.preferences?.showAgentChatButton !== false}<button
         type="button"
+            data-control={id}
         class="side-toggle agent-chat-toggle"
+        class:pinned={last}
         class:on={app.agentChatVisible}
         data-panel-toggle
         data-testid="toolbar-agent-chat"
@@ -414,7 +431,7 @@
         aria-label={app.t('toolbar.agentChat', 'Chat IA')}
         onclick={() => (app.agentChatVisible = !app.agentChatVisible)}
     >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
+        <ControlFace {id} label={app.t('toolbar.agentChat', 'Chat IA')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true">
             <path
                 d="M7 2.5 8.1 6 11.5 7.2 8.1 8.4 7 11.9 5.9 8.4 2.5 7.2 5.9 6Z"
                 fill="none"
@@ -426,9 +443,12 @@
                 d="M12.2 9.6 12.7 11.1 14.2 11.6 12.7 12.1 12.2 13.6 11.7 12.1 10.2 11.6 11.7 11.1Z"
                 fill="currentColor"
             />
-        </svg>
+        </svg>{/snippet}</ControlFace>
     </button>{/if}
-</div>
+    {/if}
+{/snippet}
+
+<div class="tab-strip" data-part="tabs" data-column={isColumn(app.skin?.layout.tabs) ? '' : undefined}><BarItems bar="tabs" {control} /></div>
 
 {#if menu && menuTab}
     <!-- `tab` sale de `menu`: al vaciar `menu` deja de existir. Cada opción
@@ -436,6 +456,7 @@
          «Cerrar pestaña» del menú no hacían nada; leían `tab.id` después de
          `menu = null` y fallaban en silencio). -->
     {@const tab = menuTab}
+    {@const splits = app.panes.length >= 2 && app.panes.includes(tab.id) ? 'unsplit' : app.canAddToPanes(tab.id) ? 'split' : null}
     <!-- Fuera de la tira: su `overflow` recortaría el menú. Cualquier clic
          fuera lo cierra sin hacer nada más. -->
     <div
@@ -446,6 +467,7 @@
     ></div>
     <div
         class="tab-menu"
+        data-part="menu"
         role="menu"
         tabindex="-1"
         data-testid="tab-menu"
@@ -455,58 +477,61 @@
         use:placeMenu
         onkeydown={onMenuKeydown}
     >
-        <button
-            type="button"
-            role="menuitem"
-            data-testid="tab-menu-rename"
-            onclick={() => { const id = tab.id; menu = null; app.renamingTabId = id; }}
-        >{app.t('tabs.menuRename', 'Renombrar')}<kbd>F2</kbd></button>
-        <div class="tab-menu-colors" role="group" aria-label={app.t('tabs.menuColor', 'Color')}>
-            <button
-                type="button"
-                role="menuitemradio"
-                class="swatch none"
-                data-testid="tab-menu-color-none"
-                aria-checked={!app.tabColors[tab.id]}
-                title={app.t('tabs.colorNone', 'Sin color')}
-                aria-label={app.t('tabs.colorNone', 'Sin color')}
-                onclick={() => pickColor(tab.id, null)}
-            ></button>
-            {#each COLOR_IDS as color (color)}
-                <button
-                    type="button"
-                    role="menuitemradio"
-                    class="swatch"
-                    data-testid={`tab-menu-color-${color}`}
-                    aria-checked={app.tabColors[tab.id] === color}
-                    title={colorName(color)}
-                    aria-label={colorName(color)}
-                    style:background={TAB_COLORS[color]}
-                    onclick={() => pickColor(tab.id, color)}
-                ></button>
-            {/each}
-        </div>
-        {#if app.panes.length >= 2 && app.panes.includes(tab.id)}
-            <button
-                type="button"
-                role="menuitem"
-                data-testid="tab-menu-unsplit"
-                onclick={() => { app.removeFromPanes(tab.id); closeMenu(); }}
-            >{app.t('tabs.menuRemoveFromSplit', 'Sacar de la vista dividida')}</button>
-        {:else if app.canAddToPanes(tab.id)}
-            <button
-                type="button"
-                role="menuitem"
-                data-testid="tab-menu-split"
-                onclick={() => { app.addToPanes(tab.id); closeMenu(); }}
-            >{app.t('tabs.menuAddToSplit', 'Ver junto a la pestaña activa')}</button>
-        {/if}
-        <button
-            type="button"
-            role="menuitem"
-            data-testid="tab-menu-close"
-            onclick={() => { const id = tab.id; menu = null; void app.closeTab(id); }}
-        >{app.t('tabs.close', 'Cerrar pestaña')}</button>
+        <MenuItems menu="tab-menu" shows={(id) => id !== 'tab-split' || splits !== null}>
+            {#snippet control(id)}
+                {#if id === 'tab-rename'}
+                    <button
+                        type="button"
+                        role="menuitem"
+                        data-control={id}
+                        data-testid="tab-menu-rename"
+                        onclick={() => { const target = tab.id; menu = null; app.renamingTabId = target; }}
+                    ><ControlFace {id} label={app.t('tabs.menuRename', 'Renombrar')} labelClass="shown" /><kbd>F2</kbd></button>
+                {:else if id === 'tab-colors'}
+                    <div class="tab-menu-colors" data-control={id} role="group" aria-label={app.t('tabs.menuColor', 'Color')}>
+                        <button
+                            type="button"
+                            role="menuitemradio"
+                            class="swatch none"
+                            data-testid="tab-menu-color-none"
+                            aria-checked={!app.tabColors[tab.id]}
+                            title={app.t('tabs.colorNone', 'Sin color')}
+                            aria-label={app.t('tabs.colorNone', 'Sin color')}
+                            onclick={() => pickColor(tab.id, null)}
+                        ></button>
+                        {#each COLOR_IDS as color (color)}
+                            <button
+                                type="button"
+                                role="menuitemradio"
+                                class="swatch"
+                                data-testid={`tab-menu-color-${color}`}
+                                aria-checked={app.tabColors[tab.id] === color}
+                                title={colorName(color)}
+                                aria-label={colorName(color)}
+                                style:background={TAB_COLORS[color]}
+                                onclick={() => pickColor(tab.id, color)}
+                            ></button>
+                        {/each}
+                    </div>
+                {:else if id === 'tab-split'}
+                    <button
+                        type="button"
+                        role="menuitem"
+                        data-control={id}
+                        data-testid={`tab-menu-${splits}`}
+                        onclick={() => { if (splits === 'split') app.addToPanes(tab.id); else app.removeFromPanes(tab.id); closeMenu(); }}
+                    ><ControlFace {id} label={splits === 'split' ? app.t('tabs.menuAddToSplit', 'Ver junto a la pestaña activa') : app.t('tabs.menuRemoveFromSplit', 'Sacar de la vista dividida')} labelClass="shown" /></button>
+                {:else}
+                    <button
+                        type="button"
+                        role="menuitem"
+                        data-control={id}
+                        data-testid="tab-menu-close"
+                        onclick={() => { const target = tab.id; menu = null; void app.closeTab(target); }}
+                    ><ControlFace {id} label={app.t('tabs.close', 'Cerrar pestaña')} labelClass="shown" /></button>
+                {/if}
+            {/snippet}
+        </MenuItems>
     </div>
 {/if}
 
@@ -516,17 +541,16 @@
         /* La tira no debe ceder altura ante el contenido del workspace. El
            desplazamiento horizontal de pestañas sigue funcionando, pero los
            controles de explorador, división y nueva pestaña conservan 28px. */
-        flex: 0 0 40px;
+        flex: 0 0 var(--tabs-size, 40px);
         align-items: center;
         gap: 6px;
-        height: 40px;
-        min-height: 40px;
+        height: var(--tabs-size, 40px);
+        min-height: var(--tabs-size, 40px);
         padding: 0 8px;
         background: var(--surface-alt);
         border-bottom: 1px solid var(--border);
         overflow-x: auto;
         overflow-y: hidden;
-        scrollbar-width: thin;
     }
 
     .tab {
@@ -543,7 +567,8 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
+        text-align: left;
         cursor: pointer;
         white-space: nowrap;
         transition: background 0.15s ease, border-color 0.15s ease;
@@ -578,7 +603,7 @@
         justify-content: center;
         flex: 0 0 auto;
         margin-right: 6px;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 700;
         line-height: 1;
     }
@@ -625,7 +650,7 @@
         border-radius: 3px;
         background: var(--surface);
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         white-space: nowrap;
         cursor: pointer;
     }
@@ -647,13 +672,17 @@
         display: flex;
         flex-direction: column;
         min-width: 200px;
+        max-height: calc(var(--frame-height, 100vh) - 8px);
+        overflow: auto;
         padding: 4px;
         border: 1px solid var(--border);
         border-radius: 4px;
         background: var(--surface);
         box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
+
+    .tab-menu > button > :global(.face-label) { flex: 1 1 auto; }
 
     .tab-menu > button {
         display: flex;
@@ -725,7 +754,6 @@
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
-        text-align: left;
     }
 
     .tab-rename {
@@ -752,9 +780,13 @@
         background: transparent;
         color: var(--muted);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1;
         cursor: pointer;
+    }
+
+    .tab.active .tab-close {
+        color: inherit;
     }
 
     .tab-close:hover {
@@ -774,7 +806,7 @@
         border-radius: 3px;
         background: var(--surface);
         color: var(--text);
-        font-size: 14px;
+        font-size: calc(14px * var(--letters, 1));
         cursor: pointer;
         transition: background 0.15s ease, border-color 0.15s ease;
     }
@@ -793,6 +825,7 @@
         justify-content: center;
         height: 28px;
         width: 28px;
+        padding: 0;
         border: 1px solid var(--border);
         border-radius: 3px;
         background: var(--surface);
@@ -815,14 +848,13 @@
     .side-toggle.on {
         background: var(--accent-soft);
         border-color: var(--accent);
-        color: var(--accent);
+        color: var(--accent-on-soft);
     }
 
     /* A la derecha del todo y visible aunque las pestañas desborden la fila. */
-    .agent-chat-toggle {
+    .agent-chat-toggle.pinned {
         position: sticky;
         right: 0;
-        margin-left: auto;
         box-shadow: -8px 0 8px var(--surface-alt);
     }
 

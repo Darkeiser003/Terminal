@@ -122,7 +122,7 @@
   `test-frontend-logic.mjs`, un escenario E2E, o un contrato en
   `verify-test-surface.mjs` (una marca en el código que tiene que seguir ahí).
 - **Las carreras se reproducen a propósito** en E2E (retrasos solo de E2E, como
-  `LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS`), y se repiten (`--repeat`) en un
+  `LTERMINAL_E2E_SETTINGS_SAVE_DELAY_MS` o `LTERMINAL_E2E_INTEGRATION_DELAY_MS`), y se repiten (`--repeat`) en un
   binario de release antes de gastar una build entera.
 - Ver [pruebas](pruebas/README.md).
 

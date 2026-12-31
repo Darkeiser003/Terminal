@@ -89,7 +89,7 @@ pub fn install_detection_stage() -> Option<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DetectionDepth {
+pub(super) enum DetectionDepth {
     /// Solo información ya disponible y comprobaciones del PATH. No entra en
     /// WSL ni ejecuta gestores de paquetes o cmdlets.
     Fast,
@@ -106,7 +106,16 @@ enum DetectionDepth {
 /// `install_list` debe poder responder durante ese trabajo.
 fn install_context(pkg_manager: Option<String>, depth: DetectionDepth) -> InstallContext {
     let platform = crate::platform::host().platform_id().to_string();
+    // Permisos y raíz de solo lectura: solo lee archivos, no lanza procesos.
+    let linux = if platform == "linux" {
+        crate::packages::system_profile::detect_local(crate::path_env::is_tool_installed)
+    } else {
+        Default::default()
+    };
     InstallContext {
+        privilege: linux.privilege,
+        read_only: linux.read_only,
+        has_brew: platform == "linux" && crate::path_env::is_tool_installed("brew"),
         wsl: (platform == "windows"
             && depth != DetectionDepth::Fast
             && depth != DetectionDepth::Catalog)
@@ -139,7 +148,7 @@ fn install_context(pkg_manager: Option<String>, depth: DetectionDepth) -> Instal
 /// Una acción que sobrevive al filtro lleva el estado de su herramienta. Si la
 /// sonda no concluye por timeout o error, se conserva como `Unknown` y el panel
 /// la deja visible pero bloqueada, sin convertirla en una falsa ausencia.
-fn filter_available_actions_with_depth(
+pub(super) fn check_actions(
     actions: Vec<InstallAction>,
     depth: DetectionDepth,
 ) -> Vec<InstallAction> {
@@ -370,7 +379,14 @@ fn filter_available_actions_with_depth(
                 if !command.is_empty() && crate::path_env::is_tool_installed(command) {
                     return DetectionState::Installed;
                 }
-                return match probe_allowing_retry(
+                // 23-12 (build 14, admin-actions): Get-WindowsCapability pide
+                // administrador («La operación solicitada requiere
+                // elevación») y WTerminal corre sin elevar, así que con la
+                // capacidad instalada «Desinstalar cliente SSH» no salía
+                // nunca. Si no contesta con un estado, se lee el registro de
+                // servicio de Windows (Component Based Servicing), que se
+                // puede leer sin elevar.
+                let answer = match probe_allowing_retry(
                     !targeted,
                     "powershell",
                     &[
@@ -384,14 +400,16 @@ fn filter_available_actions_with_depth(
                     ],
                     std::time::Duration::from_secs(5),
                 ) {
-                    crate::process::ProbeOutput::Success(output) if output.lines().any(|line| {
-                        line.trim().eq_ignore_ascii_case("Installed")
-                            || line.trim().eq_ignore_ascii_case("InstallPending")
-                    }) => DetectionState::Installed,
-                    crate::process::ProbeOutput::TimedOut => DetectionState::Unknown,
-                    crate::process::ProbeOutput::Success(_)
-                    | crate::process::ProbeOutput::Failed
-                    | crate::process::ProbeOutput::NotFound => DetectionState::Missing,
+                    crate::process::ProbeOutput::Success(output) => {
+                        capability_state_from_output(&output)
+                    }
+                    crate::process::ProbeOutput::TimedOut => return DetectionState::Unknown,
+                    crate::process::ProbeOutput::Failed
+                    | crate::process::ProbeOutput::NotFound => None,
+                };
+                return match answer.or_else(|| windows_capability_from_servicing(capability)) {
+                    Some(true) => DetectionState::Installed,
+                    _ => DetectionState::Missing,
                 };
             }
             // WinSlim incorpora NSudo fuera del PATH. La misma sonda que
@@ -519,7 +537,7 @@ fn filter_available_actions_with_depth(
 /// entradas históricas declaran explícitamente «Instalar» o «Install», por lo
 /// que se aceptan ambas formas al decidir si se puede ofrecer una instalación
 /// aunque falte su runtime previo.
-fn is_install_action(action: &InstallAction) -> bool {
+pub(crate) fn is_install_action(action: &InstallAction) -> bool {
     action.verb.as_deref().is_none()
         || matches!(action.verb.as_deref(), Some("Instalar" | "Install"))
 }
@@ -649,7 +667,7 @@ fn prefetch_ecosystem_inventory(
                 &["install", "--list"],
                 &mut jobs,
             ),
-            "composer" => add(
+            "composer" if composer_has_global_packages() => add(
                 "composer|composer".to_string(),
                 "composer",
                 &["global", "show", "--no-interaction", "--name-only"],
@@ -687,20 +705,18 @@ fn prefetch_ecosystem_inventory(
                 &["pub", "global", "list"],
                 &mut jobs,
             ),
-            "luarocks" | "cabal" if !package.is_empty() => {
-                let key = format!("{manager}|{package}");
-                let args: Vec<String> = if manager == "luarocks" {
-                    vec!["show".to_string(), package.to_string()]
-                } else {
-                    vec![
-                        "list".to_string(),
-                        "--installed".to_string(),
-                        package.to_string(),
-                    ]
-                };
-                jobs.entry(key)
-                    .or_insert_with(|| (manager.to_string(), args));
-            }
+            "luarocks" => add(
+                "luarocks|luarocks".to_string(),
+                "luarocks",
+                &["list", "--porcelain"],
+                &mut jobs,
+            ),
+            "cabal" if !package.is_empty() => add(
+                format!("cabal|{package}"),
+                "cabal",
+                &["list", "--installed", package],
+                &mut jobs,
+            ),
             _ => {}
         }
     }
@@ -798,6 +814,7 @@ fn prefetch_ecosystem_inventory(
     };
     let mut summary = std::collections::BTreeMap::new();
     let mut retried = Vec::new();
+    let mut failed = Vec::new();
     for (key, output, elapsed) in results {
         // Al arrancar, la precarga compite con WebView2, las sondas de shells
         // y las JVM: `pip list` (1 s en reposo) llegaba a agotar sus 10 s y
@@ -824,8 +841,18 @@ fn prefetch_ecosystem_inventory(
             crate::process::ProbeOutput::NotFound => "ausente",
             crate::process::ProbeOutput::TimedOut => "timeout",
         };
+        // Un módulo de Python que falta también termina con error.
+        if matches!(kind, "error" | "timeout") && !key.starts_with("module|") {
+            failed.push(format!("{key}: {kind}"));
+        }
         summary.insert(key.clone(), format!("{kind} {}ms", elapsed.as_millis()));
         inventory.insert(key, output);
+    }
+    if !failed.is_empty() {
+        log_warn!(
+            "Un gestor de paquetes no respondió al inventario",
+            serde_json::json!({ "failed": failed })
+        );
     }
     if !targeted {
         log_info!(
@@ -1212,8 +1239,12 @@ static WINGET_LISTS_CACHE: std::sync::Mutex<Option<CachedWingetLists>> =
 static DETECTION_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const WINGET_LISTS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn invalidate_detection_caches() {
+pub(super) fn invalidate_detection_caches() {
     DETECTION_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Las carpetas `bin` de la carpeta propia que acaban de aparecer (la
+    // `PythonXY\Scripts` del primer `pip --user`, 21-12) entran ya en lo
+    // que se lance después, sin reiniciar la app.
+    crate::config::toolchain_store::refresh_bin_dirs();
     // Las carpetas de los programas que su instalador deja fuera del PATH
     // (MariaDB, PostgreSQL, R…): lo que se acaba de instalar entra y lo que se
     // acaba de quitar sale (`program_paths`, 06-12).
@@ -1675,7 +1706,7 @@ fn winget_capability_installed(spec: &str, inventory: &mut WingetInventory) -> D
 }
 
 fn filter_available_actions(actions: Vec<InstallAction>) -> Vec<InstallAction> {
-    filter_available_actions_with_depth(actions, DetectionDepth::Full)
+    check_actions(actions, DetectionDepth::Full)
 }
 
 /// Las acciones del catálogo cuyo id, nombre o grupo casan con todas las
@@ -1684,7 +1715,7 @@ fn filter_available_actions(actions: Vec<InstallAction>) -> Vec<InstallAction> {
 /// panel si la hay; si no, el catálogo sin sondear (no ejecuta nada).
 pub fn search_actions(state: &AppState, query: &str, limit: usize) -> Vec<(String, String)> {
     let t = Translator::new(&crate::i18n::active_language());
-    let actions = state.install_actions().unwrap_or_else(|| {
+    let actions = current_install_actions(state).unwrap_or_else(|| {
         let context = install_context(state.inventory().pkg_manager, DetectionDepth::Catalog);
         install_actions::get_install_actions(&context, &t)
     });
@@ -1725,6 +1756,15 @@ fn matching_actions(actions: &[InstallAction], query: &str, limit: usize) -> Vec
 /// (`DetectionState::Installed => return None`). Con el contexto de catálogo
 /// faltan las acciones de WSL: nunca se exportan, y nada sale como instalado
 /// sin estarlo.
+/// El catálogo con su texto y sus órdenes, sin mirar qué hay instalado.
+pub(super) fn structural_catalog(t: &Translator) -> Vec<InstallAction> {
+    let context = install_context(
+        crate::environments::detect_pkg_manager(),
+        DetectionDepth::Catalog,
+    );
+    install_actions::get_install_actions(&context, t)
+}
+
 pub fn probed_install_ids(pkg_manager: Option<String>) -> Vec<String> {
     let t = Translator::new(&crate::i18n::active_language());
     let context = install_context(pkg_manager, DetectionDepth::Catalog);
@@ -1736,6 +1776,51 @@ pub fn probed_install_ids(pkg_manager: Option<String>) -> Vec<String> {
     ids.sort();
     ids.dedup();
     ids
+}
+
+/// Las acciones de desinstalar del catálogo, sin sondear nada: las que usa el
+/// desinstalador (`first_run`), sin la app abierta.
+pub fn uninstallers() -> Vec<InstallAction> {
+    let t = Translator::new(&crate::i18n::active_language());
+    let context = install_context(
+        crate::environments::detect_pkg_manager(),
+        DetectionDepth::Catalog,
+    );
+    install_actions::get_install_actions(&context, &t)
+        .into_iter()
+        .filter(|action| action.id.ends_with("-uninstall"))
+        .collect()
+}
+
+/// Hace una acción fuera de una pestaña, sin ventana, y espera. Devuelve su
+/// código de salida (1 si no arranca) y deja en el registro lo que dijo.
+pub fn run_to_end(action: &InstallAction) -> i32 {
+    let line = encoded_powershell_command(&cmd_powershell_script(&powershell_step(action)));
+    let mut words = line.split(' ');
+    let output = crate::process::hidden_command(words.next().unwrap_or_default())
+        .args(words)
+        .output();
+    match output {
+        Ok(output) => {
+            let code = output.status.code().unwrap_or(1);
+            log_info!(
+                "Desinstalación: programa quitado con su acción",
+                serde_json::json!({
+                    "action": action.id,
+                    "code": code,
+                    "output": String::from_utf8_lossy(&output.stdout).trim(),
+                })
+            );
+            code
+        }
+        Err(error) => {
+            log_warn!(
+                "Desinstalación: no se pudo lanzar la acción",
+                serde_json::json!({ "action": action.id, "error": error.to_string() })
+            );
+            1
+        }
+    }
 }
 
 /// Comprueba un paquete de ecosistema sin instalar ni modificar nada.
@@ -1846,6 +1931,7 @@ fn ecosystem_capability_installed(
                 DetectionState::Missing
             }
         }
+        "composer" if !composer_has_global_packages() => DetectionState::Missing,
         "composer" => matches(
             cached(
                 "composer|composer".to_string(),
@@ -1948,12 +2034,12 @@ fn ecosystem_capability_installed(
         ),
         "luarocks" => matches(
             cached(
-                format!("luarocks|{packages}"),
+                "luarocks|luarocks".to_string(),
                 "luarocks",
-                &["show", packages],
+                &["list", "--porcelain"],
                 inventory,
             ),
-            &|_| true,
+            &|output| inventory_has_package(output, packages),
         ),
         // `cabal list --installed` solo ve la base de paquetes de GHC: lo que
         // deja `cabal install` (v2) en su `installdir` no aparece y HLint,
@@ -1985,6 +2071,28 @@ fn probe_env(name: &str) -> Option<std::path::PathBuf> {
                 .map(|(_, value)| std::path::PathBuf::from(value))
         })
         .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// `composer global show` termina con error si nunca se ha instalado nada
+/// global: no hay `composer.json` en su carpeta.
+fn composer_has_global_packages() -> bool {
+    let config = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+    let homes = match probe_env("COMPOSER_HOME") {
+        Some(home) => vec![home],
+        None if cfg!(windows) => config("APPDATA")
+            .map(|dir| dir.join("Composer"))
+            .into_iter()
+            .collect(),
+        None => vec![
+            config("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| crate::paths::home_dir().join(".config"))
+                .join("composer"),
+            crate::paths::home_dir().join(".composer"),
+        ],
+    };
+    homes
+        .iter()
+        .any(|home| home.join("composer.json").is_file())
 }
 
 /// Un archivo de Mix en su carpeta (`MIX_ARCHIVES`, `MIX_HOME\archives` o
@@ -2134,7 +2242,9 @@ struct CachedInstallStatus {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct CachedInstallSnapshot {
     schema: u8,
-    language: String,
+    /// Los ajustes con los que se escribió ([`action_inputs`]).
+    #[serde(default)]
+    inputs: String,
     /// Qué programa lo escribió ([`install_snapshot_build`]).
     #[serde(default)]
     build: String,
@@ -2146,7 +2256,62 @@ struct CachedInstallSnapshot {
 /// la anterior: la 82 instaló VirtualBox con la orden del 21-11 por la mañana
 /// (con `--location`, que su instalador rechaza), aunque el arreglo ya iba en
 /// el programa (Romen, 22-11). Cada build distinta la descarta y la rehace.
-const INSTALL_SNAPSHOT_SCHEMA: u8 = 2;
+const INSTALL_SNAPSHOT_SCHEMA: u8 = 3;
+
+/// Los ajustes que van escritos dentro de las acciones: el idioma de sus
+/// textos, lo que se salta «Actualizar todo» y la carpeta de proyectos.
+fn action_inputs() -> String {
+    [
+        crate::i18n::active_language(),
+        crate::preferences::current().package_update_all_skip,
+        crate::preferences::current().update_reinstall.to_string(),
+        crate::github::projects_folder(),
+    ]
+    .join("\u{1f}")
+}
+
+/// Las acciones escritas de nuevo con el estado que ya se había detectado.
+fn with_known_status(fresh: Vec<InstallAction>, known: Vec<InstallAction>) -> Vec<InstallAction> {
+    let mut fresh: std::collections::HashMap<String, InstallAction> = fresh
+        .into_iter()
+        .map(|action| (action.id.clone(), action))
+        .collect();
+    known
+        .into_iter()
+        .map(|old| match fresh.remove(&old.id) {
+            Some(action) => InstallAction {
+                installed: old.installed,
+                detection_status: old.detection_status,
+                ..action
+            },
+            None => old,
+        })
+        .collect()
+}
+
+/// Lo que enseñó el panel, con los ajustes de ahora. Hasta el 27-12, cambiar
+/// de idioma o quitar un origen de «Actualizar todo» no se notaba hasta
+/// repetir la detección: se seguían enseñando y ejecutando las guardadas.
+pub fn current_install_actions(state: &AppState) -> Option<Vec<InstallAction>> {
+    let known = state.install_actions()?;
+    let inputs = action_inputs();
+    if state.install_actions_inputs() == inputs {
+        return Some(known);
+    }
+    let complete = state.install_actions_complete();
+    let t = Translator::new(&crate::i18n::active_language());
+    let context = install_context(state.inventory().pkg_manager, DetectionDepth::Full);
+    let fresh = install_actions::get_install_actions(&context, &t)
+        .into_iter()
+        .map(|action| action.translated(&t.language))
+        .collect();
+    let actions = with_known_status(fresh, known);
+    state.remember_install_actions(&actions, complete, &inputs);
+    if complete {
+        write_install_snapshot(&actions, &inputs);
+    }
+    Some(actions)
+}
 
 /// Sello del programa en marcha: tamaño y fecha del ejecutable. Cambia con
 /// cada compilación; el número de versión (1.0.0) no.
@@ -2166,36 +2331,26 @@ fn install_snapshot_build() -> String {
         .unwrap_or_default()
 }
 
-/// ¿Vale esta instantánea para el programa y el idioma de ahora?
-fn install_snapshot_usable(snapshot: &CachedInstallSnapshot, build: &str, language: &str) -> bool {
-    snapshot.schema == INSTALL_SNAPSHOT_SCHEMA
-        && !build.is_empty()
-        && snapshot.build == build
-        && snapshot.language == language
+/// ¿Vale esta instantánea para el programa de ahora?
+fn install_snapshot_usable(snapshot: &CachedInstallSnapshot, build: &str) -> bool {
+    snapshot.schema == INSTALL_SNAPSHOT_SCHEMA && !build.is_empty() && snapshot.build == build
 }
 
-fn read_install_snapshot() -> Option<InstallList> {
+fn read_install_snapshot() -> Option<CachedInstallSnapshot> {
     let text = std::fs::read_to_string(install_snapshot_cache_path()).ok()?;
     let snapshot = serde_json::from_str::<CachedInstallSnapshot>(&text).ok()?;
-    if !install_snapshot_usable(
-        &snapshot,
-        &install_snapshot_build(),
-        &crate::i18n::active_language(),
-    ) {
+    if !install_snapshot_usable(&snapshot, &install_snapshot_build()) {
         crate::log_info!(
-            "Catálogo guardado de otra build o de otro idioma: se rehace",
+            "Catálogo guardado de otra build: se rehace",
             serde_json::json!({ "build": snapshot.build, "schema": snapshot.schema })
         );
         let _ = std::fs::remove_file(install_snapshot_cache_path());
         return None;
     }
-    (!snapshot.actions.is_empty()).then_some(InstallList {
-        actions: snapshot.actions,
-        complete: true,
-    })
+    (!snapshot.actions.is_empty()).then_some(snapshot)
 }
 
-fn write_install_snapshot(actions: &[InstallAction]) {
+fn write_install_snapshot(actions: &[InstallAction], inputs: &str) {
     if actions.is_empty()
         || actions
             .iter()
@@ -2209,7 +2364,7 @@ fn write_install_snapshot(actions: &[InstallAction]) {
     }
     let snapshot = CachedInstallSnapshot {
         schema: INSTALL_SNAPSHOT_SCHEMA,
-        language: crate::i18n::active_language(),
+        inputs: inputs.to_string(),
         build: install_snapshot_build(),
         actions: actions.to_vec(),
     };
@@ -2337,16 +2492,22 @@ fn overlay_cached_statuses_with_cache(
 #[tauri::command(async)]
 pub fn install_catalog(state: State<'_, Arc<AppState>>) -> InstallList {
     if let Some(snapshot) = read_install_snapshot() {
-        state.remember_install_actions(&snapshot.actions, true);
-        log_catalog_delivery("snapshot", &snapshot.actions);
-        return snapshot;
+        state.remember_install_actions(&snapshot.actions, true, &snapshot.inputs);
+        let actions = current_install_actions(&state).unwrap_or(snapshot.actions);
+        log_catalog_delivery("snapshot", &actions);
+        return InstallList {
+            actions,
+            complete: true,
+        };
     }
     // En el primer arranque la precarga puede seguir sondeando WSL, Docker y
     // los gestores de paquetes. Esperar aquí evita presentar un catálogo
     // estructural (sin WSL ni sus distribuciones) y que la misma ventana
     // cambie al pulsar «Repetir detección». Los arranques posteriores usan el
     // snapshot anterior y no pasan por esta espera.
-    if let Some(actions) = state.wait_for_install_prefetch_start(std::time::Duration::from_secs(10))
+    if let Some(actions) = state
+        .wait_for_install_prefetch_start(std::time::Duration::from_secs(10))
+        .and_then(|_| current_install_actions(&state))
     {
         log_catalog_delivery("precarga", &actions);
         return InstallList {
@@ -2407,11 +2568,10 @@ pub fn install_check(state: State<'_, Arc<AppState>>, action_id: String) -> Inst
         .into_iter()
         .filter(|action| belongs_to_install_family(&anchor, action))
         .collect();
-    let checked: Vec<InstallAction> =
-        filter_available_actions_with_depth(related, DetectionDepth::Full)
-            .into_iter()
-            .map(|action| action.translated(&t.language))
-            .collect();
+    let checked: Vec<InstallAction> = check_actions(related, DetectionDepth::Full)
+        .into_iter()
+        .map(|action| action.translated(&t.language))
+        .collect();
     let mut cache = read_install_status_cache();
     cache.retain(|cached| {
         !checked
@@ -2475,7 +2635,7 @@ pub fn prefetch_install_catalog(state: &AppState, inventory: crate::environments
     // para el siguiente arranque; de lo contrario el caché solo nacía después
     // de pulsar manualmente el botón de recarga.
     write_install_status_cache(&list.actions);
-    write_install_snapshot(&list.actions);
+    write_install_snapshot(&list.actions, &state.install_actions_inputs());
     state.finish_install_prefetch();
     log_info!(
         "Catálogo de dependencias precargado",
@@ -2504,8 +2664,9 @@ pub fn install_refresh(app: AppHandle, state: State<'_, Arc<AppState>>) -> Insta
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    if let Some(actions) =
-        state.wait_for_running_install_prefetch(std::time::Duration::from_secs(600))
+    if let Some(actions) = state
+        .wait_for_running_install_prefetch(std::time::Duration::from_secs(600))
+        .and_then(|_| current_install_actions(&state))
     {
         if prefetch_environment_still_valid(started.as_deref(), &current) {
             let list = InstallList {
@@ -2513,7 +2674,7 @@ pub fn install_refresh(app: AppHandle, state: State<'_, Arc<AppState>>) -> Insta
                 complete: true,
             };
             write_install_status_cache(&list.actions);
-            write_install_snapshot(&list.actions);
+            write_install_snapshot(&list.actions, &state.install_actions_inputs());
             return list;
         }
         // Se guardó otra carpeta propia mientras corría la precarga: sus
@@ -2528,7 +2689,7 @@ pub fn install_refresh(app: AppHandle, state: State<'_, Arc<AppState>>) -> Insta
     }
     let list = build_list(&state, inventory, DetectionDepth::Full);
     write_install_status_cache(&list.actions);
-    write_install_snapshot(&list.actions);
+    write_install_snapshot(&list.actions, &state.install_actions_inputs());
     list
 }
 
@@ -2601,15 +2762,13 @@ fn build_list(
         DetectionDepth::Full => "full",
         DetectionDepth::Catalog => "catalog",
     };
+    let inputs = action_inputs();
     let t = Translator::new(&crate::i18n::active_language());
     if depth == DetectionDepth::Full {
         set_detection_stage(Some("deps.stage.wsl"));
     }
     let context = install_context(inventory.pkg_manager.clone(), depth);
-    let actions = filter_available_actions_with_depth(
-        install_actions::get_install_actions(&context, &t),
-        depth,
-    );
+    let actions = check_actions(install_actions::get_install_actions(&context, &t), depth);
     if depth == DetectionDepth::Full {
         set_detection_stage(None);
     }
@@ -2636,7 +2795,7 @@ fn build_list(
             "durationMs": started.elapsed().as_millis() as u64,
         })
     );
-    state.remember_install_actions(&actions, depth == DetectionDepth::Full);
+    state.remember_install_actions(&actions, depth == DetectionDepth::Full, &inputs);
     InstallList {
         actions,
         complete: depth == DetectionDepth::Full,
@@ -2878,14 +3037,18 @@ pub(crate) fn shell_tab(
     tab_id: &str,
 ) -> Option<(String, Environment, bool)> {
     let current = state.tabs.environment_of(tab_id)?;
-    if !current.repl {
+    if !current.repl && !state.tabs.is_reserved(tab_id) {
         return Some((tab_id.to_string(), current, false));
     }
     let list = state.tabs.list();
     for kind in SHELL_KINDS {
         for summary in &list.tabs {
             if let Some(env) = state.tabs.environment_of(&summary.id) {
-                if env.kind == *kind && !env.repl && !env.no_auto_select {
+                if env.kind == *kind
+                    && !env.repl
+                    && !env.no_auto_select
+                    && !state.tabs.is_reserved(&summary.id)
+                {
                     return Some((summary.id.clone(), env, false));
                 }
             }
@@ -2899,6 +3062,20 @@ pub(crate) fn shell_tab(
     })?;
     let created = state.tabs.create_tab(app, &shell_env, None);
     Some((created.id, shell_env, true))
+}
+
+/// La pestaña de la cola de instalaciones, nueva. PowerShell antes que cmd: sus
+/// marcas dicen si la orden falló.
+pub(super) fn queue_tab(app: &AppHandle, state: &AppState) -> Option<(String, Environment, bool)> {
+    let envs = state.environments();
+    let kinds = [ShellKind::Powershell];
+    let env = kinds.iter().chain(SHELL_KINDS).find_map(|kind| {
+        envs.iter()
+            .find(|env| env.kind == *kind && env.available && !env.no_auto_select && !env.repl)
+            .cloned()
+    })?;
+    let created = state.tabs.create_queue_tab(app, &env);
+    Some((created.id, env, true))
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -2920,10 +3097,16 @@ pub struct InstallRunResult {
     /// Se lanzó elevada con gsudo o el sudo de Windows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub elevated: bool,
+    /// De la cola (`install_queue`): ya estaba instalado, o hasta reiniciar
+    /// Windows no se puede.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub already: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_restart: bool,
 }
 
 impl InstallRunResult {
-    fn failed(error: String) -> InstallRunResult {
+    pub(super) fn failed(error: String) -> InstallRunResult {
         InstallRunResult {
             ok: false,
             error: Some(error),
@@ -2951,7 +3134,7 @@ pub fn install_run(
     // Lo que el panel enseñó es lo que se ejecuta. Si no hay nada guardado
     // (la app acaba de arrancar y el panel no se ha abierto), se regenera el
     // catálogo con el mismo contexto para que la acción sea la misma.
-    let actions = state.install_actions().unwrap_or_else(|| {
+    let actions = current_install_actions(&state).unwrap_or_else(|| {
         let context = install_context(state.inventory().pkg_manager, DetectionDepth::Full);
         filter_available_actions(install_actions::get_install_actions(&context, &t))
     });
@@ -2965,35 +3148,54 @@ pub fn install_run(
     // guardada (por ejemplo, la sonda ya da PSReadLine por instalado) aunque
     // la tarjeta siga mostrando su botón. Si sigue en el catálogo, se ejecuta
     // lo que el usuario pidió en vez de responder que «ya no existe».
-    let Some(action) = actions
-        .iter()
-        .find(|action| action.id == action_id)
-        .cloned()
-        .or_else(|| catalog().into_iter().find(|action| action.id == action_id))
-    else {
+    let Some(action) = action_to_run(&action_id, &actions, catalog) else {
         return InstallRunResult::failed(t.t(
             "error.actionGone",
             "La acción ya no está disponible; refresca el panel.",
         ));
     };
-    // Si a una instalación le falta el comando sobre el que trabaja (Composer
-    // para los frameworks de PHP, Ruby para sus gemas…) y el catálogo tiene la
-    // acción que lo instala, va primero, en la misma orden (29-11, Romen:
-    // «trata de que todo sea automático, esto le puede pasar al usuario final»).
-    let action = if action.requires_cmd.is_some() {
-        let mut full = actions.clone();
-        full.extend(catalog());
-        resolve_requirements(action, &full, 2)
-    } else {
-        action
-    };
-
-    let Some((target_tab, env, created)) = shell_tab(&app, &state, &tab_id) else {
+    let Some(target) = shell_tab(&app, &state, &tab_id) else {
         return InstallRunResult::failed(t.t(
             "error.noShell",
             "No hay una shell disponible para ejecutar esta acción.",
         ));
     };
+    launch(&state, action, &actions, &catalog, target, false, &t)
+}
+
+/// Escribe la acción en la pestaña, con sus requisitos delante y elevada si le
+/// hace falta. `unattended` es para la cola: no pregunta ni espera un Intro.
+pub(super) fn launch(
+    state: &AppState,
+    action: InstallAction,
+    actions: &[InstallAction],
+    catalog: &dyn Fn() -> Vec<InstallAction>,
+    (target_tab, env, created): (String, Environment, bool),
+    unattended: bool,
+    t: &Translator,
+) -> InstallRunResult {
+    // Si a una instalación le falta el comando sobre el que trabaja (Composer
+    // para los frameworks de PHP, Ruby para sus gemas…) y el catálogo tiene la
+    // acción que lo instala, va primero, en la misma orden (29-11, Romen:
+    // «trata de que todo sea automático, esto le puede pasar al usuario final»).
+    let action = if action.requires_cmd.is_some() {
+        let mut full = actions.to_vec();
+        full.extend(catalog());
+        resolve_requirements(action, &full, 2, &t.language)
+    } else {
+        action
+    };
+    let mut action = with_nuget_source(action, nuget_user_config_lacks_sources());
+    action.command = install_actions::command_in(&t.language, &action.command);
+    // La cabecera enseña el comando del CATÁLOGO, no el envuelto: el
+    // `powershell -NoProfile -Command '...'` de alrededor es fontanería para
+    // llegar a la shell correcta, y taparía lo que de verdad se va a ejecutar.
+    let notice = notice_for(&action, &action.command, t);
+    // La misma nombra la pestaña mientras corre: «winget», no «$wtStart».
+    let shown = command_preview(&action.command);
+    if unattended && action.shell.as_deref() == Some("powershell") {
+        action.command = format!("{}{}", crate::console_ui::PS_NO_QUESTIONS, action.command);
+    }
 
     // Una acción de administrador (21-11): si WTerminal no lo es, se lanza con
     // gsudo o con el sudo de Windows «en línea», que piden permiso (UAC) solo
@@ -3024,8 +3226,9 @@ pub fn install_run(
                     .into_iter()
                     .find(|candidate| candidate.id == GSUDO_ACTION_ID)
             });
+        let script = with_gsudo_installed(&action, gsudo.as_ref(), cmd_script_dir().as_deref());
         wrap_powershell_command(
-            &with_gsudo_installed(&action, gsudo.as_ref(), cmd_script_dir().as_deref()),
+            &install_actions::command_in(&t.language, &script),
             env.kind,
             env.transport,
         )
@@ -3038,12 +3241,7 @@ pub fn install_run(
             None => action.command.clone(),
         }
     };
-    // La cabecera enseña el comando del CATÁLOGO, no el envuelto: el
-    // `powershell -NoProfile -Command '...'` de alrededor es fontanería para
-    // llegar a la shell correcta, y taparía lo que de verdad se va a ejecutar.
-    let notice = notice_for(&action, &action.command, &t);
-    let command =
-        crate::console_ui::decorate(&base_command, &notice, env.kind, env.transport, true, &t);
+    let command = crate::console_ui::decorate(&base_command, &notice, &env, !unattended, t);
 
     log_info!(
         "Accion de instalacion ejecutada",
@@ -3056,7 +3254,7 @@ pub fn install_run(
     // que con cualquier otro comando).
     if !state
         .tabs
-        .write_command_shown(&target_tab, &command, &action.command)
+        .write_command_shown(&target_tab, &command, &shown)
     {
         return InstallRunResult::failed(t.t(
             "error.writeFailed",
@@ -3067,7 +3265,7 @@ pub fn install_run(
     // escriba un panel tendrá que cerrarlo antes.
     state
         .tabs
-        .set_awaiting_pause(&target_tab, command != base_command);
+        .set_awaiting_pause(&target_tab, !unattended && command != base_command);
     // La lista que autorizó esta acción ya no representa el estado del
     // sistema. Al volver a abrir el panel se reconstruirá y podrá ocultar una
     // instalación que acaba de terminar, en vez de servir la copia cacheada.
@@ -3087,15 +3285,94 @@ pub fn install_run(
 /// La acción del catálogo que instala gsudo.
 const GSUDO_ACTION_ID: &str = "winget-gsudo";
 
+/// El origen público de NuGet, el que .NET pone por defecto.
+const NUGET_ORG_SOURCE: &str = "https://api.nuget.org/v3/index.json";
+
+/// Si el `NuGet.Config` del usuario existe y no declara ningún origen. Con
+/// ese archivo vacío, `dotnet tool install` acaba en «No NuGet sources are
+/// defined or enabled» (20-12, instalación real: dotnet-ef, CSharpier, NSwag,
+/// Paket y el generador de ASP.NET fallaron así; el archivo lo había dejado
+/// otro programa antes de instalar .NET). Sin archivo, .NET crea el suyo con
+/// nuget.org y no hace falta nada.
+fn nuget_user_config_lacks_sources() -> bool {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return false;
+    };
+    let config = std::path::Path::new(&appdata)
+        .join("NuGet")
+        .join("NuGet.Config");
+    std::fs::read_to_string(config)
+        .map(|text| nuget_config_lacks_sources(&text))
+        .unwrap_or(false)
+}
+
+/// El texto de un `NuGet.Config` sin ningún `<add>` dentro de
+/// `<packageSources>`: no hay de dónde bajar paquetes.
+fn nuget_config_lacks_sources(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let Some(start) = lower.find("<packagesources") else {
+        return true;
+    };
+    let section = &lower[start..];
+    let section = section
+        .find("</packagesources>")
+        .map_or(section, |end| &section[..end]);
+    !section.contains("<add ")
+}
+
+/// `dotnet tool install/update` con nuget.org como origen de esta orden si el
+/// usuario no tiene ninguno. No se toca su `NuGet.Config`: puede estar así
+/// a propósito, y `--add-source` solo vale para esta ejecución.
+fn with_nuget_source(mut action: InstallAction, lacks_sources: bool) -> InstallAction {
+    if !lacks_sources {
+        return action;
+    }
+    for verb in [
+        "dotnet tool install --global ",
+        "dotnet tool update --global ",
+    ] {
+        if action.command.contains(verb) {
+            action.command = action
+                .command
+                .replace(verb, &format!("{verb}--add-source {NUGET_ORG_SOURCE} "));
+        }
+    }
+    action
+}
+
 /// Lo que una instalación necesita y no está: un comando suelto (`composer`,
 /// `gem`…) o una sonda `powershell:` (el DevKit de Ruby). `module:…` y el
 /// resto no se resuelven solos. Una sonda que no responde no cuenta como
 /// ausente: no se instala nada «por si acaso».
-fn missing_requirement(action: &InstallAction) -> Option<&str> {
+fn missing_requirement(action: &InstallAction) -> Option<String> {
     if !is_install_action(action) {
         return None;
     }
     let requirement = action.requires_cmd.as_deref()?;
+    // `module:<intérprete>:<módulo>` (los frameworks de Python piden
+    // `module:python:pip`): antes se daba por cumplido sin mirar y, sin
+    // Python, cada framework fallaba con «no se encontró Python» (20-12,
+    // Romen: «cuando falte Python y trates de instalar una herramienta que lo
+    // requiere, que te ofrezca instalarlo»). Lo que falta es el intérprete:
+    // su acción del catálogo va delante.
+    if let Some((interpreter, module)) = requirement
+        .strip_prefix("module:")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        if !crate::path_env::is_tool_installed_fresh(interpreter) {
+            return Some(interpreter.to_string());
+        }
+        let import = format!("import {module}");
+        let has_module = !matches!(
+            crate::process::output_text_probe(
+                interpreter,
+                &["-c", &import],
+                std::time::Duration::from_secs(20),
+            ),
+            crate::process::ProbeOutput::Failed | crate::process::ProbeOutput::NotFound
+        );
+        return (!has_module).then(|| interpreter.to_string());
+    }
     let met = if let Some(script) = requirement.strip_prefix("powershell:") {
         let program = if crate::path_env::is_tool_installed("powershell") {
             "powershell"
@@ -3116,7 +3393,25 @@ fn missing_requirement(action: &InstallAction) -> Option<&str> {
     } else {
         crate::path_env::is_tool_installed(requirement)
     };
-    (!met).then_some(requirement)
+    (!met).then(|| requirement.to_string())
+}
+
+/// La acción pedida: la que enseñó el panel o, si ya no está, la del catálogo.
+/// «Actualizar todo» lleva escritos los orígenes que el usuario ha quitado en
+/// Ajustes, y la lista guardada puede ser de antes (un perfil importado, el
+/// catálogo en disco de la sesión anterior): esa sale siempre recién hecha.
+fn action_to_run(
+    action_id: &str,
+    shown: &[InstallAction],
+    catalog: impl Fn() -> Vec<InstallAction>,
+) -> Option<InstallAction> {
+    let from_catalog = || catalog().into_iter().find(|action| action.id == action_id);
+    let from_panel = || shown.iter().find(|action| action.id == action_id).cloned();
+    if action_id == install_actions::UPGRADE_EVERYTHING_ID {
+        from_catalog().or_else(from_panel)
+    } else {
+        from_panel().or_else(from_catalog)
+    }
 }
 
 /// La acción con sus requisitos delante, hasta `depth` niveles: a Rails le
@@ -3126,6 +3421,7 @@ fn resolve_requirements(
     action: InstallAction,
     catalog: &[InstallAction],
     depth: u8,
+    language: &str,
 ) -> InstallAction {
     if depth == 0 {
         return action;
@@ -3133,16 +3429,15 @@ fn resolve_requirements(
     let Some(requirement) = missing_requirement(&action) else {
         return action;
     };
-    let Some(provider) = requirement_provider(requirement, catalog).cloned() else {
+    let Some(provider) = requirement_provider(&requirement, catalog).cloned() else {
         return action;
     };
     log_info!(
         "Se instala antes el requisito que falta",
         serde_json::json!({ "actionId": action.id, "requirement": requirement, "provider": provider.id })
     );
-    let requirement = requirement.to_string();
-    let provider = resolve_requirements(provider, catalog, depth - 1);
-    with_requirement(&action, &requirement, &provider)
+    let provider = resolve_requirements(provider, catalog, depth - 1, language);
+    with_requirement(&action, &requirement, &provider, language)
 }
 
 /// Los comandos que deja instalados la acción que da `requirement`: `gem`
@@ -3166,7 +3461,7 @@ fn requirement_aliases(requirement: &str) -> &'static [&'static str] {
 /// la que lo detecta (`composer`, `winget:Paquete|ruby`…) o, para los que se
 /// detectan con una sonda propia (el SDK de .NET, GHCup), la que lo nombra en
 /// su comando de versión.
-fn requirement_provider<'a>(
+pub(crate) fn requirement_provider<'a>(
     requirement: &str,
     actions: &'a [InstallAction],
 ) -> Option<&'a InstallAction> {
@@ -3228,6 +3523,7 @@ fn with_requirement(
     action: &InstallAction,
     requirement: &str,
     provider: &InstallAction,
+    language: &str,
 ) -> InstallAction {
     let quote = |text: &str| text.replace('\'', "''");
     // Un comando se busca en el PATH; una sonda se repite en un PowerShell
@@ -3238,22 +3534,24 @@ fn with_requirement(
             let utf16: Vec<u8> = probe.encode_utf16().flat_map(u16::to_le_bytes).collect();
             let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
             (
-                quote(provider.subgroup.as_deref().unwrap_or(&provider.label)),
+                quote(&provider.name(language)),
                 format!("& powershell -NoProfile -NonInteractive -EncodedCommand {encoded}; $wtMet = $LASTEXITCODE -eq 0"),
             )
         }
         None => (
             quote(requirement),
+            // Sin contar los accesos de la Microsoft Store (`WindowsApps`):
+            // `python.exe` ahí solo abre la tienda (20-12).
             format!(
-                "$wtMet = [bool](Get-Command '{}' -ErrorAction SilentlyContinue)",
+                "$wtMet = @(Get-Command '{}' -All -CommandType Application -ErrorAction SilentlyContinue).Where({{ $_.Source -notmatch 'WindowsApps' }}).Count -gt 0",
                 quote(requirement)
             ),
         ),
     };
     let script = format!(
-        "Write-Host '{label} necesita {what}, que no está instalado: antes se instala ({provider_label}).'; {provider_step}; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; {check}; if (-not $wtMet) {{ throw 'No se pudo instalar {what}: {label} no puede seguir.' }}; {action_step}",
-        label = quote(&action.label),
-        provider_label = quote(&provider.label),
+        "Write-Host 'Antes hay que instalar {what} ({provider_label}). Lo necesita: {label}.'; {provider_step}; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; {check}; if (-not $wtMet) {{ throw 'No se pudo instalar {what}. No puede seguir: {label}.' }}; {action_step}",
+        label = quote(&action.translated(language).label),
+        provider_label = quote(&provider.translated(language).label),
         provider_step = powershell_step(provider),
         action_step = powershell_step(action),
     );
@@ -3289,6 +3587,7 @@ fn with_gsudo_installed(
 }
 
 /// Cómo conseguir administrador para una acción que lo necesita.
+#[cfg_attr(not(windows), allow(dead_code))]
 enum AdminLauncher {
     /// WTerminal ya es administrador (o no es Windows).
     NotNeeded,
@@ -3376,9 +3675,142 @@ fn elevated_command(action: &InstallAction, launcher: &str, kind: ShellKind) -> 
     }
 }
 
+/** Lo que dice `(Get-WindowsCapability …).State`: `Some(true)` instalada (o
+ *  pendiente de reinicio), `Some(false)` otro estado conocido y `None` sin
+ *  respuesta (sin elevar no contesta nada). */
+fn capability_state_from_output(output: &str) -> Option<bool> {
+    let mut known = None;
+    for line in output.lines().map(str::trim) {
+        if line.eq_ignore_ascii_case("Installed") || line.eq_ignore_ascii_case("InstallPending") {
+            return Some(true);
+        }
+        if [
+            "NotPresent",
+            "Staged",
+            "Superseded",
+            "PartiallyInstalled",
+            "UninstallPending",
+            "Removed",
+        ]
+        .iter()
+        .any(|state| line.eq_ignore_ascii_case(state))
+        {
+            known = Some(false);
+        }
+    }
+    known
+}
+
+/** El paquete de servicio de una capacidad: `OpenSSH.Client~~~~0.0.1.0` →
+ *  `OpenSSH-Client-Package~` (las claves son
+ *  `OpenSSH-Client-Package~31bf3856ad364e35~amd64~~10.0.26100.8655`). */
+#[cfg_attr(not(windows), allow(dead_code))]
+fn capability_servicing_prefix(capability: &str) -> Option<String> {
+    let name = capability.split("~~~~").next()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(format!("{}-Package~", name.replace('.', "-")))
+}
+
+/** De las claves del registro de servicio (nombre y `CurrentState`), si la
+ *  capacidad está: 0x70 instalada, 0x80 permanente y 0x60 pendiente de
+ *  reinicio. `None` si no hay ninguna clave suya. */
+#[cfg_attr(not(windows), allow(dead_code))]
+fn capability_from_servicing_keys(capability: &str, keys: &[(String, u32)]) -> Option<bool> {
+    let prefix = capability_servicing_prefix(capability)?.to_ascii_lowercase();
+    let mut found = false;
+    for (name, state) in keys {
+        if !name.to_ascii_lowercase().starts_with(&prefix) {
+            continue;
+        }
+        found = true;
+        if matches!(state, 0x60 | 0x70 | 0x80) {
+            return Some(true);
+        }
+    }
+    found.then_some(false)
+}
+
+#[cfg(windows)]
+fn windows_capability_from_servicing(capability: &str) -> Option<bool> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+    let prefix = capability_servicing_prefix(capability)?.to_ascii_lowercase();
+    let packages = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages",
+            KEY_READ,
+        )
+        .ok()?;
+    let keys: Vec<(String, u32)> = packages
+        .enum_keys()
+        .filter_map(Result::ok)
+        .filter(|name| name.to_ascii_lowercase().starts_with(&prefix))
+        .filter_map(|name| {
+            let state = packages
+                .open_subkey_with_flags(&name, KEY_READ)
+                .ok()?
+                .get_value::<u32, _>("CurrentState")
+                .ok()?;
+            Some((name, state))
+        })
+        .collect();
+    capability_from_servicing_keys(capability, &keys)
+}
+
+#[cfg(not(windows))]
+fn windows_capability_from_servicing(_capability: &str) -> Option<bool> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 23-12 (build 14): sin elevar, Get-WindowsCapability no contesta y el
+    /// estado sale del registro de servicio de Windows.
+    #[test]
+    fn capacidad_de_windows_sin_elevar_sale_del_registro_de_servicio() {
+        assert_eq!(capability_state_from_output("Installed\r\n"), Some(true));
+        assert_eq!(capability_state_from_output("InstallPending"), Some(true));
+        assert_eq!(capability_state_from_output("NotPresent"), Some(false));
+        assert_eq!(capability_state_from_output(""), None);
+        assert_eq!(
+            capability_servicing_prefix("OpenSSH.Client~~~~0.0.1.0").as_deref(),
+            Some("OpenSSH-Client-Package~")
+        );
+        assert_eq!(capability_servicing_prefix(""), None);
+        let keys = vec![
+            (
+                "OpenSSH-Client-Package-Wrapper~31bf3856ad364e35~amd64~~10.0.26100.8655"
+                    .to_string(),
+                0x70,
+            ),
+            (
+                "OpenSSH-Client-Package~31bf3856ad364e35~amd64~~10.0.26100.1742".to_string(),
+                0x40,
+            ),
+        ];
+        assert_eq!(
+            capability_from_servicing_keys("OpenSSH.Client~~~~0.0.1.0", &keys),
+            Some(false),
+            "el Wrapper no cuenta y la versión vieja está solo preparada (0x40)"
+        );
+        let mut installed = keys.clone();
+        installed.push((
+            "OpenSSH-Client-Package~31bf3856ad364e35~amd64~~10.0.26100.8655".to_string(),
+            0x70,
+        ));
+        assert_eq!(
+            capability_from_servicing_keys("OpenSSH.Client~~~~0.0.1.0", &installed),
+            Some(true)
+        );
+        assert_eq!(
+            capability_from_servicing_keys("OpenSSH.Server~~~~0.0.1.0", &installed),
+            None
+        );
+    }
 
     /// 21-11 (VirtualBox): la cabecera enseña la orden que instala, no el
     /// guion entero de la carpeta propia.
@@ -3386,42 +3818,57 @@ mod tests {
     /// este arreglo) no se usa: llevaba las órdenes viejas.
     #[test]
     fn el_catalogo_guardado_por_otra_build_no_se_usa() {
-        let snapshot = |schema: u8, build: &str, language: &str| CachedInstallSnapshot {
+        let snapshot = |schema: u8, build: &str| CachedInstallSnapshot {
             schema,
-            language: language.into(),
+            inputs: "es".into(),
             build: build.into(),
             actions: Vec::new(),
         };
-        assert!(install_snapshot_usable(
-            &snapshot(INSTALL_SNAPSHOT_SCHEMA, "b1", "es"),
-            "b1",
-            "es"
-        ));
-        assert!(!install_snapshot_usable(
-            &snapshot(INSTALL_SNAPSHOT_SCHEMA, "b1", "es"),
-            "b2",
-            "es"
-        ));
-        assert!(!install_snapshot_usable(
-            &snapshot(INSTALL_SNAPSHOT_SCHEMA, "b1", "es"),
-            "b1",
-            "en"
-        ));
-        assert!(!install_snapshot_usable(
-            &snapshot(1, "b1", "es"),
-            "b1",
-            "es"
-        ));
+        let current = INSTALL_SNAPSHOT_SCHEMA;
+        assert!(install_snapshot_usable(&snapshot(current, "b1"), "b1"));
+        assert!(!install_snapshot_usable(&snapshot(current, "b1"), "b2"));
+        assert!(!install_snapshot_usable(&snapshot(2, "b1"), "b1"));
         // Sin sello (las de antes) o sin poder leer el programa: no se fía.
-        assert!(!install_snapshot_usable(
-            &snapshot(INSTALL_SNAPSHOT_SCHEMA, "", "es"),
-            "",
-            "es"
-        ));
+        assert!(!install_snapshot_usable(&snapshot(current, ""), ""));
         let old: CachedInstallSnapshot =
             serde_json::from_str(r#"{"schema":1,"language":"es","actions":[]}"#).unwrap();
         assert!(old.build.is_empty());
         assert!(!install_snapshot_build().is_empty());
+    }
+
+    /// 27-12: al cambiar un ajuste que va escrito en las acciones, la orden y
+    /// los textos son los de ahora y lo detectado se conserva.
+    #[test]
+    fn las_acciones_se_reescriben_sin_perder_lo_detectado() {
+        let action = |id: &str, label: &str, installed: Option<bool>| {
+            let mut action = InstallAction::new(id, label, format!("orden de {label}"));
+            action.installed = installed;
+            action
+        };
+        let known = vec![
+            action("a", "Actualizar", Some(true)),
+            action("solo-antes", "Actualizar distro", Some(false)),
+        ];
+        let fresh = vec![action("nueva", "New", None), action("a", "Update", None)];
+        let merged: Vec<_> = with_known_status(fresh, known)
+            .into_iter()
+            .map(|action| (action.id, action.label, action.command, action.installed))
+            .collect();
+        let row = |id: &str, label: &str, installed| {
+            (
+                id.to_string(),
+                label.to_string(),
+                format!("orden de {label}"),
+                Some(installed),
+            )
+        };
+        assert_eq!(
+            merged,
+            [
+                row("a", "Update", true),
+                row("solo-antes", "Actualizar distro", false)
+            ]
+        );
     }
 
     /// 22-11: cada framework con su nombre en la cabecera, no el del grupo.
@@ -3603,10 +4050,10 @@ mod tests {
         // usuario pueda preparar la dependencia desde el propio catálogo.
         let mut install = accion("framework-busted", None, Some("runtime-ausente"));
         install.verb = None;
-        // Un paquete que no existe: con LuaRocks y Busted instalados de verdad
-        // (la VM con todo el catálogo) la acción desaparecía y el test fallaba.
+        // Un gestor que no existe: el resultado no depende de lo que haya en el
+        // equipo ni de lo que tarde LuaRocks en contestar.
         install.check_cmd =
-            Some("ecosystem:luarocks|luarocks|wterminal-paquete-que-no-existe".to_string());
+            Some("ecosystem:luarocks|no-existe-este-comando-jamas|busted".to_string());
         let mut update = accion("framework-busted-update", None, Some("runtime-ausente"));
         update.verb = Some("Actualizar".to_string());
 
@@ -3980,6 +4427,43 @@ mod tests {
         assert_eq!(actions[0].installed, Some(false));
     }
 
+    /// Las 13 sondas de LuaRocks y las de Composer fallaban en todas las
+    /// builds: `show` y `global show` terminan con error si no hay nada.
+    #[test]
+    fn luarocks_y_composer_dicen_que_falta_y_no_que_no_se_sabe() {
+        use crate::process::ProbeOutput;
+        let detect = |spec: &str, key: &str, answer: ProbeOutput| {
+            let mut inventory = HashMap::from([(key.to_string(), answer)]);
+            ecosystem_capability_installed(spec, &mut inventory)
+        };
+        let luarocks = |package: &str, listed: &str| {
+            detect(
+                &format!("luarocks|luarocks|{package}"),
+                "luarocks|luarocks",
+                ProbeOutput::Success(listed.to_string()),
+            )
+        };
+        let listed =
+            "busted\t2.2.0-1\tinstalled\tC:/rocks\nluasocket\t3.1.0-1\tinstalled\tC:/rocks\n";
+        assert_eq!(luarocks("busted", listed), DetectionState::Installed);
+        assert_eq!(luarocks("bust", listed), DetectionState::Missing);
+        assert_eq!(luarocks("busted", ""), DetectionState::Missing);
+        // Sin `composer.json` global no hay nada que preguntar.
+        let expected = if composer_has_global_packages() {
+            DetectionState::Unknown
+        } else {
+            DetectionState::Missing
+        };
+        assert_eq!(
+            detect(
+                "composer|composer|laravel/installer",
+                "composer|composer",
+                ProbeOutput::TimedOut
+            ),
+            expected
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn un_timeout_no_se_presenta_como_instalacion_pendiente() {
@@ -4009,7 +4493,7 @@ mod tests {
 
     #[test]
     fn la_lista_rapida_no_ejecuta_sondas_de_capacidades() {
-        let actions = filter_available_actions_with_depth(
+        let actions = check_actions(
             vec![
                 accion(
                     "instalar-capacidad",
@@ -4031,7 +4515,7 @@ mod tests {
 
     #[test]
     fn el_catalogo_navegable_no_sondea_hasta_abrir_la_herramienta() {
-        let actions = filter_available_actions_with_depth(
+        let actions = check_actions(
             vec![accion(
                 "python3-lazy",
                 Some("powershell:throw 'la sonda no debe ejecutarse al pintar el menú'"),
@@ -4052,7 +4536,7 @@ mod tests {
             Some("runtime-que-no-existe-en-el-path"),
         );
         install.verb = None;
-        let actions = filter_available_actions_with_depth(vec![install], DetectionDepth::Catalog);
+        let actions = check_actions(vec![install], DetectionDepth::Catalog);
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].installed, Some(false));
         assert_eq!(actions[0].detection_status, None);
@@ -4125,6 +4609,34 @@ mod tests {
         )
     }
 
+    /// 23-12: un perfil importado cambiaba lo que se salta y el botón seguía
+    /// con la lista de antes.
+    #[test]
+    fn actualizar_todo_usa_los_ajustes_de_ahora_y_no_la_lista_guardada() {
+        let everything = install_actions::UPGRADE_EVERYTHING_ID;
+        let shown = [
+            InstallAction::new(everything, "todo", "vieja"),
+            InstallAction::new("pip-upgrade-all", "pip", "enseñada"),
+        ];
+        let catalog = || {
+            vec![
+                InstallAction::new(everything, "todo", "nueva"),
+                InstallAction::new("pip-upgrade-all", "pip", "nueva"),
+                InstallAction::new("solo-catalogo", "x", "nueva"),
+            ]
+        };
+        let command = |id: &str| action_to_run(id, &shown, catalog).map(|action| action.command);
+        assert_eq!(command(everything).as_deref(), Some("nueva"));
+        // El resto sigue ejecutando lo que el panel enseñó.
+        assert_eq!(command("pip-upgrade-all").as_deref(), Some("enseñada"));
+        assert_eq!(command("solo-catalogo").as_deref(), Some("nueva"));
+        assert_eq!(command("no-existe"), None);
+        // Y ese id es el que de verdad tiene la acción del catálogo.
+        assert!(catalogo_windows()
+            .iter()
+            .any(|action| action.id == everything));
+    }
+
     /// 29-11, Romen: «trata de que todo sea automático». Cada instalación de
     /// Windows cuyo requisito es un comando suelto tiene en el catálogo la
     /// acción que lo instala, para lanzarla antes si falta.
@@ -4160,6 +4672,51 @@ mod tests {
         assert_eq!(provider("dotnet"), Some("winget-dotnet"));
         assert_eq!(provider("cabal"), Some("windows-ghcup"));
         assert_eq!(provider("php"), Some("winget-php"));
+        // Los frameworks de Python (`module:python:pip`) piden Python.
+        assert_eq!(provider("python"), Some("winget-python"));
+    }
+
+    /// 20-12: un `NuGet.Config` sin orígenes rompía todo `dotnet tool`.
+    #[test]
+    fn sin_origenes_de_nuget_dotnet_tool_usa_nuget_org() {
+        let vacio = "<?xml version=\"1.0\"?>\n<configuration>\n  <packageSources>\n  </packageSources>\n</configuration>";
+        assert!(nuget_config_lacks_sources(vacio));
+        assert!(nuget_config_lacks_sources(
+            "<configuration></configuration>"
+        ));
+        let con = "<configuration><packageSources><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" /></packageSources></configuration>";
+        assert!(!nuget_config_lacks_sources(con));
+
+        let actions = catalogo_windows();
+        let ef = actions
+            .iter()
+            .find(|action| action.id == "framework-dotnet-ef")
+            .cloned()
+            .unwrap();
+        assert_eq!(with_nuget_source(ef.clone(), false).command, ef.command);
+        let arreglada = with_nuget_source(ef, true);
+        assert_eq!(
+            arreglada.command,
+            format!("dotnet tool install --global --add-source {NUGET_ORG_SOURCE} dotnet-ef")
+        );
+    }
+
+    /// 20-12: `module:python:pip` se daba por cumplido sin mirar. Sin el
+    /// intérprete, falta el intérprete (y su acción va delante).
+    #[test]
+    fn un_modulo_sin_su_interprete_pide_el_interprete() {
+        let actions = catalogo_windows();
+        let mut django = actions
+            .iter()
+            .find(|action| action.id == "framework-django")
+            .unwrap()
+            .clone();
+        assert_eq!(django.requires_cmd.as_deref(), Some("module:python:pip"));
+        django.requires_cmd = Some("module:interprete-que-no-existe-wt:pip".to_string());
+        assert_eq!(
+            missing_requirement(&django).as_deref(),
+            Some("interprete-que-no-existe-wt")
+        );
     }
 
     #[test]
@@ -4170,7 +4727,15 @@ mod tests {
             .find(|action| action.id == "framework-laravel")
             .unwrap();
         let composer = requirement_provider("composer", &actions).unwrap();
-        let combined = with_requirement(laravel, "composer", composer);
+        let combined = with_requirement(laravel, "composer", composer, "es");
+        // Con otro idioma, tampoco los nombres quedan en español.
+        let english = with_requirement(laravel, "composer", composer, "en");
+        let english = install_actions::command_in("en", &english.command);
+        assert!(
+            english.starts_with("Write-Host 'First, installing composer ("),
+            "{english}"
+        );
+        assert!(!english.contains("Instalar "), "{english}");
         assert_eq!(combined.shell.as_deref(), Some("powershell"));
         assert_eq!(combined.admin, laravel.admin || composer.admin);
         let script = &combined.command;
@@ -4180,8 +4745,12 @@ mod tests {
             .find(&format!("& {{ {} }}", composer.command))
             .unwrap();
         let check_at = script
-            .find("$wtMet = [bool](Get-Command 'composer'")
+            .find("$wtMet = @(Get-Command 'composer' -All -CommandType Application")
             .unwrap();
+        assert!(
+            script.contains("$_.Source -notmatch 'WindowsApps'"),
+            "un acceso de la Store no cuenta"
+        );
         let laravel_at = script
             .find("composer global require laravel/installer")
             .unwrap();
@@ -4202,14 +4771,14 @@ mod tests {
         assert!(devkit_probe.starts_with("powershell:"));
         let devkit = requirement_provider(devkit_probe, &actions).unwrap();
         assert_eq!(devkit.id, "windows-ruby-devkit");
-        let combined = with_requirement(rails, devkit_probe, devkit);
+        let combined = with_requirement(rails, devkit_probe, devkit, "es");
         // La sonda se repite en un PowerShell aparte (su exit cerraría este).
         assert!(combined
             .command
             .contains("& powershell -NoProfile -NonInteractive -EncodedCommand "));
         assert!(combined
             .command
-            .contains("necesita Ruby · DevKit, que no está instalado"));
+            .contains("Antes hay que instalar Ruby · DevKit ("));
         // Las gemas sin extensiones nativas siguen pidiendo solo `gem`.
         let rake = actions
             .iter()
@@ -4255,7 +4824,7 @@ mod tests {
             .unwrap();
         let gsudo = actions.iter().find(|action| action.id == GSUDO_ACTION_ID);
         for script in [
-            with_requirement(laravel, "composer", composer).command,
+            with_requirement(laravel, "composer", composer, "es").command,
             with_gsudo_installed(ssh, gsudo, None),
         ] {
             let output = std::process::Command::new("powershell")
@@ -4334,6 +4903,7 @@ mod tests {
         assert!(elevated_environment_prefix(&[]).is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn una_accion_de_administrador_se_eleva_con_gsudo_en_cada_shell() {
         let mut action =

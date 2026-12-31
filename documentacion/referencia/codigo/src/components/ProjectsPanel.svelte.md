@@ -22,7 +22,7 @@
 > su visibilidad, archivarlos, renombrarlos o borrarlos. WTerminal no
 > guarda tokens: la sesión es la de `gh`.
 
-*Svelte 5 · 1291 líneas*
+*Svelte 5 · 1298 líneas*
 
 ## Lo que expone
 

@@ -294,15 +294,16 @@ const TASKS: &str = "\
 | Una shell de administrador | el selector de entorno: «PowerShell · administrador (gsudo)» o «CMD · administrador (gsudo)»; desde fuera, `wterminal open --admin` | pide el UAC de Windows y solo esa pestaña es administrador |
 | Letra, fuente, cursor, historial | `:terminal font-size 14`, `:font list`, `:terminal list` | al momento y guardado |
 | Todo más grande o más pequeño (interfaz) | `:ui-scale 125`, `:ui-scale +`, `:ui-scale reset` | lo mismo que sus atajos; si la ventana es estrecha, dice lo que se aplica de verdad |
-| Ver o cambiar un atajo de teclado | `:keys` (o `:keys tab`, que filtra) y `:set shortcutNewTab Ctrl+Shift+N` | enseña la tecla actual de cada uno; un atajo vacío no tiene tecla |
+| Ver o cambiar un atajo de teclado | `:keys` (o `:keys tab`, que filtra) y `:set shortcutNewTab Ctrl+Shift+N` | enseña la tecla actual de cada uno; un atajo vacío no tiene tecla (`:set shortcutNewTab \"\"` lo quita) |
 | Buscar cualquier acción | la paleta de comandos (`shortcutCommandPalette`, Ctrl+Shift+P de fábrica) | todas las acciones, entornos, temas y órdenes internas |
-| Tema o idioma | `:theme list`, `:language list` | |
+| Estilo (colores) o idioma | `:style list`, `:language list` | |
+| Tema (qué botones hay y dónde van) | `:theme list`, `:theme <id>`, `:theme default` | se prueba 20 s; lo conserva el usuario con el botón. Usa los colores del estilo; si un tema trae los suyos, `:theme style <estilo>` elige entre ellos (`user`, los del usuario) |
 | Cualquier ajuste | `:set list <texto>` y `:set <ajuste> <valor>` | misma validación que Ajustes |
 | Que vea algo instalado por fuera | `:reload` | vuelve a detectar shells y herramientas |
 | La carpeta actual en el explorador | `:explorer-here`; el panel Explorador (`:panel explorer`) | |
 | Proyectos y GitHub (clonar, abrir, ramas) | Proyectos (`:panel projects`) | |
 | Commit, push, ramas, pull requests, releases de un repositorio del usuario | Proyectos › Mi GitHub › «Gestionar…» › Git (el cuadro del mensaje de commit va arriba; Ctrl+Intro hace el commit) | con GitHub CLI y la sesión del usuario |
-| Que WTerminal sea la terminal de Windows, «Abrir con WTerminal» en el Explorador, doble clic en .ps1/.bat/.py/.sh | Ajustes › Sistema › Integración de Windows, o `wterminal integration status` / `wterminal integration set <elemento> on\\|off` | por usuario y reversible; lo que haga administrador pide el UAC |
+| Que WTerminal sea la terminal de Windows, «Abrir con WTerminal» en el Explorador, doble clic en .ps1/.bat/.py/.sh | Ajustes › Integración, o `wterminal integration status` / `wterminal integration set <elemento> on\\|off` | por usuario y reversible; lo que haga administrador pide el UAC |
 | Abrir una pestaña desde otro programa o un script | `wterminal open --cwd <carpeta> --shell <id> [-- orden args]` (guía: `--agent-guide integracion`) | va a la ventana abierta si la hay |
 | Saber qué ha fallado en WTerminal | los registros: `%APPDATA%\\wterminal\\logs\\main.log` en Windows, `~/.config/lterminal/logs/main.log` en Linux | tiempos, procesos, llamadas y errores; léelos antes de suponer |
 | Scripts del usuario y acciones rápidas (SSH, red, servicios, Docker, Kubernetes, ADB) | Biblioteca (`:panel scripts`) | |
@@ -324,7 +325,7 @@ sin ellas no funciona (no las copies ni las enseñes).
 
 | Orden | Qué hace | ¿Pide permiso? |
 |---|---|---|
-| `--ctl :panes 2`, `--ctl :panel deps`, `--ctl :theme list`, `--ctl :terminal font-size 14` | cualquier orden interna | no |
+| `--ctl :panes 2`, `--ctl :panel deps`, `--ctl :style list`, `--ctl :terminal font-size 14` | cualquier orden interna | no |
 | `--ctl :shell pwsh`, `--ctl :repl python` | cambia la shell de una pestaña o abre un REPL | no |
 | `--ctl :ui-scale 125`, `--ctl :keys tab` | cambia el tamaño de la interfaz o enseña los atajos | no |
 | `--ctl :set list`, `--ctl :set <ajuste>` | enseña ajustes | no |
@@ -364,7 +365,7 @@ otros programas, scripts y el Explorador; desde una pestaña de WTerminal, las
 | `wterminal open --admin …` | administrador: siempre con el UAC de Windows (código 4 si se cancela) |
 | `wterminal ping --json` | si hay una WTerminal escuchando, su versión y si es administrador |
 | `wterminal integration status --json` | el estado de los menús, asociaciones y terminal predeterminada |
-| `wterminal integration set <elemento> on\\|off` | `menus`, `admin-menu`, `search`, `default-terminal`, `default-terminal-admin`, `default-terminal-banner` o `assoc.<ext>.<run\\|open\\|default>` |
+| `wterminal integration set <elemento> on\\|off` | `menus`, `any-file`, `admin-menu`, `search`, `default-terminal`, `default-terminal-admin`, `assoc.<ext>.<run\\|open\\|default>` o `assoc-group.<grupo>.<run\\|open\\|default>` |
 | `:default-terminal [on\\|off \\| admin on\\|off \\| banner on\\|off \\| open]` | WTerminal como terminal predeterminada de Windows (Windows 11 22H2+; también en Ajustes › Integración de Windows): las consolas nuevas (cmd, PowerShell, un .bat, python sin ventana) se abren en una pestaña de WTerminal; las lanzadas ocultas no. `admin` añade las de administrador (UAC; van a una WTerminal elevada). `banner` pone el banner de WTerminal en las shells traspasadas. Quitarlo devuelve lo que había. Con Windows Terminal instalado funciona igual, pero Windows usa su OpenConsole y su ajuste puede desactivarlo |
 
 - Códigos de salida: 0 hecho, 1 fallo, 2 uso incorrecto, 3 no hay ninguna
@@ -496,15 +497,16 @@ const TASKS_EN: &str = "\
 | An administrator shell | the environment selector: «PowerShell · administrator (gsudo)» or «CMD · administrator (gsudo)»; from outside, `wterminal open --admin` | asks Windows UAC and only that tab is administrator |
 | Letter size, font, cursor, history | `:terminal font-size 14`, `:font list`, `:terminal list` | instant and saved |
 | Make everything bigger or smaller (interface) | `:ui-scale 125`, `:ui-scale +`, `:ui-scale reset` | same as its shortcuts; if the window is narrow, it says what really applies |
-| See or change a keyboard shortcut | `:keys` (or `:keys tab`, which filters) and `:set shortcutNewTab Ctrl+Shift+N` | shows each one's current key; an empty shortcut has no key |
+| See or change a keyboard shortcut | `:keys` (or `:keys tab`, which filters) and `:set shortcutNewTab Ctrl+Shift+N` | shows each one's current key; an empty shortcut has no key (`:set shortcutNewTab \"\"` removes it) |
 | Find any action | the command palette (`shortcutCommandPalette`, Ctrl+Shift+P by default) | every action, environment, theme and internal command |
-| Theme or language | `:theme list`, `:language list` | |
+| Style (colors) or language | `:style list`, `:language list` | |
+| Theme (which buttons there are and where) | `:theme list`, `:theme <id>`, `:theme default` | tried for 20 s; the user keeps it with the button. It uses the colors of the style; if a theme brings its own, `:theme style <style>` picks one of them (`user`, the user's) |
 | Any setting | `:set list <text>` and `:set <setting> <value>` | same validation as Settings |
 | Make it see something installed outside | `:reload` | detects shells and tools again |
 | The current folder in the file manager | `:explorer-here`; the Explorer panel (`:panel explorer`) | |
 | Projects and GitHub (clone, open, branches) | Projects (`:panel projects`) | |
 | Commit, push, branches, pull requests, releases of the user's repository | Projects › My GitHub › «Manage…» › Git (the commit message box is on top; Ctrl+Enter commits) | with GitHub CLI and the user's session |
-| Make WTerminal the Windows terminal, «Open with WTerminal» in Explorer, double-click on .ps1/.bat/.py/.sh | Settings › System › Windows integration, or `wterminal integration status` / `wterminal integration set <item> on\\|off` | per user and reversible; administrator parts ask UAC |
+| Make WTerminal the Windows terminal, «Open with WTerminal» in Explorer, double-click on .ps1/.bat/.py/.sh | Settings › Integration, or `wterminal integration status` / `wterminal integration set <item> on\\|off` | per user and reversible; administrator parts ask UAC |
 | Open a tab from another program or a script | `wterminal open --cwd <folder> --shell <id> [-- command args]` (guide: `--agent-guide integration`) | goes to the open window if there is one |
 | Find out what failed in WTerminal | the logs: `%APPDATA%\\wterminal\\logs\\main.log` on Windows, `~/.config/lterminal/logs/main.log` on Linux | times, processes, calls and errors; read them before guessing |
 | The user's scripts and quick actions (SSH, network, services, Docker, Kubernetes, ADB) | Library (`:panel scripts`) | |
@@ -541,7 +543,7 @@ without them it does not work (do not copy or show them).
 
 | Command | What it does | Asks permission? |
 |---|---|---|
-| `--ctl :panes 2`, `--ctl :panel deps`, `--ctl :theme list`, `--ctl :terminal font-size 14` | any internal command | no |
+| `--ctl :panes 2`, `--ctl :panel deps`, `--ctl :style list`, `--ctl :terminal font-size 14` | any internal command | no |
 | `--ctl :shell pwsh`, `--ctl :repl python` | switches a tab's shell or opens a REPL | no |
 | `--ctl :ui-scale 125`, `--ctl :keys tab` | changes the interface size or shows the shortcuts | no |
 | `--ctl :set list`, `--ctl :set <setting>` | shows settings | no |
@@ -581,8 +583,8 @@ commands (`:shell`, `:repl`) are more direct.
 | `wterminal open --admin …` | administrator: always with Windows UAC (exit code 4 if cancelled) |
 | `wterminal ping --json` | whether a WTerminal is listening, its version and whether it is administrator |
 | `wterminal integration status --json` | the state of menus, associations and default terminal |
-| `wterminal integration set <item> on\\|off` | `menus`, `admin-menu`, `search`, `default-terminal`, `default-terminal-admin`, `default-terminal-banner` or `assoc.<ext>.<run\\|open\\|default>` |
-| `:default-terminal [on\\|off \\| admin on\\|off \\| banner on\\|off \\| open]` | WTerminal as the Windows default terminal (Windows 11 22H2+; also in Settings › Windows integration): new consoles (cmd, PowerShell, a .bat, python without a window) open in a WTerminal tab; hidden ones do not. `admin` adds administrator consoles (UAC; they go to an elevated WTerminal). `banner` puts the WTerminal banner in handed-off shells. Turning it off restores what was there. With Windows Terminal installed it works the same, but Windows uses its OpenConsole and its setting can turn this off |
+| `wterminal integration set <item> on\\|off` | `menus`, `any-file`, `admin-menu`, `search`, `default-terminal`, `default-terminal-admin`, `assoc.<ext>.<run\\|open\\|default>` or `assoc-group.<group>.<run\\|open\\|default>` |
+| `:default-terminal [on\\|off \\| admin on\\|off \\| banner on\\|off \\| open]` | WTerminal as the Windows default terminal (Windows 11 22H2+; also in Settings › Integration): new consoles (cmd, PowerShell, a .bat, python without a window) open in a WTerminal tab; hidden ones do not. `admin` adds administrator consoles (UAC; they go to an elevated WTerminal). `banner` puts the WTerminal banner in handed-off shells. Turning it off restores what was there. With Windows Terminal installed it works the same, but Windows uses its OpenConsole and its setting can turn this off |
 
 - Exit codes: 0 done, 1 failure, 2 wrong usage, 3 no WTerminal listening, 4
   UAC cancelled.
@@ -683,7 +685,7 @@ La interfaz del usuario está en «{interface}»: contéstale en su idioma. \
 Cuando el usuario quiera instalar, actualizar o quitar algo, cambiar de shell, abrir un REPL, ajustar la terminal o gestionar pestañas, \
 proponle primero la función de WTerminal y no una orden del sistema (winget, apt, pip global, npm -g, setx…): instala en su carpeta propia \
 con las variables correctas, comprueba antes, enseña el progreso y sabe desinstalar. Las más útiles: `:panel deps` (Entorno y dependencias: \
-instalar, actualizar, desinstalar), `:shell <nombre>`, `:repl <nombre>`, `:panes 2`, `:terminal font-size 14`, `:theme <id>`, \
+instalar, actualizar, desinstalar), `:shell <nombre>`, `:repl <nombre>`, `:panes 2`, `:terminal font-size 14`, `:style <id>`, \
 `:set <ajuste> <valor>`, `:ui-scale 125`, `:keys`, `:reload`, `:help`. Las órdenes que empiezan por «:» las procesa WTerminal en una de sus pestañas. \
 Pon cada orden en un bloque de código de una sola línea: el usuario la inserta en su terminal, sin Intro, con un clic. \
 No pidas claves ni contraseñas por aquí. Si puedes ejecutar órdenes, conoce primero su equipo con \"{exe}\" {AGENT_GUIDE_ARG} entorno \
@@ -707,7 +709,7 @@ The user's interface is in «{interface}»: answer in their language. \
 When the user wants to install, update or remove something, switch shell, open a REPL, adjust the terminal or manage tabs, \
 first propose the WTerminal feature, not a system command (winget, apt, global pip, npm -g, setx…): it installs into their own folder \
 with the right variables, checks first, shows progress and can uninstall. The most useful: `:panel deps` (Environment and dependencies: \
-install, update, uninstall), `:shell <name>`, `:repl <name>`, `:panes 2`, `:terminal font-size 14`, `:theme <id>`, \
+install, update, uninstall), `:shell <name>`, `:repl <name>`, `:panes 2`, `:terminal font-size 14`, `:style <id>`, \
 `:set <setting> <value>`, `:ui-scale 125`, `:keys`, `:reload`, `:help`. Commands starting with «:» are handled by WTerminal in one of its tabs. \
 Put each command in a one-line code block: the user inserts it into their terminal, without Enter, with one click. \
 Do not ask for keys or passwords here. If you can run commands, first learn their machine with \"{exe}\" {AGENT_GUIDE_ARG} environment \
@@ -945,14 +947,14 @@ fn shortcuts_section(lang: &str) -> String {
             "## 9. Atajos de teclado\n\n\
 Tecla de fábrica entre paréntesis; vacío es que no tiene. Los del usuario, con su tecla actual: `:keys` \
 (o `:keys <texto>`). Para cambiar uno: `:set <atajo> <tecla>` (por ejemplo `:set shortcutNewTab Ctrl+Shift+N`) \
-o Ajustes › Atajos; `:set <atajo>` vacío lo quita.\n\n",
+o Ajustes › Personalización › Atajos; `:set <atajo>` vacío lo quita.\n\n",
         )
     } else {
         String::from(
             "## 9. Keyboard shortcuts\n\n\
 Default key in brackets; empty means it has none. The user's own, with their current key: `:keys` \
 (or `:keys <text>`). To change one: `:set <shortcut> <key>` (for example `:set shortcutNewTab Ctrl+Shift+N`) \
-or Settings › Shortcuts; an empty `:set <shortcut>` removes it.\n\n",
+or Settings › Personalization › Shortcuts; an empty `:set <shortcut>` removes it.\n\n",
         )
     };
     let english = Translator::new("en");
@@ -1034,13 +1036,13 @@ const SHORTCUT_LABELS: &[(&str, &str, &str)] = &[
     ),
     (
         "shortcutCyclePanes",
-        "settings.shortcutCyclePanes",
-        "Dividir terminales",
+        "palette.action.cyclePanes",
+        "Dividir: añadir una terminal a la vista",
     ),
     (
         "shortcutToggleExplorer",
-        "settings.shortcutToggleExplorer",
-        "Mostrar explorador",
+        "palette.action.toggleExplorer",
+        "Mostrar u ocultar el explorador de archivos",
     ),
     (
         "shortcutToggleTerminalOnly",
@@ -1063,39 +1065,55 @@ const SHORTCUT_LABELS: &[(&str, &str, &str)] = &[
         "settings.shortcutPaneDown",
         "Foco abajo",
     ),
-    ("shortcutOpenSettings", "toolbar.settings", "Abrir ajustes"),
+    (
+        "shortcutOpenSettings",
+        "palette.action.openSettings",
+        "Abrir Ajustes",
+    ),
     (
         "shortcutOpenProjects",
-        "toolbar.projects",
-        "Abrir proyectos",
+        "palette.action.openProjects",
+        "Abrir Proyectos",
     ),
-    ("shortcutOpenScripts", "toolbar.scripts", "Abrir biblioteca"),
+    (
+        "shortcutOpenScripts",
+        "palette.action.openScripts",
+        "Abrir la Biblioteca",
+    ),
     (
         "shortcutOpenDependencies",
-        "toolbar.deps",
-        "Abrir entorno y dependencias",
+        "palette.action.openDependencies",
+        "Abrir Entorno y dependencias",
     ),
-    ("shortcutClosePanel", "common.close", "Cerrar panel"),
+    (
+        "shortcutClosePanel",
+        "palette.action.closePanel",
+        "Cerrar los paneles",
+    ),
     (
         "shortcutRefreshEnvironments",
-        "toolbar.envRefresh",
+        "palette.action.refreshEnvironments",
         "Volver a detectar entornos",
     ),
     (
         "shortcutExplorerFollow",
-        "explorer.follow",
-        "Seguir la ruta de la terminal",
+        "palette.action.explorerFollow",
+        "Explorador: seguir la carpeta de la terminal",
     ),
     (
         "shortcutExplorerCd",
-        "explorer.cd",
-        "Llevar la terminal a esta carpeta",
+        "palette.action.explorerCd",
+        "Explorador: llevar la terminal a su carpeta",
     ),
-    ("shortcutClearTerminal", "help.clear", "Limpiar terminal"),
+    (
+        "shortcutClearTerminal",
+        "palette.action.clearTerminal",
+        "Limpiar la terminal (clear)",
+    ),
     (
         "shortcutOpenSystemExplorer",
-        "explorer.openInSystem",
-        "Abrir en el explorador del sistema",
+        "palette.action.openSystemExplorer",
+        "Abrir la carpeta actual en el explorador del sistema",
     ),
     (
         "shortcutUiScaleUp",
@@ -1116,6 +1134,11 @@ const SHORTCUT_LABELS: &[(&str, &str, &str)] = &[
         "shortcutCloseTab",
         "palette.action.closeTab",
         "Cerrar la pestaña",
+    ),
+    (
+        "shortcutReopenTab",
+        "palette.action.reopenTab",
+        "Volver a abrir la última pestaña cerrada",
     ),
     (
         "shortcutRenameTab",

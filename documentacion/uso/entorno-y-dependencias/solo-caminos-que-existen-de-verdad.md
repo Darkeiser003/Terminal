@@ -14,4 +14,4 @@ de que vive en el repositorio `multilib`, desactivado de fábrica.
 
 ---
 
-[← Carga por partes y caché de estados](carga-por-partes-y-cache-de-estados.md) · [gsudo en Windows →](gsudo-en-windows.md)
+[← Carga por partes y caché de estados](carga-por-partes-y-cache-de-estados.md) · [Cualquier Linux: gestores, permisos y solo lectura →](cualquier-linux-gestores-permisos-y-solo-lectura.md)

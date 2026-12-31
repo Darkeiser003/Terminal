@@ -24,7 +24,7 @@
 > `--dry-run` hace todas las comprobaciones locales y enseña las órdenes de
 > `gh` sin ejecutarlas. `--no-verify-signatures` es solo para las pruebas.
 
-*JavaScript (Node) · 228 líneas · lo ejecuta `npm run release:github`*
+*JavaScript (Node) · 227 líneas · lo ejecuta `npm run release:github`*
 
 ## Funciones
 

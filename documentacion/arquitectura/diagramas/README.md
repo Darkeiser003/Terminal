@@ -28,12 +28,14 @@ renombra o se mueve, el contrato falla y obliga a actualizar el diagrama.
 | [Paleta de comandos](paleta-de-comandos.md) |  |
 | [Actualizador](actualizador.md) |  |
 | [Portable de un solo archivo](portable-de-un-solo-archivo.md) |  |
+| [Instalador y desinstalador](instalador-y-desinstalador.md) | Lo que se elige en cada asistente y quién lo hace: `first-run.json`, el primer arranque, la cola de programas y el informe del desinstalador. |
 | [Build y release](tema-build-y-release.md) |  |
+| [GitHub al subir un commit](github-al-subir-un-commit.md) | La misma lista de pasos, ensayada en el PC y ejecutada en GitHub. |
 | [E2E](e2e.md) |  |
 | [Órdenes internas y su idioma](ordenes-internas-y-su-idioma.md) | Una línea que empieza por `:` puede llegar tecleada, desde la paleta o desde una IA con `--ctl`; las tres pasan por el mismo parser de Rust, y la respuesta… |
-| [Ajustes: guardado automático y aviso del perfil](ajustes-guardado-automatico-y-aviso-del-perfil.md) | El guardado automático y el aviso «Guardar en el perfil» al cerrar Ajustes (la carrera que tumbó las builds 120 a 123, cerrada el 11-12). |
-| [«Actualizar todo con winget»](actualizar-todo-con-winget.md) | Lo que hace el botón de Entorno y dependencias, todo en una pestaña a la vista (`WINGET_UPGRADE_ALL`, probado de verdad el 11-12). |
-| [Actualizar por origen](actualizar-por-origen.md) | «Actualizar todo (todos los orígenes)»: cada origen si está, en la misma pestaña; solo Chocolatey se eleva (15-12). |
-| [gsudo: encontrarlo y repararlo](gsudo-encontrarlo-y-repararlo.md) | Cómo se decide si gsudo está, y qué hace «Instalar gsudo» cuando WinGet lo da por instalado sin que estén sus archivos (el caso de Christian, 11-12). |
+| [Ajustes: guardado automático y aviso del perfil](ajustes-guardado-automatico-y-aviso-del-perfil.md) | El guardado automático y el aviso «Guardar en el perfil» al cerrar Ajustes, sin carreras entre los dos. |
+| [«Actualizar todo con winget»](actualizar-todo-con-winget.md) | Lo que hace el botón de Entorno y dependencias, todo en una pestaña a la vista (`WINGET_UPGRADE_ALL`). |
+| [Actualizar por origen](actualizar-por-origen.md) | El aviso al arrancar (a quién pregunta, qué ajustes deciden y qué hace cada botón) y «Actualizar todo» en Windows, Linux y macOS, sin los orígenes quitados en Ajustes. |
+| [gsudo: encontrarlo y repararlo](gsudo-encontrarlo-y-repararlo.md) | Cómo se decide si gsudo está, y qué hace «Instalar gsudo» cuando WinGet lo da por instalado sin que estén sus archivos. |
 | [Integración con Windows: pestañas desde fuera](integracion-con-windows-pestanas-desde-fuera.md) | `wterminal open` (y `run`, `edit`) desde el Explorador, un script o el sistema. |
 | [La guía de los agentes](la-guia-de-los-agentes.md) | De dónde sale lo que WTerminal les cuenta a las IA, y por dónde les llega. |

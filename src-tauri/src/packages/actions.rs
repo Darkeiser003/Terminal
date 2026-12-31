@@ -25,6 +25,8 @@
 //! orden no dependen del idioma, que es lo que el resto del sistema usa para
 //! identificar una acción.
 
+use std::collections::BTreeMap;
+
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
@@ -75,8 +77,14 @@ const ADB_GROUP: &str = "Android · ADB";
 const SSH_GROUP: &str = "Red y acceso remoto";
 const DOCKER_GROUP: &str = "Contenedores y Kubernetes";
 const WSL_GROUP: &str = "WSL";
+/// «Activar WSL», una distribución (`wsl-distro-debian`) y un programa para
+/// dentro de las elegidas (`wsl-tool-git`).
+pub const WSL_BASE_ID: &str = "wsl-install-base";
+pub const WSL_DISTRO: &str = "wsl-distro-";
+pub const WSL_TOOL: &str = "wsl-tool-";
 const VIEWER_GROUP: &str = "Visores de archivos";
 const CODE_EDITORS_SUBGROUP: &str = "Editores de código";
+const CODE_EDITORS_ABOUT: &str = "Programas para escribir código y texto; puedes tener varios.";
 const BLESH_SUBGROUP: &str = "ble.sh · sugerencias y colores en bash";
 const UPDATES_GROUP: &str = "Actualizaciones";
 const SHELLS_GROUP: &str = "Shells";
@@ -133,6 +141,9 @@ pub struct InstallAction {
     /// La clave de traducción del apartado. La rellena `translated`, en la
     /// frontera con el frontend: el catálogo no conoce los idiomas.
     pub group_key: Option<String>,
+    /// La del verbo, también de `translated`: con el texto, el panel solo
+    /// reconocía «Instalar» en español y en inglés (27-12).
+    pub verb_key: Option<String>,
     /// Explica qué hace la herramienta del acordeón. Solo se usa en los
     /// apartados que necesitan distinguir varias utilidades parecidas.
     pub subgroup_description: Option<String>,
@@ -174,6 +185,102 @@ fn mark_admin(mut action: InstallAction) -> InstallAction {
     action
 }
 
+/// Los textos de las acciones en inglés, por su texto en español. Los demás
+/// idiomas leen estos: antes veían el panel entero en español (26-12).
+/// shortcut: solo hay inglés; con `actions/<idioma>.json` cada uno tendría el suyo.
+static ENGLISH_PHRASES: Lazy<BTreeMap<String, String>> = Lazy::new(|| {
+    serde_json::from_str(include_str!("../../locales/actions/en.json")).unwrap_or_default()
+});
+
+/// La frase entera o, si lleva una de las coletillas que se añaden a otras
+/// («… · seguridad de GitHub Actions (winget)», «… Necesita Node.js y npm»:
+/// empiezan por un espacio), por partes.
+pub(crate) fn english_phrase(spanish: &str) -> Option<String> {
+    if let Some(text) = ENGLISH_PHRASES.get(spanish) {
+        return Some(text.clone());
+    }
+    // «Ensamblador · NASM (apt)»: el origen no se traduce.
+    if let Some((base, source)) = spanish.rsplit_once(" (") {
+        if let Some(text) = ENGLISH_PHRASES.get(base) {
+            return Some(format!("{text} ({source}"));
+        }
+    }
+    ENGLISH_PHRASES
+        .iter()
+        .take_while(|(tail, _)| tail.starts_with(' '))
+        .find_map(|(tail, english)| {
+            let (base, rest) = spanish.split_once(tail.as_str())?;
+            let base = english_phrase(base).unwrap_or_else(|| base.to_string());
+            Some(base + english + rest)
+        })
+}
+
+/// Lo que escriben las órdenes («No se pudo instalar…»), en inglés.
+static COMMAND_MESSAGES: Lazy<BTreeMap<String, String>> = Lazy::new(|| {
+    serde_json::from_str(include_str!("../../locales/actions/commands-en.json")).unwrap_or_default()
+});
+
+/// Primero los más largos: unos trozos están dentro de otros.
+static COMMAND_MESSAGE: Lazy<regex::Regex> = Lazy::new(|| {
+    let mut found: Vec<&String> = COMMAND_MESSAGES.keys().collect();
+    found.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    let any: Vec<String> = found.iter().map(|text| regex::escape(text)).collect();
+    regex::Regex::new(&any.join("|")).expect("son textos escapados")
+});
+
+/// Una orden con sus mensajes en el idioma del usuario: en español como está,
+/// en los demás en inglés, como las explicaciones del catálogo.
+pub(crate) fn command_in(language: &str, command: &str) -> String {
+    if language == "es" {
+        return command.to_string();
+    }
+    COMMAND_MESSAGE
+        .replace_all(command, |found: &regex::Captures| {
+            COMMAND_MESSAGES[&found[0]].as_str()
+        })
+        .into_owned()
+}
+
+/// El nombre de una herramienta en el idioma en el que se genera el catálogo.
+fn tool_label(key: Option<&str>, label: &str, t: &Translator) -> String {
+    match key {
+        Some(key) => t.t(key, label),
+        None if t.language == "es" => label.to_string(),
+        None => english_phrase(label).unwrap_or_else(|| label.to_string()),
+    }
+}
+
+/// «Actualizar X», «Ver versión de X»: se componen en el idioma del usuario.
+const LABEL_VERBS: &[(&str, &str)] = &[
+    ("Instalar ", "action.wslInsideInstallShort"),
+    ("Actualizar ", "action.update"),
+    ("Desinstalar ", "action.uninstall"),
+    ("Descargar ", "action.download"),
+    ("Borrar ", "action.delete"),
+    ("Ver versión de ", "action.version"),
+];
+
+/// Lo que se lee de una acción sin clave propia en un idioma que no es el
+/// español.
+fn untranslated(language: &str, spanish: &str) -> Option<String> {
+    ENGLISH_PHRASES
+        .get(spanish)
+        .cloned()
+        .or_else(|| {
+            LABEL_VERBS.iter().find_map(|(verb, key)| {
+                let tool = spanish.strip_prefix(verb)?;
+                let tool = english_phrase(tool).unwrap_or_else(|| tool.to_string());
+                Some(crate::i18n::translate(
+                    language,
+                    key,
+                    &[("tool", tool)],
+                    spanish,
+                ))
+            })
+        })
+        .or_else(|| english_phrase(spanish))
+}
+
 impl InstallAction {
     pub(crate) fn new(
         id: impl Into<String>,
@@ -197,6 +304,7 @@ impl InstallAction {
             installed: None,
             detection_status: None,
             group_key: None,
+            verb_key: None,
             subgroup_description: None,
             subgroup_item: None,
             admin: false,
@@ -220,6 +328,13 @@ impl InstallAction {
             if !tiene_hueco(&texto) && texto != actual {
                 return Some(texto);
             }
+            // En español el texto de la acción ya es el bueno.
+            if language == "es" {
+                return Some(actual.to_string());
+            }
+            if let Some(own) = untranslated(language, actual) {
+                return Some(own);
+            }
             if nombre == "hint" {
                 if self.id.contains("git-pull") {
                     let fb = crate::i18n::translate(language, "action.gitPull.hint", &[], actual);
@@ -240,6 +355,13 @@ impl InstallAction {
                 texto
             })
         };
+        let nombre = |clave: String, actual: &str| {
+            let texto = crate::i18n::translate(language, &clave, &[], actual);
+            if language != "es" && texto == actual {
+                return english_phrase(actual).unwrap_or(texto);
+            }
+            texto
+        };
         let translated_description = campo("description", &self.description);
         let subgroup_description = self
             .subgroup
@@ -251,36 +373,29 @@ impl InstallAction {
                         .clone()
                         .unwrap_or_else(|| fallback.to_string());
                 }
-                crate::i18n::translate(
-                    language,
-                    &format!("action.subgroupDescription.{subgroup}"),
-                    &[],
-                    fallback,
-                )
+                nombre(format!("action.subgroupDescription.{subgroup}"), fallback)
             });
-        let subgroup_item = self.subgroup_item.as_deref().map(|item| {
-            crate::i18n::translate(language, &format!("action.subgroup.{item}"), &[], item)
-        });
+        let subgroup_item = self
+            .subgroup_item
+            .as_deref()
+            .map(|item| nombre(format!("action.subgroup.{item}"), item));
+        let verb_key = self.verb.as_deref().and_then(crate::i18n::verb_key_for);
         InstallAction {
             label: campo("label", &Some(self.label.clone())).unwrap_or_default(),
             short_label: campo("shortLabel", &self.short_label),
             hint: campo("hint", &self.hint),
+            command: command_in(language, &self.command),
             description: translated_description,
-            verb: self
-                .verb
-                .as_deref()
-                .map(|verb| match crate::i18n::verb_key_for(verb) {
-                    Some(clave) => crate::i18n::translate(language, clave, &[], verb),
-                    None => verb.to_string(),
-                }),
-            subgroup: self.subgroup.as_deref().map(|subgroup| {
-                crate::i18n::translate(
-                    language,
-                    &format!("action.subgroup.{subgroup}"),
-                    &[],
-                    subgroup,
-                )
+            verb: self.verb.as_deref().map(|verb| match verb_key {
+                Some(clave) => crate::i18n::translate(language, clave, &[], verb),
+                None => verb.to_string(),
             }),
+            verb_key: verb_key.map(str::to_string),
+            done: campo("done", &self.done),
+            subgroup: self
+                .subgroup
+                .as_deref()
+                .map(|subgroup| nombre(format!("action.subgroup.{subgroup}"), subgroup)),
             group_key: crate::i18n::group_key_for(&self.group).map(str::to_string),
             subgroup_description,
             subgroup_item,
@@ -306,6 +421,17 @@ impl InstallAction {
     fn subgroup_description(mut self, description: impl Into<String>) -> Self {
         self.subgroup_description = Some(description.into());
         self
+    }
+
+    /// Cómo se llama lo que instala, sin el verbo ni el origen: «Go», no
+    /// «Instalar Go (winget)».
+    pub fn name(&self, language: &str) -> String {
+        let own = self.translated(language);
+        match (own.subgroup_item, own.subgroup) {
+            (Some(item), _) => item,
+            (None, Some(tool)) if self.label.starts_with("Instalar ") => tool,
+            _ => own.label,
+        }
     }
 
     fn subgroup_item(mut self, item: impl Into<String>) -> Self {
@@ -380,6 +506,15 @@ pub struct InstallContext {
     /// `paru` o `yay` si alguno está instalado (solo Arch).
     pub aur_helper: Option<String>,
     pub projects_folder: String,
+    /// Con qué pide permisos este Linux (root, sudo, doas, run0, pkexec).
+    /// `None` deja el `sudo` que escribe el catálogo.
+    pub privilege: Option<super::system_profile::Privilege>,
+    /// Raíz de solo lectura (ostree, NixOS, `/usr` montado `ro`): el gestor
+    /// del sistema no es la mejor vía para instalar.
+    pub read_only: Option<ReadOnlySystem>,
+    /// Homebrew en Linux: instala en el usuario, también con la raíz de
+    /// solo lectura.
+    pub has_brew: bool,
 }
 
 /// Disponible en los tres SO con la misma sintaxis: solo lee, no instala nada,
@@ -450,7 +585,7 @@ static ADB_INSTALL_PS: Lazy<String> = Lazy::new(|| {
         // pestaña de PowerShell pueda usar adb ahí mismo, sin abrir otra.
         "if (($env:Path -split ';') -notcontains $tools) { $env:Path = $env:Path.TrimEnd(';') + ';' + $tools }",
         "& (Join-Path $tools 'adb.exe') version",
-        "Write-Host ('ADB instalado en ' + $tools + ' y anadido al PATH - abre una pestana nueva para usar adb desde cualquier ruta') -ForegroundColor Green",
+        "Write-Host ('ADB instalado en ' + $tools + ' y añadido al PATH - abre una pestaña nueva para usar adb desde cualquier ruta') -ForegroundColor Green",
     ]
     .join("; ")
 });
@@ -509,11 +644,17 @@ static KOTLIN_INSTALL_PS: Lazy<String> = Lazy::new(|| {
         "if (($userPath -split ';') -notcontains $bin) { $nuevo = if ($userPath) { $userPath.TrimEnd(';') + ';' + $bin } else { $bin }; [Environment]::SetEnvironmentVariable('Path', $nuevo, 'User') }",
         "if (($env:Path -split ';') -notcontains $bin) { $env:Path = $bin + ';' + $env:Path }",
         "& (Join-Path $bin 'kotlinc.bat') -version",
+        // Con un Java 8 delante (el que deja Chocolatey como dependencia de
+        // Maven o Ant), kotlinc funciona pero avisa con «error:» y sale con 1,
+        // y la acción salía en rojo con Kotlin bien instalado (20-12). Se
+        // avisa de instalar un JDK nuevo; otro fallo sí lo es.
+        "$kotlinRc = $LASTEXITCODE",
+        "if ($kotlinRc -ne 0) { $javaText = (cmd /c 'java -version 2>&1') -join ' '; if ($javaText -match 'version .1\\.[0-8]\\.') { Write-Host ('Aviso: el Java del PATH es el 8 (' + (Get-Command java).Source + '). Kotlin 2.5 ya exige JDK 17 o superior: instala Java (JDK) 21 desde Lenguajes y abre una pestana nueva.') -ForegroundColor Yellow; $global:LASTEXITCODE = 0 } else { throw ('kotlinc -version fallo con el codigo ' + $kotlinRc) } }",
         // El paquete viejo de Chocolatey sigue antes en el PATH de máquina y
         // taparía a este: se avisa, no se borra por su cuenta.
         "$viejo = Get-Command kotlinc.exe -ErrorAction SilentlyContinue",
         "if ($viejo -and $viejo.Source -like '*chocolatey*') { Write-Host ('Aviso: ' + $viejo.Source + ' (kotlinc 1.5 de Chocolatey) va antes en el PATH. Quitalo con: choco uninstall kotlinc -y') -ForegroundColor Yellow }",
-        "Write-Host ('Kotlin ' + $release.tag_name + ' instalado en ' + $dest + ' y anadido al PATH - abre una pestana nueva para usar kotlinc') -ForegroundColor Green",
+        "Write-Host ('Kotlin ' + $release.tag_name + ' instalado en ' + $dest + ' y añadido al PATH - abre una pestaña nueva para usar kotlinc') -ForegroundColor Green",
     ]
     .join("; ")
 });
@@ -594,6 +735,7 @@ fn windows_ahk2exe_actions() -> Vec<InstallAction> {
                 AHK2EXE_INSTALL,
             )
             .short("Instalar el compilador Ahk2Exe")
+            .subgroup_item("Ahk2Exe")
             .powershell()
             .hint(
                 "Convierte scripts .ahk en .exe. AutoHotkey v2 no lo incluye: se descarga con \
@@ -604,6 +746,7 @@ fn windows_ahk2exe_actions() -> Vec<InstallAction> {
             .requires(Some(AUTOHOTKEY_DETECT)),
             InstallAction::new("ahk2exe-version", "Ver versión de Ahk2Exe", AHK2EXE_VERSION)
                 .short("Ver versión del compilador")
+                .subgroup_item("Ahk2Exe")
                 .powershell()
                 .verb("Versión")
                 .requires(Some(AHK2EXE_DETECT)),
@@ -613,6 +756,7 @@ fn windows_ahk2exe_actions() -> Vec<InstallAction> {
                 AHK2EXE_UNINSTALL,
             )
             .short("Desinstalar el compilador")
+            .subgroup_item("Ahk2Exe")
             .powershell()
             .verb("Desinstalar")
             .requires(Some(AHK2EXE_DETECT))
@@ -640,7 +784,7 @@ fn tiene_hueco(texto: &str) -> bool {
 
 /// Identificador estable a partir de un nombre libre (el de una distro WSL).
 /// Solo minúsculas, dígitos y guiones, sin guiones sueltos en los extremos.
-fn safe_id(value: &str) -> String {
+pub(crate) fn safe_id(value: &str) -> String {
     let mut out = String::new();
     for ch in value.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -793,8 +937,8 @@ const MSYS2_PACKAGES: &str =
     "mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gcc-fortran mingw-w64-ucrt-x86_64-gdb";
 const MSYS2_OCAML_PACKAGE: &str = "mingw-w64-ucrt-x86_64-ocaml";
 const MSYS2_OCAML_DETECT: &str = concat!("powershell:", msys2_roots!(), " $bins = $roots | ForEach-Object { Join-Path $_ 'ucrt64\\bin' }; if ($bins | Where-Object { Test-Path (Join-Path $_ 'ocaml.exe') }) { exit 0 } else { exit 1 }");
-const GHCUP_TOOLCHAIN_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghci.exe'), 'C:\\ghcup\\bin\\ghci.exe'); if ((Get-Command ghci.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
-const GHCUP_MANAGER_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe'); if ((Get-Command ghcup.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
+const GHCUP_TOOLCHAIN_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghci.exe'), 'C:\\ghcup\\bin\\ghci.exe', $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup\\ghcup\\bin\\ghci.exe' })); if ((Get-Command ghci.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
+const GHCUP_MANAGER_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe', $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup\\ghcup\\bin\\ghcup.exe' })); if ((Get-Command ghcup.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
 /// Tras `cabal install` en Windows: su carpeta de programas al PATH del
 /// usuario. GHCup fija `CABAL_DIR=C:\cabal` y cabal deja hlint, ormolu y
 /// fourmolu en `C:\cabal\bin`, que nadie añadía: se instalaban y la detección
@@ -803,14 +947,35 @@ const GHCUP_MANAGER_DETECT: &str = "powershell:$paths = @((Join-Path $env:USERPR
 /// dentro. Sin `cabal path` (anterior a 3.12), `CABAL_DIR\bin`.
 const CABAL_INSTALLDIR_ON_PATH: &str = " && powershell -NoProfile -ExecutionPolicy Bypass -Command \"$d = (cabal path --installdir 2>$null | Select-Object -First 1); if (-not $d -and $env:CABAL_DIR) { $d = Join-Path $env:CABAL_DIR 'bin' }; if ($d) { $d = $d.Trim(); $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($p -split ';') -contains $d)) { [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';') + ';' + $d).Trim(';')), 'User'); Write-Host ('Carpeta de programas de cabal en el PATH del usuario (abre una pestaña nueva para usarla): ' + $d) } }\"";
 
+/// ` && powershell …` que añade al PATH del usuario la carpeta que imprime
+/// `probe` (con `/` pasadas a `\`), si aún no está. Va por cmd, como
+/// [`CABAL_INSTALLDIR_ON_PATH`]: sin comillas dobles ni `%` en `probe`.
+fn user_path_append(probe: &str, sub: &str, label: &str) -> String {
+    let join = if sub.is_empty() {
+        String::new()
+    } else {
+        format!("; $d = Join-Path $d '{sub}'")
+    };
+    format!(
+        " && powershell -NoProfile -ExecutionPolicy Bypass -Command \"$d = ({probe} 2>$null | Select-Object -First 1); if ($d) {{ $d = $d.Trim() -replace '/', '\\'{join}; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (($p -split ';') -contains $d)) {{ [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';') + ';' + $d).Trim(';')), 'User'); Write-Host ('{label} en el PATH del usuario: ' + $d) }} }}\""
+    )
+}
+
+/// 20-12, instalación real: el Lua de WinGet (DEVCOM) trae `luarocks.exe`
+/// autónomo, que se toma a sí mismo por el intérprete. Al crear los lanzadores
+/// (`busted.bat`, `luacheck.bat`) llamaba a `luarocks.exe -e …` («unknown
+/// option '-e'») y se quedaban sin `.bat`: instalados, pero no se podían
+/// ejecutar. Solo se cambia si el intérprete es luarocks.
+const LUAROCKS_INTERPRETER_FIX: &str = "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((luarocks config lua_interpreter 2>$null) -match 'luarocks') { luarocks config --scope user lua_interpreter lua.exe | Out-Null; Write-Host 'LuaRocks usaba luarocks.exe como intérprete de Lua: ahora usa lua.exe.' }\" && ";
+
 /// HLS instalado por GHCup: el wrapper elige el servidor de la versión de GHC
 /// del proyecto entre los que deja GHCup en su carpeta `bin`.
 /// Quitar HLS instalado con GHCup: cada versión instalada, con `ghcup rm hls`
 /// (en la salida en bruto de `ghcup list`, la versión es la palabra con forma
 /// de número de versión).
-const GHCUP_HLS_REMOVE: &str = "$wtGhcup = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $wtGhcup) { $wtGhcup = (Get-Command ghcup.exe -ErrorAction SilentlyContinue).Source }; if (-not $wtGhcup) { throw 'GHCup no está instalado: HLS se instaló por otra vía y no se toca.' }; $wtVersions = @(& $wtGhcup list -t hls -c installed -r | ForEach-Object { @(\"$_\" -split '\\s+') | Where-Object { $_ -match '^\\d+(\\.\\d+)+$' } | Select-Object -First 1 } | Where-Object { $_ }); if ($wtVersions.Count -eq 0) { throw 'GHCup no tiene ninguna versión de HLS instalada.' }; foreach ($wtVersion in $wtVersions) { & $wtGhcup rm hls $wtVersion; if ($LASTEXITCODE -ne 0) { throw ('GHCup no pudo quitar HLS ' + $wtVersion) } }";
+const GHCUP_HLS_REMOVE: &str = "$wtGhcup = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe', $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup\\ghcup\\bin\\ghcup.exe' })) | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $wtGhcup) { $wtGhcup = (Get-Command ghcup.exe -ErrorAction SilentlyContinue).Source }; if (-not $wtGhcup) { throw 'GHCup no está instalado: HLS se instaló por otra vía y no se toca.' }; $wtVersions = @(& $wtGhcup list -t hls -c installed -r | ForEach-Object { @(\"$_\" -split '\\s+') | Where-Object { $_ -match '^\\d+(\\.\\d+)+$' } | Select-Object -First 1 } | Where-Object { $_ }); if ($wtVersions.Count -eq 0) { throw 'GHCup no tiene ninguna versión de HLS instalada.' }; foreach ($wtVersion in $wtVersions) { & $wtGhcup rm hls $wtVersion; if ($LASTEXITCODE -ne 0) { throw ('GHCup no pudo quitar HLS ' + $wtVersion) } }";
 
-const GHCUP_HLS_DETECT: &str ="powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\haskell-language-server-wrapper.exe'), 'C:\\ghcup\\bin\\haskell-language-server-wrapper.exe'); if ((Get-Command haskell-language-server-wrapper.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
+const GHCUP_HLS_DETECT: &str ="powershell:$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\haskell-language-server-wrapper.exe'), 'C:\\ghcup\\bin\\haskell-language-server-wrapper.exe', $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup\\ghcup\\bin\\haskell-language-server-wrapper.exe' })); if ((Get-Command haskell-language-server-wrapper.exe -ErrorAction SilentlyContinue) -or ($paths | Where-Object { Test-Path $_ })) { exit 0 } else { exit 1 }";
 const ERLANG_WINGET_ID: &str = "Erlang.ErlangOTP";
 // El instalador de Clink no siempre añade su carpeta al PATH: se busca en las
 // rutas de instalación habituales (las mismas que usa la inicialización de cmd).
@@ -831,6 +996,10 @@ const OPENSSH_CLIENT_CAPABILITY: &str = "windowscapability:OpenSSH.Client~~~~0.0
 /// La capacidad de Windows y nada más: un `ssh` de otro origen en el PATH
 /// (WinGet, Git) no cuenta. Es lo único que «Desinstalar» puede quitar.
 const OPENSSH_CLIENT_CAPABILITY_ONLY: &str = "windowscapability:OpenSSH.Client~~~~0.0.1.0";
+/// 21-12: en Ubuntu, `apt install -y default-mysql-client` quitó sin preguntar
+/// el mariadb-client que acababa de instalarse (los paquetes se excluyen).
+const MYSQL_MARIADB_HINT: &str = "Los clientes de MySQL y de MariaDB pueden excluirse entre sí: en Debian y Ubuntu, instalar uno quita el otro. El de MariaDB también responde a mysql y sirve para los dos servidores.";
+
 const ZSH_PLUGIN_HINT: &str = "WTerminal lo carga en sus pestañas de zsh si está instalado y la opción «Sugerencias y colores en la línea de órdenes» (y la de zsh) está activa. No hace falta tocar tu .zshrc.";
 
 // ble.sh no está en los repositorios de las distribuciones: se instala para el
@@ -841,7 +1010,7 @@ const ZSH_PLUGIN_HINT: &str = "WTerminal lo carga en sus pestañas de zsh si est
 const BLESH_URL: &str = "https://github.com/akinomyoga/ble.sh/releases/download/nightly/ble-nightly-20260908%2Bd81fd54.tar.xz";
 const BLESH_SHA256: &str = "7a2445f138e7f099dd5dee749391a8b045646d1b8a605975885be5b34b6b5f7e";
 const BLESH_DIR_IN_TARBALL: &str = "ble-nightly-20260908+d81fd54";
-const BLESH_HINT: &str = "Se instala para tu usuario en ~/.local/share/blesh, desde la versión fijada del repositorio oficial y comprobando su SHA-256. Necesita curl o wget, tar con xz o Python 3, y awk: Ubuntu, Kali y Arch lo traen todo; a Debian, openSUSE, Fedora y otras distros recién instaladas les falta algo. En WSL, lo que falte se instala antes con el gestor de paquetes de la distro (apt, dnf, zypper, pacman o apk), como root o con sudo, que te pedirá la contraseña en la pestaña. WTerminal lo carga en sus pestañas de bash si la opción «Sugerencias y colores en la línea de órdenes» (y la de bash) está activa; no toca tu .bashrc.";
+const BLESH_HINT: &str = "Se instala para tu usuario en ~/.local/share/blesh, sin tocar tu .bashrc, desde el repositorio oficial y comprobando su SHA-256. Necesita curl o wget, tar con xz o Python 3, y awk; en WSL, lo que falte se instala antes y puede pedirte la contraseña.";
 
 /// Órdenes que ble.sh exige al cargarse (`_ble_init_posix_command_list` de
 /// la versión fijada). Si falta alguna, `ble.sh --install` no termina nunca:
@@ -877,6 +1046,10 @@ fn blesh_package_install(package_manager: Option<&str>) -> Option<(&'static str,
             "bash curl tar xz gawk procps",
             "$S apk add bash curl tar xz gawk procps",
         ),
+        "xbps" => (
+            "curl tar xz gawk procps-ng",
+            "$S xbps-install -Sy curl tar xz gawk procps-ng",
+        ),
         _ => return None,
     })
 }
@@ -896,7 +1069,7 @@ fn blesh_prerequisites(package_manager: Option<&str>) -> String {
     );
     let install = match blesh_package_install(package_manager) {
         Some((packages, command)) => format!(
-            "if test ${{#need}} -gt 0; then if test $(id -u) -eq 0; then S=; elif command -v sudo >/dev/null 2>&1; then S=sudo; else echo Faltan paquetes para ble.sh y no hay sudo: instala como root {packages} >&2; exit 1; fi; echo Instalando lo que le falta a la distro para ble.sh: {packages}; {command} || {{ echo No se pudieron instalar {packages}: revisa la salida de arriba >&2; exit 1; }}; fi; "
+            "if test ${{#need}} -gt 0; then if test $(id -u) -eq 0; then S=; elif command -v sudo >/dev/null 2>&1; then S=sudo; elif command -v doas >/dev/null 2>&1; then S=doas; else echo Faltan paquetes para ble.sh y no hay sudo ni doas: instala como root {packages} >&2; exit 1; fi; echo Instalando lo que le falta a la distro para ble.sh: {packages}; {command} || {{ echo No se pudieron instalar {packages}: revisa la salida de arriba >&2; exit 1; }}; fi; "
         ),
         None => "if test ${#need} -gt 0; then echo Faltan programas para ble.sh: instala curl o wget, tar y xz, awk y ps con el gestor de paquetes de la distro >&2; exit 1; fi; ".to_string(),
     };
@@ -935,6 +1108,8 @@ const GSUDO_HINT: &str = "Opcional. Con gsudo, las shells TrustedInstaller de NS
 static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
     win("winget-pwsh",   "PowerShell 7",    "pwsh",   "Microsoft.PowerShell",           Some("pwsh -v"),                      SHELLS_GROUP),
     win("winget-nushell", "Nushell",        "nu",     "Nushell.Nushell",                Some("nu --version"),                  SHELLS_GROUP),
+    win("winget-xonsh",  "Xonsh",           "xonsh",  "xonsh.xonsh-winget",             Some("xonsh --version"),               SHELLS_GROUP),
+    win("winget-elvish", "Elvish",          "elvish", "elves.elvish",                   Some("elvish -version"),               SHELLS_GROUP),
     WindowsTool {
         detect: Some(CLINK_DETECT),
         hint: Some("Añade a cmd sugerencias del historial en gris (→ para aceptarlas), colores para órdenes y argumentos y autocompletado. WTerminal lo carga en sus pestañas de cmd si está instalado y la opción «Sugerencias y colores en la línea de órdenes» está activa."),
@@ -1008,6 +1183,15 @@ static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
         ..win("winget-racket", "Racket", "racket", "Racket.Racket", Some("racket --version"), LANGUAGES_GROUP)
     },
     win("winget-sbcl", "Common Lisp · SBCL", "sbcl", "SBCL.SBCL", Some("sbcl --version"), LANGUAGES_GROUP),
+    win("winget-sml", "Standard ML · SML/NJ", "sml", "SMLNJ.SMLNJ.Legacy", Some("'' | sml"), LANGUAGES_GROUP),
+    win("winget-janet", "Janet", "janet", "JanetLang.Janet", Some("janet -v"), LANGUAGES_GROUP),
+    win("winget-raku", "Raku · Rakudo", "raku", "Rakudo.Rakudo", Some("raku --version"), LANGUAGES_GROUP),
+    win("winget-crystal", "Crystal", "crystal", "CrystalLang.Crystal", Some("crystal --version"), LANGUAGES_GROUP),
+    WindowsTool {
+        hint: Some("Instala elan, el gestor oficial de versiones, y con él la última Lean 4 estable: unos 3,6 GB en la carpeta de toolchains. Al desinstalar se borran también las versiones descargadas."),
+        ..win("winget-lean", "Lean · elan", "lean", "Lean.Elan", Some("lean --version"), LANGUAGES_GROUP)
+    },
+    win("winget-supercollider", "SuperCollider", "sclang", "SuperCollider.SuperCollider", Some("sclang -v"), LANGUAGES_GROUP),
     win("winget-swipl", "Prolog · SWI", "swipl", "SWI-Prolog.SWI-Prolog", Some("swipl --version"), LANGUAGES_GROUP),
     win("winget-sqlite", "SQLite", "sqlite3", "SQLite.SQLite", Some("sqlite3 --version"), LANGUAGES_GROUP),
     win("winget-mariadb", "MariaDB + InnoDB", "mariadb", "MariaDB.Server", Some("mariadb --version"), LANGUAGES_GROUP),
@@ -1026,7 +1210,11 @@ static WINDOWS_TOOLS: Lazy<Vec<WindowsTool>> = Lazy::new(|| vec![
     WindowsTool {
         label_key: Some("tool.java"),
         hint: Some("Instala un JDK completo: incluye jshell, que es el REPL que aparece en el selector de entorno."),
-        ..win("winget-java", "Java (JDK)", "java", "EclipseAdoptium.Temurin.21.JDK", Some("java -version"), LANGUAGES_GROUP)
+        // 21-12: se comprueba `javac`, no `java`. Un JRE suelto (el Java 8 de
+        // Oracle que dejan otros instaladores en `Common Files\Oracle\Java`)
+        // responde a `java -version` y la tarjeta daba el JDK por instalado:
+        // nunca se instalaba el 21 y Kotlin 2.5, que exige JDK 17+, fallaba.
+        ..win("winget-java", "Java (JDK)", "javac", "EclipseAdoptium.Temurin.21.JDK", Some("javac -version"), LANGUAGES_GROUP)
     },
     // Las versiones antiguas desaparecen del directorio activo de descargas
     // de PHP. El manifiesto 8.3.32 de winget conserva una URL sin `/archives/`
@@ -1120,6 +1308,79 @@ static WINDOWS_CHOCOLATEY_TOOLS: &[ChocolateyTool] = &[
     ChocolateyTool { install_id: "choco-nim",    label: "Nim",          cmd: "nim",     pkg: "nim",    verify: "nim --version",     group: LANGUAGES_GROUP },
     ChocolateyTool { install_id: "choco-scala",  label: "Scala 3",      cmd: "scala",   pkg: "scala",  verify: "scala -version",    group: LANGUAGES_GROUP },
 ];
+
+/// Los programas que instala en Windows una acción con otro nombre: los que
+/// vienen con otra herramienta o no salen de las tablas de arriba.
+#[rustfmt::skip]
+static WINDOWS_PROVIDED: &[(&str, &str, &str)] = &[
+    ("java",           "Java (JDK)",         "winget-java"),
+    ("jshell",         "Java (JDK)",         "winget-java"),
+    ("kotlinr",        "Kotlin",             "kotlin-install"),
+    ("kotlin",         "Kotlin",             "kotlin-install"),
+    ("kotlinc",        "Kotlin",             "kotlin-install"),
+    ("groovy",         "Groovy",             "winget-groovy"),
+    ("cargo",          "Rust (rustup)",      "winget-rust"),
+    ("rustup",         "Rust (rustup)",      "winget-rust"),
+    ("swiftc",         "Swift",              "winget-swift"),
+    ("clang++",        "C/C++ · Clang/LLVM", "winget-llvm"),
+    ("gcc",            "GCC (MSYS2)",        "windows-msys2-toolchain"),
+    ("g++",            "GCC (MSYS2)",        "windows-msys2-toolchain"),
+    ("gfortran",       "Fortran (MSYS2)",    "windows-msys2-toolchain"),
+    ("ocaml",          "OCaml (MSYS2)",      "windows-msys2-ocaml"),
+    ("runghc",         "Haskell · GHCup",    "windows-ghcup"),
+    ("ghc",            "Haskell · GHCup",    "windows-ghcup"),
+    ("ghci",           "Haskell · GHCup",    "windows-ghcup"),
+    ("cabal",          "Haskell · GHCup",    "windows-ghcup"),
+    ("plt-r5rs",       "Racket",             "winget-racket"),
+    ("escript",        "Erlang/OTP",         "winget-erlang"),
+    ("iex",            "Elixir",             "choco-elixir"),
+    ("mix",            "Elixir",             "choco-elixir"),
+    ("rscript",        "R",                  "winget-r"),
+    ("octave-cli",     "GNU Octave",         "winget-octave"),
+    ("irb",            "Ruby",               "winget-ruby"),
+    ("gem",            "Ruby",               "winget-ruby"),
+    ("rake",           "Ruby",               "winget-ruby"),
+    ("npx",            "Node.js LTS",        "winget-node"),
+    ("pip",            "Python",             "winget-python"),
+    ("jupyter",        "Jupyter",            "framework-jupyter"),
+    ("ipython",        "Jupyter (IPython)",  "framework-jupyter"),
+    ("windowssandbox", "Windows Sandbox",    "windows-sandbox-enable"),
+    ("adb",            "Android · ADB",      "adb-install"),
+    ("wsl",            "WSL",                "wsl-install-base"),
+];
+
+/// Con qué se instala un programa que falta: el nombre de la herramienta y el
+/// id de su acción. Sale del catálogo, así que cada herramienta nueva se
+/// ofrece sola cuando su orden no se encuentra.
+pub fn installer_of(program: &str, windows: bool) -> Option<(&'static str, &'static str)> {
+    let same = |cmd: &str| {
+        cmd.strip_suffix(".exe")
+            .unwrap_or(cmd)
+            .eq_ignore_ascii_case(program)
+    };
+    if !windows {
+        return LINUX_TOOLS
+            .iter()
+            .find(|tool| same(tool.cmd))
+            .map(|tool| (tool.label, tool.id));
+    }
+    WINDOWS_PROVIDED
+        .iter()
+        .find(|(name, _, _)| same(name))
+        .map(|(_, label, id)| (*label, *id))
+        .or_else(|| {
+            WINDOWS_TOOLS
+                .iter()
+                .find(|tool| same(tool.cmd))
+                .map(|tool| (tool.label, tool.install_id))
+        })
+        .or_else(|| {
+            WINDOWS_CHOCOLATEY_TOOLS
+                .iter()
+                .find(|tool| same(tool.cmd))
+                .map(|tool| (tool.label, tool.install_id))
+        })
+}
 
 /// Chocolatey se instala desde su procedimiento oficial y queda invocable en
 /// la misma sesión. El comando es visible en la terminal y se puede cancelar
@@ -1368,6 +1629,45 @@ const CENTRALIZED_INSTALL: &str = r#"$wtStart = Get-Date; $wtTarget = $null; $wt
 /// Program Files), se crea con el propio gsudo recién reparado.
 const GSUDO_REPAIR: &str = r#"$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; if ($LASTEXITCODE -eq 0 -and -not (Get-Command gsudo.exe -ErrorAction SilentlyContinue)) { Write-Host 'WinGet da gsudo por instalado, pero no está en este equipo (queda el registro de una instalación cuyos archivos ya no están): se repara.' -ForegroundColor Yellow; winget install --id gerardog.gsudo --exact --source winget --force --accept-source-agreements --accept-package-agreements --disable-interactivity; $wtRoots = @(@($env:WTERMINAL_PROGRAMS | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'gerardog.gsudo' }) + @(@($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'gsudo' })) | Where-Object { Test-Path -LiteralPath $_ }; foreach ($wtRoot in $wtRoots) { $wtCurrent = Join-Path $wtRoot 'Current'; if (-not (Test-Path -LiteralPath (Join-Path $wtCurrent 'gsudo.exe'))) { $wtVer = Get-ChildItem -LiteralPath $wtRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Current' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'gsudo.exe')) } | Sort-Object { $wtV = $null; if ([version]::TryParse($_.Name, [ref]$wtV)) { $wtV } else { [version]'0.0' } } -Descending | Select-Object -First 1; if ($wtVer) { if (Get-Item -LiteralPath $wtCurrent -Force -ErrorAction SilentlyContinue) { cmd /c rmdir "$wtCurrent" }; New-Item -ItemType Junction -Path $wtCurrent -Target $wtVer.FullName -ErrorAction SilentlyContinue | Out-Null; if (-not (Test-Path -LiteralPath (Join-Path $wtCurrent 'gsudo.exe'))) { & (Join-Path $wtVer.FullName 'gsudo.exe') cmd /c mklink /J "$wtCurrent" "$($wtVer.FullName)" | Out-Null } } } }; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; if (Get-Command gsudo.exe -ErrorAction SilentlyContinue) { Write-Host ('gsudo reparado: ' + (Get-Command gsudo.exe).Source) -ForegroundColor Green; $global:LASTEXITCODE = 0 } else { Write-Host 'gsudo sigue sin aparecer después de repararlo: reinicia WTerminal como administrador para lo que lo necesite.' -ForegroundColor Red; $global:LASTEXITCODE = 1 } }"#;
 
+/// Cómo se quita en silencio lo que describe `$wtEntry` (con su
+/// `UninstallString` en `$wtU`): deja la orden en `$wtQuiet`.
+macro_rules! quiet_uninstall_rules {
+    () => {
+        r##"if ($wtEntry.QuietUninstallString) { $wtQuiet = "$($wtEntry.QuietUninstallString)" } elseif ($wtU -match 'MsiExec\.exe\s*/[IX]\s*(\{[0-9A-Fa-f-]{36}\})') { $wtCode = $Matches[1]; $wtQuiet = 'msiexec.exe /x ' + $wtCode + ' /qn /norestart' } elseif ($wtU -match '^"?([^"]*\\unins\d+\.exe)"?') { $wtQuiet = '"' + $Matches[1] + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' } elseif ($wtU -match '^"?([^"]*\\uninstall-[^"\\]+\.exe)"?') { $wtQuiet = '"' + $Matches[1] + '" --mode unattended' } elseif ($wtU -match '^"?([^"]*\.exe)"?' -and (Test-Path -LiteralPath ($wtExe = $Matches[1])) -and ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($wtExe)) -match 'Nullsoft')) { $wtQuiet = '"' + $wtExe + '" /S' }"##
+    };
+}
+
+/// Antes de actualizar con WinGet lo que nombra `$wtRows` (27-12, Romen:
+/// «algunas herramientas, al actualizar, piden desinstalar, la terminal las da
+/// por desinstaladas y se quedan ahí esperándome»). Dos cosas que WinGet no
+/// hace solo:
+/// - **La carpeta de siempre.** `winget upgrade` no conserva la de
+///   `--location`: Deno, PHP, Racket… pasaban de la carpeta propia a `C:`, y
+///   su configuración (`php.ini`) se quedaba atrás. En `$wtPlace` queda
+///   `Id → carpeta` de lo que tiene `<…>\\programas\\<Id>`, en la carpeta
+///   propia de ahora o en una anterior que siga en uso.
+/// - **El desinstalador en silencio.** Si la versión nueva pide quitar antes la
+///   vieja, WinGet usa su `QuietUninstallString` y, si el programa no la
+///   registró (Racket, SWI-Prolog, QEMU, VLC…), abre la ventana; como el NSIS se
+///   copia a TEMP y termina enseguida, además la da por quitada. Se le escribe
+///   esa orden; con `_?=` el desinstalador NSIS no se copia y WinGet lo espera.
+macro_rules! winget_prepare {
+    () => {
+        concat!(
+            r##"$wtTable = New-Object System.Collections.Generic.List[string]; $wtIn = $false; foreach ($wtLine in $wtRows) { if ($wtLine -match '^-{10,}\s*$') { $wtIn = $true } elseif ($wtIn) { if ($wtLine -match '^\s*$' -or $wtLine -match '^\d+\s') { break }; $wtTable.Add($wtLine) } }; "##,
+            r##"$wtPlace = @{}; $wtFix = @(); $wtEntries = @(); $wtOldQuiet = 'La ventana de su desinstalador puede abrirse: respóndela para que la actualización siga.'; "##,
+            r##"if ($wtTable.Count -gt 0) { $wtEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName }) }; "##,
+            r##"$wtBases = @(@($env:WTERMINAL_PROGRAMS) + @($wtEntries | ForEach-Object { if ("$($_.InstallLocation) $($_.UninstallString)" -match '([A-Za-z]:\\[^"<>|]*?\\entornos\\programas)\\') { $Matches[1] } }) | Where-Object { $_ } | Select-Object -Unique); "##,
+            r##"foreach ($wtLine in $wtTable) { foreach ($wtTok in ($wtLine.Trim() -split '\s+')) { if ($wtTok -match '^[A-Za-z0-9][\w+-]*\.[\w.+-]+$' -and -not $wtPlace.ContainsKey($wtTok)) { foreach ($wtBase in $wtBases) { $wtDir = Join-Path $wtBase $wtTok; if (Get-ChildItem -LiteralPath $wtDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1) { $wtPlace[$wtTok] = $wtDir; break } } } } }; "##,
+            r##"foreach ($wtEntry in $wtEntries) { $wtU = "$($wtEntry.UninstallString)"; if (-not $wtU -or $wtEntry.QuietUninstallString -or $wtU -match 'msiexec|^winget ') { continue }; $wtName = "$($wtEntry.DisplayName)"; $wtHead = $wtName.Substring(0, [Math]::Min(20, $wtName.Length)); if (-not @($wtTable | Where-Object { $_.StartsWith($wtHead) }).Count) { continue }; $wtQuiet = $null; "##,
+            quiet_uninstall_rules!(),
+            r##"; if ($wtQuiet) { if ($wtQuiet.EndsWith(' /S')) { $wtQuiet = $wtQuiet + ' _?=' + (Split-Path $wtExe -Parent) }; $wtSet = 'Set-ItemProperty -LiteralPath ''' + $wtEntry.PSPath.Replace("'", "''") + ''' -Name QuietUninstallString -Value ''' + $wtQuiet.Replace("'", "''") + ''' -ErrorAction Stop'; try { & ([scriptblock]::Create($wtSet)) } catch { $wtFix += $wtSet } } }; "##,
+            r##"if ($wtFix.Count -gt 0) { $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtFix -join '; ')); $wtGsudo = Get-Command gsudo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source; try { if ($wtGsudo) { & $wtGsudo powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $wtEnc; $wtSetCode = $LASTEXITCODE } else { $wtSetCode = (Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $wtEnc -Verb RunAs -Wait -PassThru -WindowStyle Hidden).ExitCode } } catch { $wtSetCode = 1 }; if ($wtSetCode -ne 0) { Write-Host $wtOldQuiet -ForegroundColor Yellow } }; "##,
+            r##"if ($wtPlace.Count -gt 0) { Write-Host ('Se actualizan en la carpeta que ya tenían: ' + (@($wtPlace.Keys | Sort-Object) -join ', ')) }; "##
+        )
+    };
+}
+
 /// «Actualizar todo con winget». WinGet no se eleva solo cuando un MSIX pide
 /// administrador: ChatGPT (`OpenAI.ChatGPT`) fallaba con 0x80073D28 («hacen
 /// falta privilegios de administrador») y la acción acababa en error (07-12).
@@ -1388,8 +1688,10 @@ const GSUDO_REPAIR: &str = r#"$env:Path = [Environment]::GetEnvironmentVariable(
 /// actualizado (07-12, en el equipo de Romen). La tabla del principio también
 /// se lee: lo que WinGet lista pero no llega a intentar (QuickLook, cuya
 /// versión nueva «no se aplica a su sistema o requisitos») acababa en
-/// «completado» sin una palabra; ahora se nombra, con la orden que dice por
-/// qué (08-12). Y desde el 11-12 (prueba real en la VM, 18 pendientes): el
+/// «completado» sin una palabra; ahora se pide por su Id y, si la versión nueva
+/// usa otro tipo de instalador, se reinstala (Romen, 29-12: «si pedí actualizar
+/// todo y sabe hacerlo, ¿por qué no hacerlo?»; se apaga con
+/// `updateReinstall`, ver `winget_upgrade_all`). Y desde el 11-12 (prueba real en la VM, 18 pendientes): el
 /// veredicto se da siempre que algo no acabe limpio, no solo tras reintentar
 /// elevado (si nada pedía administrador acababa en ✘ sin una palabra); dice
 /// qué sigue pendiente, por qué y dónde está el registro de su instalador; lo
@@ -1403,9 +1705,10 @@ pub(crate) const WINGET_UPGRADE_ALL: &str = concat!(
     // Lo que se va viendo: la tabla, cada paquete intentado, los que piden
     // administrador, los que se aplican al reiniciar y el porqué de cada fallo
     // (con el registro de su instalador, si WinGet lo dice).
-    r##"$wtSeen = New-Object System.Collections.Generic.List[string]; $wtAdmin = New-Object System.Collections.Generic.List[string]; $wtListed = New-Object System.Collections.Generic.List[string]; $wtDeferred = New-Object System.Collections.Generic.List[string]; $wtWhy = @{}; $wtLogs = @{}; $wtInTable = $false; $wtPkg = $null; $wtRetry = $null; $wtRetried = $false; "##,
-    r##"winget upgrade --all --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity | ForEach-Object { $wtLine = "$_"; "##,
-    r##"if ($wtLine -match '^-{10,}\s*$') { $wtInTable = $true } elseif ($wtInTable) { if ($wtLine -match '^\s*$' -or $wtLine -match '^\d+\s') { $wtInTable = $false } else { $wtTok = @($wtLine.Trim() -split '\s+'); if ($wtTok.Count -ge 4 -and $wtTok[-1] -match '^(winget|msstore)$') { $wtTok = $wtTok[0..($wtTok.Count - 2)] }; if ($wtTok.Count -ge 4 -and $wtTok[-3] -match '^[A-Za-z0-9][\w+-]*\.[\w.+-]+$' -and -not $wtListed.Contains($wtTok[-3])) { $wtListed.Add($wtTok[-3]) } } }; "##,
+    r##"$wtSeen = New-Object System.Collections.Generic.List[string]; $wtAdmin = New-Object System.Collections.Generic.List[string]; $wtListed = New-Object System.Collections.Generic.List[string]; $wtDeferred = New-Object System.Collections.Generic.List[string]; $wtRemade = @(); $wtPending = @(); $wtVer = @{}; $wtClock = [Diagnostics.Stopwatch]::StartNew(); $wtWhy = @{}; $wtLogs = @{}; $wtInTable = $false; $wtPkg = $null; $wtRetry = $null; $wtRetried = $false; $wtRows = @(winget upgrade --include-unknown --source winget --accept-source-agreements --disable-interactivity | ForEach-Object { "$_" }); "##,
+    winget_prepare!(),
+    r##"& { foreach ($wtId in @($wtPlace.Keys | Sort-Object)) { winget upgrade --id $wtId -e --include-unknown --source winget --location $wtPlace[$wtId] --accept-source-agreements --accept-package-agreements --disable-interactivity }; winget upgrade --all --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity } | ForEach-Object { $wtLine = "$_"; "##,
+    r##"if ($wtLine -match '^-{10,}\s*$') { $wtInTable = $true } elseif ($wtInTable) { if ($wtLine -match '^\s*$' -or $wtLine -match '^\d+\s') { $wtInTable = $false } else { $wtTok = @($wtLine.Trim() -split '\s+'); if ($wtTok.Count -ge 4 -and $wtTok[-1] -match '^(winget|msstore)$') { $wtTok = $wtTok[0..($wtTok.Count - 2)] }; if ($wtTok.Count -ge 4 -and $wtTok[-3] -match '^[A-Za-z0-9][\w+-]*\.[\w.+-]+$' -and -not $wtListed.Contains($wtTok[-3])) { $wtListed.Add($wtTok[-3]); $wtVer[$wtTok[-3]] = @($wtTok[-2], $wtTok[-1]) } } }; "##,
     r##"if ($wtLine -match '\[(?<id>[A-Za-z0-9][\w.+-]*)\]\s+\S+\s+\S+\s*$') { $wtPkg = $Matches['id']; if (-not $wtSeen.Contains($wtPkg)) { $wtSeen.Add($wtPkg) } }; "##,
     r##"if ($wtPkg -and $wtLine -match '(?i)0x80073d28|:\s*1925(\s|$)') { if (-not $wtAdmin.Contains($wtPkg)) { $wtAdmin.Add($wtPkg) }; $wtWhy[$wtPkg] = $wtLine.Trim(); Write-Host $wtLine -ForegroundColor Red } else { "##,
     r##"if ($wtPkg -and $wtLine -match '(?i)reinici|restart the app|neu ?start|red.marr|riavvi') { if (-not $wtDeferred.Contains($wtPkg)) { $wtDeferred.Add($wtPkg) } } elseif ($wtPkg -and $wtLine -match '(?i)c.digo de salida|exit code|error') { $wtWhy[$wtPkg] = $wtLine.Trim() }; "##,
@@ -1414,8 +1717,20 @@ pub(crate) const WINGET_UPGRADE_ALL: &str = concat!(
     // reescribirla sin elevar: falla con 1603 y su registro dice 1304, 1310,
     // 1926… Elevado sí puede (11-12, MongoDB Shell en la VM).
     r##"foreach ($wtId in @($wtWhy.Keys)) { if (-not $wtAdmin.Contains($wtId) -and $wtLogs.ContainsKey($wtId) -and (Test-Path -LiteralPath $wtLogs[$wtId])) { if (Select-String -LiteralPath $wtLogs[$wtId] -Pattern '\b(1303|1304|1310|1925|1926|1730)\.' -Quiet) { $wtAdmin.Add($wtId); $wtWhy[$wtId] = $wtWhy[$wtId] + ' (sin permiso para escribir en su carpeta)' } } }; "##,
-    r##"$wtSkipped = @($wtListed | Where-Object { -not $wtSeen.Contains($_) }); if ($wtSkipped.Count -gt 0) { Write-Host ''; Write-Host ('WinGet las lista pero no las aplica al actualizar todo: ' + ($wtSkipped -join ', ') + '. Para saber por qué, en una pestaña: winget upgrade --id <Id> -e (suele ser que la versión nueva no sirve para este equipo o para cómo está instalada).') -ForegroundColor Yellow }; "##,
-    r##"$wtIsAdmin =([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); if ($wtCode -ne 0 -and $wtAdmin.Count -gt 0 -and -not $wtIsAdmin) { $wtRetried = $true; Write-Host ''; Write-Host ('Necesitan permisos de administrador: ' + ($wtAdmin -join ', ') + '. Se vuelven a intentar elevados; Windows puede pedir confirmación.') -ForegroundColor Yellow; $wtLog = Join-Path $env:TEMP ('wterminal-winget-admin-' + [guid]::NewGuid().ToString() + '.log'); $wtInner = '$ProgressPreference = ''SilentlyContinue''; $wtFail = 0; foreach ($wtId in @(' + (($wtAdmin | ForEach-Object { "'" + $_ + "'" }) -join ', ') + ')) { winget upgrade --id $wtId -e --include-unknown --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity __TEE__; if ($LASTEXITCODE -ne 0) { $wtFail = $LASTEXITCODE } }; exit $wtFail'; $wtGsudo = Get-Command gsudo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source; $wtSudo = Join-Path $env:SystemRoot 'System32\sudo.exe'; $wtSudoInline = (Test-Path -LiteralPath $wtSudo) -and ((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Sudo' -Name Enabled -ErrorAction SilentlyContinue).Enabled -eq 3); if ($wtGsudo -or $wtSudoInline) { $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtInner.Replace('__TEE__', ''))); $wtVia = if ($wtGsudo) { $wtGsudo } else { $wtSudo }; & $wtVia powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $wtEnc; $wtRetry = $LASTEXITCODE } else { Write-Host 'No hay gsudo ni el sudo de Windows en línea: se abre una ventana de administrador y su salida se copia aquí al terminar.'; $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtInner.Replace('__TEE__', ('| ForEach-Object { $_; Add-Content -LiteralPath ''' + $wtLog.Replace("'", "''") + ''' -Value $_ }')))); try { $wtRetry = (Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $wtEnc -Verb RunAs -Wait -PassThru).ExitCode } catch { Write-Host 'No se concedieron los permisos de administrador.' -ForegroundColor Red; $wtRetry = 1 }; if (Test-Path -LiteralPath $wtLog) { Get-Content -LiteralPath $wtLog | ForEach-Object { Write-Host $_ }; Remove-Item -LiteralPath $wtLog -ErrorAction SilentlyContinue } } }; "##,
+    // Lo que la tabla nombra y `--all` no intenta se pide por su Id: WinGet lo
+    // actualiza o dice por qué no. Si la versión nueva usa otro tipo de
+    // instalador (0x8A15008E; los WinGet anteriores solo lo dicen con palabras)
+    // se reinstala: primero se descarga la nueva y, si algo falla después,
+    // vuelve la anterior. Lo que WTerminal está usando no se desinstala nunca.
+    r##"$wtSkipped = @($wtListed | Where-Object { -not $wtSeen.Contains($_) }); $wtLeft = @(); $wtLost = @(); $wtOwn = @('Microsoft.PowerShell', 'Microsoft.AppInstaller', 'Microsoft.EdgeWebView2Runtime'); foreach ($wtId in $wtSkipped) { $wtOld, $wtNew = $wtVer[$wtId]; Write-Host ''; Write-Host ($wtId + ' (de ' + $wtOld + ' a ' + $wtNew + ') no entra en la actualización conjunta: se intenta aparte.') -ForegroundColor Cyan; $wtAt = @(); if ($wtPlace[$wtId]) { $wtAt = @('--location', $wtPlace[$wtId]) }; $wtText = @(winget upgrade --id $wtId -e --include-unknown --source winget @wtAt --accept-source-agreements --accept-package-agreements --disable-interactivity | ForEach-Object { Write-Host "$_"; "$_" }) -join ' '; $wtRes = $LASTEXITCODE; "##,
+    r##"if ($wtRes -eq 0) { $wtSeen.Add($wtId) } elseif ($wtText -match '(?i)0x80073d28|:\s*1925(\s|$)') { $wtSeen.Add($wtId); $wtAdmin.Add($wtId); $wtWhy[$wtId] = 'pide administrador'; if ($wtCode -eq 0) { $wtCode = $wtRes } } elseif ($wtRes -eq -1978335090 -or $wtText -match '(?i)te(c|ch)nolog.*(uninstall|desinstal|d.{1,3}sinstall|deinstall|disinstal)') { "##,
+    r##"if ($wtOwn -contains $wtId -or $wtReinstall -eq $false) { $wtLeft += $wtId; if ($wtOwn -contains $wtId) { Write-Host 'Hay que reinstalarlo y WTerminal lo está usando: no se toca. Hazlo desde otra terminal, con WTerminal cerrada:' -ForegroundColor Yellow } else { Write-Host 'Hay que reinstalarlo, y lo tienes apagado en Ajustes › Aplicación. Las órdenes:' -ForegroundColor Yellow }; Write-Host ('  winget uninstall --id ' + $wtId + ' -e'); Write-Host ('  winget install --id ' + $wtId + ' -e') } else { "##,
+    r##"Write-Host 'La versión nueva usa otro tipo de instalador: se reinstala. Primero se descarga la nueva.' -ForegroundColor Cyan; $wtDir = Join-Path $env:TEMP ('wterminal-reinstalar-' + [guid]::NewGuid().ToString()); winget download --id $wtId -e --source winget --download-directory $wtDir --accept-source-agreements --accept-package-agreements --disable-interactivity | ForEach-Object { Write-Host "$_" }; if ($LASTEXITCODE -ne 0) { $wtLeft += $wtId; Write-Host 'No se pudo descargar la versión nueva: se queda la que tienes, sin tocar.' -ForegroundColor Yellow } else { "##,
+    r##"winget uninstall --id $wtId -e --silent --accept-source-agreements --disable-interactivity | ForEach-Object { Write-Host "$_" }; $wtRes = $LASTEXITCODE; if ($wtRes -ne 0) { $wtText = winget list --id $wtId -e --accept-source-agreements --disable-interactivity | Out-String; if ($wtText -notmatch [regex]::Escape($wtId)) { $wtRes = 0 } }; if ($wtRes -ne 0) { $wtLeft += $wtId; Write-Host ('Su desinstalador no terminó (código ' + $wtRes + '): no se instala la nueva.') -ForegroundColor Yellow } else { "##,
+    r##"winget install --id $wtId -e --source winget @wtAt --accept-source-agreements --accept-package-agreements --disable-interactivity | ForEach-Object { Write-Host "$_" }; $wtRes = $LASTEXITCODE; if ($wtRes -eq 0) { $wtSeen.Add($wtId); $wtRemade += $wtId } else { Write-Host ('La versión nueva no se instaló (código ' + $wtRes + '). Se vuelve a poner la ' + $wtOld + '.') -ForegroundColor Yellow; winget install --id $wtId -e --version $wtOld --source winget @wtAt --accept-source-agreements --accept-package-agreements --disable-interactivity | ForEach-Object { Write-Host "$_" }; "##,
+    r##"if ($LASTEXITCODE -eq 0) { $wtLeft += $wtId; Write-Host ('Vuelves a tener la ' + $wtOld + '.') -ForegroundColor Yellow } else { $wtLost += $wtId; Write-Host ('Tampoco se pudo volver a poner la anterior: ' + $wtId + ' se ha quedado sin instalar. El instalador de la nueva está en ' + $wtDir) -ForegroundColor Red } } } }; if ($wtLost -notcontains $wtId) { Remove-Item -LiteralPath $wtDir -Recurse -Force -ErrorAction SilentlyContinue } } } "##,
+    r##"elseif ($wtRes -eq -1978335189) { $wtLeft += $wtId; Write-Host 'WinGet dice que la versión nueva no sirve para este equipo: se queda la que tienes. No la desinstales, porque quizá no puedas poner la otra.' -ForegroundColor Yellow } elseif ($wtRes -eq -1978335128) { $wtLeft += $wtId; Write-Host 'Lo tienes fijado en WinGet (winget pin): se respeta.' -ForegroundColor Yellow } else { $wtLeft += $wtId; Write-Host ('No se actualizó (código ' + $wtRes + '); el motivo está arriba. Para reintentarlo: winget upgrade --id ' + $wtId + ' -e') -ForegroundColor Yellow } }; $global:wtLeft = $wtLeft + $wtLost; "##,
+    r##"$wtIsAdmin =([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); if ($wtCode -ne 0 -and $wtAdmin.Count -gt 0 -and -not $wtIsAdmin) { $wtRetried = $true; Write-Host ''; Write-Host ('Necesitan permisos de administrador: ' + ($wtAdmin -join ', ') + '. Se vuelven a intentar elevados; Windows puede pedir confirmación.') -ForegroundColor Yellow; $wtLog = Join-Path $env:TEMP ('wterminal-winget-admin-' + [guid]::NewGuid().ToString() + '.log'); $wtInner = '$ProgressPreference = ''SilentlyContinue''; $wtPlace = @{' + ((@($wtAdmin | Where-Object { $wtPlace.ContainsKey($_) }) | ForEach-Object { "'" + $_ + "' = '" + $wtPlace[$_].Replace("'", "''") + "'" }) -join '; ') + '}; $wtFail = 0; foreach ($wtId in @(' + (($wtAdmin | ForEach-Object { "'" + $_ + "'" }) -join ', ') + ')) { $wtAt = @(); if ($wtPlace[$wtId]) { $wtAt = @(''--location'', $wtPlace[$wtId]) }; winget upgrade --id $wtId -e --include-unknown --source winget @wtAt --accept-source-agreements --accept-package-agreements --disable-interactivity __TEE__; if ($LASTEXITCODE -ne 0) { $wtFail = $LASTEXITCODE } }; exit $wtFail'; $wtGsudo = Get-Command gsudo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source; $wtSudo = Join-Path $env:SystemRoot 'System32\sudo.exe'; $wtSudoInline = (Test-Path -LiteralPath $wtSudo) -and ((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Sudo' -Name Enabled -ErrorAction SilentlyContinue).Enabled -eq 3); if ($wtGsudo -or $wtSudoInline) { $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtInner.Replace('__TEE__', ''))); $wtVia = if ($wtGsudo) { $wtGsudo } else { $wtSudo }; & $wtVia powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $wtEnc; $wtRetry = $LASTEXITCODE } else { Write-Host 'No hay gsudo ni el sudo de Windows en línea: se abre una ventana de administrador y su salida se copia aquí al terminar.'; $wtEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wtInner.Replace('__TEE__', ('| ForEach-Object { $_; Add-Content -LiteralPath ''' + $wtLog.Replace("'", "''") + ''' -Value $_ }')))); try { $wtRetry = (Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $wtEnc -Verb RunAs -Wait -PassThru).ExitCode } catch { Write-Host 'No se concedieron los permisos de administrador.' -ForegroundColor Red; $wtRetry = 1 }; if (Test-Path -LiteralPath $wtLog) { Get-Content -LiteralPath $wtLog | ForEach-Object { Write-Host $_ }; Remove-Item -LiteralPath $wtLog -ErrorAction SilentlyContinue } } }; "##,
     // El veredicto, siempre que algo no acabó limpio (11-12: si nada pedía
     // administrador, la acción acababa en ✘ sin una palabra). Lo reintentado
     // con éxito vale por WinGet elevado, y lo que espera a reiniciarse ya está
@@ -1424,7 +1739,9 @@ pub(crate) const WINGET_UPGRADE_ALL: &str = concat!(
     // (11-12, bat recién actualizado salía como «Siguen sin actualizar»).
     r##"if ($wtCode -ne 0) { $wtDone = @(); if ($wtRetried -and $wtRetry -eq 0) { $wtDone = @($wtAdmin) }; $wtPending = @($wtSeen | Where-Object { $wtDone -notcontains $_ -and -not $wtDeferred.Contains($_) } | Where-Object { $wtList = winget list --id $_ -e --upgrade-available --source winget --accept-source-agreements --disable-interactivity | Out-String; $LASTEXITCODE -eq 0 -and $wtList -match [regex]::Escape($_) }); "##,
     r##"if ($wtDeferred.Count -gt 0) { Write-Host ''; Write-Host ('Se aplican al volver a abrirlas (o al reiniciar el equipo, si WinGet lo pidió): ' + ($wtDeferred -join ', ') + '.') -ForegroundColor Yellow }; "##,
-    r##"if ($wtPending.Count -eq 0) { Write-Host 'Actualizado. Si WinGet pidió reiniciar alguna aplicación, la versión nueva se aplica al volver a abrirla.' -ForegroundColor Green; $wtCode = 0 } else { Write-Host ''; Write-Host ('Siguen sin actualizar: ' + ($wtPending -join ', ') + '.') -ForegroundColor Yellow; foreach ($wtId in $wtPending) { $wtText = if ($wtWhy.ContainsKey($wtId)) { $wtWhy[$wtId] } else { 'WinGet no dijo por qué; la salida de arriba lo cuenta.' }; if ($wtLogs.ContainsKey($wtId)) { $wtText = $wtText + ' Registro: ' + $wtLogs[$wtId] }; Write-Host ('  ' + $wtId + ': ' + $wtText) -ForegroundColor Yellow }; Write-Host 'Si un programa abierto lo está usando (una pestaña de Git Bash, por ejemplo), ciérralo y vuelve a pulsar Actualizar.' } }; $global:LASTEXITCODE = $wtCode"##
+    r##"if ($wtPending.Count -eq 0) { Write-Host 'Actualizado. Si WinGet pidió reiniciar alguna aplicación, la versión nueva se aplica al volver a abrirla.' -ForegroundColor Green; $wtCode = 0 } else { Write-Host ''; Write-Host ('Siguen sin actualizar: ' + ($wtPending -join ', ') + '.') -ForegroundColor Yellow; foreach ($wtId in $wtPending) { $wtText = if ($wtWhy.ContainsKey($wtId)) { $wtWhy[$wtId] } else { 'WinGet no dijo por qué; la salida de arriba lo cuenta.' }; if ($wtLogs.ContainsKey($wtId)) { $wtText = $wtText + ' Registro: ' + $wtLogs[$wtId] }; Write-Host ('  ' + $wtId + ': ' + $wtText) -ForegroundColor Yellow }; Write-Host 'Si un programa abierto lo está usando (una pestaña de Git Bash, por ejemplo), ciérralo y vuelve a pulsar Actualizar.' } }; "##,
+    // Qué cambió, de qué versión a cuál y cuánto tardó.
+    r##"$wtOk = @($wtSeen | Where-Object { $wtPending -notcontains $_ -and -not $wtDeferred.Contains($_) }); if ($wtOk.Count -gt 0) { Write-Host ''; Write-Host ('Actualizados: ' + $wtOk.Count + ', en ' + [int][Math]::Floor($wtClock.Elapsed.TotalMinutes) + ' min ' + $wtClock.Elapsed.Seconds + ' s.') -ForegroundColor Green; foreach ($wtId in $wtOk) { $wtText = '  ' + $wtId; if ($wtVer[$wtId]) { $wtText += ': de ' + $wtVer[$wtId][0] + ' a ' + $wtVer[$wtId][1] }; if ($wtRemade -contains $wtId) { $wtText += ' (reinstalado)' }; Write-Host $wtText } }; if ($wtLost.Count -gt 0) { $wtCode = 1 }; $global:LASTEXITCODE = $wtCode"##
 );
 
 /// RubyGems compila las extensiones nativas de muchas gemas (Rails, Jekyll,
@@ -1573,12 +1890,15 @@ fn windows_php_composer_actions() -> Vec<InstallAction> {
 /// al día, se informa sin convertir ese estado normal en un error.
 fn winget_update_command(pkg: &str) -> String {
     let install = winget_install_command(pkg);
+    let prepare = winget_prepare!();
     format!(
         "$wingetInstalled = winget list --id {pkg} {WINGET_QUERY_FLAGS} | Out-String; \
          if ($wingetInstalled -notmatch [regex]::Escape('{pkg}')) {{ {install} }} else {{ \
          $wingetUpdate = winget list --id {pkg} {WINGET_QUERY_FLAGS} --upgrade-available \
          --include-unknown | Out-String; if ($wingetUpdate -match [regex]::Escape('{pkg}')) {{ \
-         winget upgrade --id {pkg} {WINGET_INSTALL_FLAGS} --include-unknown }} else {{ \
+         $wtRows = @($wingetUpdate -split '\\r?\\n'); {prepare}$wtAt = @(); if ($wtPlace['{pkg}']) \
+         {{ $wtAt = @('--location', $wtPlace['{pkg}']) }}; \
+         winget upgrade --id {pkg} {WINGET_INSTALL_FLAGS} --include-unknown @wtAt }} else {{ \
          Write-Host '{pkg}: no hay actualizaciones disponibles.' }} }}"
     )
 }
@@ -1598,6 +1918,7 @@ fn winget_update_command(pkg: &str) -> String {
 /// antes de acabar de borrar, y la comprobación de justo después aún
 /// encontraba `psql` (06-12, build 113). Si no se reconoce, con WinGet.
 fn winget_uninstall_command(pkg: &str) -> String {
+    let rules = quiet_uninstall_rules!();
     format!(
         r#"$wingetInstalled = winget list --id {pkg} {WINGET_QUERY_FLAGS} | Out-String;
          if ($wingetInstalled -match [regex]::Escape('{pkg}')) {{
@@ -1620,11 +1941,7 @@ fn winget_uninstall_command(pkg: &str) -> String {
          if ($wtName.Length -ge 3) {{ $wtEntry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object {{ "$($_.DisplayName)".StartsWith($wtName) -and ($_.UninstallString -or $_.QuietUninstallString) }} | Select-Object -First 1 }};
          if ($wtEntry) {{
          $wtU = "$($wtEntry.UninstallString)";
-         if ($wtEntry.QuietUninstallString) {{ $wtQuiet = "$($wtEntry.QuietUninstallString)" }}
-         elseif ($wtU -match 'MsiExec\.exe\s*/[IX]\s*(\{{[0-9A-Fa-f-]{{36}}\}})') {{ $wtCode = $Matches[1]; $wtQuiet = 'msiexec.exe /x ' + $wtCode + ' /qn /norestart' }}
-         elseif ($wtU -match '^"?([^"]*\\unins\d+\.exe)"?') {{ $wtQuiet = '"' + $Matches[1] + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }}
-         elseif ($wtU -match '^"?([^"]*\\uninstall-[^"\\]+\.exe)"?') {{ $wtQuiet = '"' + $Matches[1] + '" --mode unattended' }}
-         elseif ($wtU -match '^"?([^"]*\.exe)"?' -and (Test-Path -LiteralPath ($wtExe = $Matches[1])) -and ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($wtExe)) -match 'Nullsoft')) {{ $wtQuiet = '"' + $wtExe + '" /S' }}
+         {rules}
          }};
          if ($wtQuiet) {{
          Write-Host "$wtName se quita en silencio: $wtQuiet";
@@ -1642,6 +1959,16 @@ fn winget_uninstall_command(pkg: &str) -> String {
 
 /// Las cuatro acciones de una herramienta de Windows: instalar (solo si
 /// falta), y actualizar, desinstalar y ver versión (solo si ya está).
+/// El paquete de WinGet trae solo elan: sin una versión elegida, `lean` termina
+/// con «no default toolchain configured». La descarga empieza con el primer
+/// `lean`. Sin la carpeta `toolchains` ya creada, elan repite un aviso por cada
+/// lectura.
+const LEAN_TOOLCHAIN_SETUP: &str = "if ($LASTEXITCODE -eq 0) { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path; $wtElan = if ($env:ELAN_HOME) { $env:ELAN_HOME } else { Join-Path $env:USERPROFILE '.elan' }; New-Item -ItemType Directory -Force (Join-Path $wtElan 'toolchains') | Out-Null; elan default stable; if ($LASTEXITCODE -eq 0) { lean --version } }";
+
+/// Las versiones descargadas se quitan con elan antes que él: después no queda
+/// quien las borre.
+const LEAN_TOOLCHAINS_REMOVE: &str = "if (Get-Command elan -ErrorAction SilentlyContinue) { elan toolchain list | ForEach-Object { ($_ -split ' ')[0] } | Where-Object { $_ -match '^[\\w.-]+[/:]' } | ForEach-Object { elan toolchain uninstall $_ } }";
+
 /// La toolchain de Swift 6.x carga `mimalloc-redirect.dll`, que no arranca en
 /// un Windows 11 24H2 al día (ucrtbase 10.0.26100.8521): `swift` y su `clang`
 /// salían con 0xC0000142 y 0xC0000409 (28-11, VM nueva). Con
@@ -1666,10 +1993,7 @@ fn windows_tool_actions(tool: &WindowsTool, t: &Translator) -> Vec<InstallAction
     };
     // Nombres como "VLC (audio y vídeo)" llevan una coletilla descriptiva que
     // sí se traduce; el nombre propio de dentro, no.
-    let label = match tool.label_key {
-        Some(key) => t.t(key, tool.label),
-        None => tool.label.to_string(),
-    };
+    let label = tool_label(tool.label_key, tool.label, t);
     // `subgroup` agrupa en el panel las cuatro acciones de una misma
     // herramienta; `short_label` es cómo se lee dentro de ese subgrupo, donde
     // repetir el nombre en cada línea sobra.
@@ -1688,6 +2012,11 @@ fn windows_tool_actions(tool: &WindowsTool, t: &Translator) -> Vec<InstallAction
     } else if tool.install_id == "winget-swift" {
         format!(
             "{}; {SWIFT_MIMALLOC_SETUP}",
+            winget_install_command(tool.pkg)
+        )
+    } else if tool.install_id == "winget-lean" {
+        format!(
+            "{}; {LEAN_TOOLCHAIN_SETUP}",
             winget_install_command(tool.pkg)
         )
     } else if let Some(choco_pkg) = tool.choco_fallback {
@@ -1743,7 +2072,14 @@ fn windows_tool_actions(tool: &WindowsTool, t: &Translator) -> Vec<InstallAction
                 &[("tool", label.clone())],
                 "Desinstalar {tool}",
             ),
-            winget_uninstall_command(tool.pkg),
+            if tool.install_id == "winget-lean" {
+                format!(
+                    "{LEAN_TOOLCHAINS_REMOVE}; {}",
+                    winget_uninstall_command(tool.pkg)
+                )
+            } else {
+                winget_uninstall_command(tool.pkg)
+            },
         )
         .short(t.t("action.uninstallShort", "Desinstalar del sistema"))
         .subgroup(&subgroup)
@@ -1801,72 +2137,12 @@ fn windows_tool_actions(tool: &WindowsTool, t: &Translator) -> Vec<InstallAction
 
 // ---- Herramientas de Linux y macOS ----
 
-/// `remove_core` es el desinstalar SIN respuesta automática, para paquetes de
-/// los que cuelga medio sistema (bash). El comando se escribe en la terminal
-/// igual que los demás, pero ahí el gestor va a preguntar y a listar lo que se
-/// llevaría por delante en vez de darlo por aceptado.
-struct PkgCommands {
-    install: &'static str,
-    update: &'static str,
-    update_one: &'static str,
-    remove: &'static str,
-    remove_core: Option<&'static str>,
-}
-
-#[rustfmt::skip]
-static LINUX_PKG_COMMANDS: &[(&str, PkgCommands)] = &[
-    ("apt", PkgCommands {
-        install: "sudo apt install -y",
-        update: "sudo apt update && sudo apt upgrade -y",
-        update_one: "sudo apt install -y --only-upgrade",
-        remove: "sudo apt remove -y",
-        remove_core: Some("sudo apt remove"),
-    }),
-    ("dnf", PkgCommands {
-        install: "sudo dnf install -y",
-        update: "sudo dnf upgrade -y",
-        update_one: "sudo dnf upgrade -y",
-        remove: "sudo dnf remove -y",
-        remove_core: Some("sudo dnf remove"),
-    }),
-    ("pacman", PkgCommands {
-        install: "sudo pacman -S --noconfirm",
-        update: "sudo pacman -Syu --noconfirm",
-        update_one: "sudo pacman -S --noconfirm",
-        remove: "sudo pacman -Rs --noconfirm",
-        remove_core: Some("sudo pacman -Rs"),
-    }),
-    ("zypper", PkgCommands {
-        install: "sudo zypper install -y",
-        update: "sudo zypper update -y",
-        update_one: "sudo zypper update -y",
-        remove: "sudo zypper remove -y",
-        remove_core: Some("sudo zypper remove"),
-    }),
-    ("apk", PkgCommands {
-        install: "sudo apk add",
-        update: "sudo apk update && sudo apk upgrade",
-        update_one: "sudo apk upgrade",
-        remove: "sudo apk del",
-        remove_core: Some("sudo apk del"),
-    }),
-];
-
-/// Homebrew no distingue entre paquetes normales y "de sistema": no hay
-/// `remove_core` que ofrecer.
-static BREW_COMMANDS: PkgCommands = PkgCommands {
-    install: "brew install",
-    update: "brew update && brew upgrade",
-    update_one: "brew upgrade",
-    remove: "brew uninstall",
-    remove_core: None,
-};
+// La tabla de gestores, cómo se piden permisos y qué hacer en un sistema de
+// solo lectura viven en `system_profile`: aquí solo se consultan.
+use super::system_profile::{PkgCommands, ReadOnlySystem, BREW_COMMANDS};
 
 fn linux_pkg_commands(pkg_manager: &str) -> Option<&'static PkgCommands> {
-    LINUX_PKG_COMMANDS
-        .iter()
-        .find(|(name, _)| *name == pkg_manager)
-        .map(|(_, commands)| commands)
+    super::system_profile::manager(pkg_manager).map(|manager| &manager.commands)
 }
 
 /// Herramienta con ciclo de vida completo sobre un gestor de paquetes.
@@ -1921,10 +2197,11 @@ impl PkgTool {
     /// entrada vacía (`("apt", "")`) dice que ese gestor no lo tiene aunque
     /// haya `default`: así no se ofrece un «Instalar» que siempre falla.
     fn package_for(&self, pkg_manager: &str) -> Option<&'static str> {
-        self.pkgs
-            .iter()
-            .find(|(name, _)| *name == pkg_manager)
-            .or_else(|| self.pkgs.iter().find(|(name, _)| *name == "default"))
+        // La columna del gestor, la de su familia (rpm-ostree lee la de dnf)
+        // y `default`. La primera que exista manda, aunque esté vacía.
+        super::system_profile::name_keys(pkg_manager)
+            .into_iter()
+            .find_map(|key| self.pkgs.iter().find(|(name, _)| *name == key))
             .map(|(_, package)| *package)
             .filter(|package| !package.is_empty())
     }
@@ -1948,23 +2225,23 @@ static LINUX_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
         hint: Some(ZSH_PLUGIN_HINT),
         ..pkg("pkg-zsh-syntax-highlighting", "zsh-syntax-highlighting · colores en zsh", crate::terminal::shell_assist::ZSH_SYNTAX_HIGHLIGHTING.marker, &[("default", "zsh-syntax-highlighting")], None, SHELLS_GROUP)
     },
-    pkg("pkg-nushell", "Nushell", "nu", &[("pacman", "nushell")], Some("nu --version"), SHELLS_GROUP),
+    pkg("pkg-nushell", "Nushell", "nu", &[("brew", "nushell"), ("pacman", "nushell")], Some("nu --version"), SHELLS_GROUP),
     pkg("pkg-xonsh", "Xonsh", "xonsh", &[("default", "xonsh")], Some("xonsh --version"), SHELLS_GROUP),
     pkg("pkg-elvish", "Elvish", "elvish", &[("default", "elvish")], Some("elvish --version"), SHELLS_GROUP),
     pkg("pkg-git",    "Git",    "git",     &[("default", "git")],    Some("git --version"),    TOOLS_GROUP),
     pkg("pkg-git-lfs", "Git LFS", "git-lfs", &[("default", "git-lfs")], Some("git lfs version"), TOOLS_GROUP),
-    pkg("pkg-ollama", "Ollama · modelos de IA locales", "ollama", &[("pacman", "ollama"), ("dnf", "ollama"), ("zypper", "ollama")], Some("ollama --version"), AI_GROUP),
-    pkg("pkg-gh", "GitHub CLI", "gh", &[("apt", "gh"), ("dnf", "gh"), ("pacman", "github-cli"), ("zypper", "gh"), ("apk", "github-cli")], Some("gh --version"), TOOLS_GROUP),
+    pkg("pkg-ollama", "Ollama · modelos de IA locales", "ollama", &[("brew", "ollama"), ("pacman", "ollama"), ("dnf", "ollama"), ("zypper", "ollama")], Some("ollama --version"), AI_GROUP),
+    pkg("pkg-gh", "GitHub CLI", "gh", &[("brew", "gh"), ("apt", "gh"), ("dnf", "gh"), ("pacman", "github-cli"), ("zypper", "gh"), ("apk", "github-cli")], Some("gh --version"), TOOLS_GROUP),
     pkg("pkg-ripgrep", "ripgrep", "rg", &[("default", "ripgrep")], Some("rg --version"), TOOLS_GROUP),
     pkg("pkg-fzf", "fzf", "fzf", &[("default", "fzf")], Some("fzf --version"), TOOLS_GROUP),
-    pkg("pkg-fd", "fd", "fd", &[("dnf", "fd-find"), ("pacman", "fd"), ("zypper", "fd"), ("apk", "fd")], Some("fd --version"), TOOLS_GROUP),
-    pkg("pkg-bat", "bat", "bat", &[("dnf", "bat"), ("pacman", "bat"), ("zypper", "bat"), ("apk", "bat")], Some("bat --version"), TOOLS_GROUP),
-    pkg("pkg-eza", "eza", "eza", &[("apt", "eza"), ("dnf", "eza"), ("pacman", "eza"), ("zypper", "eza"), ("apk", "eza")], Some("eza --version"), TOOLS_GROUP),
-    pkg("pkg-just", "just", "just", &[("apt", "just"), ("dnf", "just"), ("pacman", "just"), ("zypper", "just"), ("apk", "just")], Some("just --version"), TOOLS_GROUP),
+    pkg("pkg-fd", "fd", "fd", &[("brew", "fd"), ("dnf", "fd-find"), ("pacman", "fd"), ("zypper", "fd"), ("apk", "fd")], Some("fd --version"), TOOLS_GROUP),
+    pkg("pkg-bat", "bat", "bat", &[("brew", "bat"), ("dnf", "bat"), ("pacman", "bat"), ("zypper", "bat"), ("apk", "bat")], Some("bat --version"), TOOLS_GROUP),
+    pkg("pkg-eza", "eza", "eza", &[("brew", "eza"), ("apt", "eza"), ("dnf", "eza"), ("pacman", "eza"), ("zypper", "eza"), ("apk", "eza")], Some("eza --version"), TOOLS_GROUP),
+    pkg("pkg-just", "just", "just", &[("brew", "just"), ("apt", "just"), ("dnf", "just"), ("pacman", "just"), ("zypper", "just"), ("apk", "just")], Some("just --version"), TOOLS_GROUP),
     pkg("pkg-jq", "jq · JSON", "jq", &[("default", "jq")], Some("jq --version"), TOOLS_GROUP),
     pkg("pkg-yq", "yq · YAML", "yq", &[("default", "yq"), ("apt", "yq"), ("pacman", "yq")], Some("yq --version"), TOOLS_GROUP),
-    pkg("pkg-gcc", "C/C++ · GCC y herramientas de compilación", "gcc", &[("apt", "build-essential"), ("pacman", "base-devel"), ("dnf", "gcc gcc-c++ make"), ("zypper", "gcc gcc-c++ make"), ("apk", "build-base")], Some("gcc --version; g++ --version"), LANGUAGES_GROUP),
-    pkg("pkg-clang", "C/C++ · Clang/LLVM", "clang", &[("default", "clang"), ("pacman", "clang")], Some("clang --version; clang++ --version"), LANGUAGES_GROUP),
+    pkg("pkg-gcc", "C/C++ · GCC y herramientas de compilación", "gcc", &[("brew", "gcc"), ("apt", "build-essential"), ("pacman", "base-devel"), ("dnf", "gcc gcc-c++ make"), ("zypper", "gcc gcc-c++ make"), ("apk", "build-base")], Some("gcc --version; g++ --version"), LANGUAGES_GROUP),
+    pkg("pkg-clang", "C/C++ · Clang/LLVM", "clang", &[("brew", "llvm"), ("default", "clang"), ("pacman", "clang")], Some("clang --version; clang++ --version"), LANGUAGES_GROUP),
     pkg("pkg-cmake", "C/C++ · CMake", "cmake", &[("default", "cmake")], Some("cmake --version"), LANGUAGES_GROUP),
     pkg("pkg-nasm", "Ensamblador · NASM", "nasm", &[("default", "nasm")], Some("nasm -version"), LANGUAGES_GROUP),
     pkg("pkg-yasm", "Ensamblador · YASM", "yasm", &[("default", "yasm")], Some("yasm --version"), LANGUAGES_GROUP),
@@ -1978,16 +2255,16 @@ static LINUX_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
     // repositorios de Ubuntu ni de Debian: con `("apt", "")` no se ofrecen allí.
     pkg("pkg-guile", "Scheme · Guile", "guile", &[("default", "guile"), ("apt", "guile-3.0")], Some("guile --version"), LANGUAGES_GROUP),
     pkg("pkg-sbcl", "Common Lisp · SBCL", "sbcl", &[("default", "sbcl")], Some("sbcl --version"), LANGUAGES_GROUP),
-    pkg("pkg-tcl", "Tcl", "tclsh", &[("default", "tcl")], Some("tclsh <<< 'puts [info patchlevel]'"), LANGUAGES_GROUP),
+    pkg("pkg-tcl", "Tcl", "tclsh", &[("brew", "tcl-tk"), ("default", "tcl")], Some("tclsh <<< 'puts [info patchlevel]'"), LANGUAGES_GROUP),
     pkg("pkg-octave", "GNU Octave", "octave", &[("default", "octave")], Some("octave --version"), LANGUAGES_GROUP),
     pkg("pkg-maxima", "Maxima", "maxima", &[("default", "maxima")], Some("maxima --version"), LANGUAGES_GROUP),
     pkg("pkg-swipl", "Prolog · SWI", "swipl", &[("default", "swi-prolog")], Some("swipl --version"), LANGUAGES_GROUP),
-    PkgTool { aur_package: Some("gforth"), ..pkg("pkg-gforth", "Forth · Gforth", "gforth", &[], Some("gforth --version"), LANGUAGES_GROUP) },
+    PkgTool { aur_package: Some("gforth"), ..pkg("pkg-gforth", "Forth · Gforth", "gforth", &[("brew", "gforth")], Some("gforth --version"), LANGUAGES_GROUP) },
     // .NET 10, la LTS vigente: el 8 dejó de tener soporte el 10-11-2026 y las
     // herramientas del catálogo ya solo se publican para net10.0.
-    pkg("pkg-dotnet-sdk", "C#/F# · .NET SDK", "dotnet", &[("apt", "dotnet-sdk-10.0"), ("pacman", "dotnet-sdk"), ("dnf", "dotnet-sdk-10.0"), ("zypper", "dotnet-sdk-10.0")], Some("dotnet --info"), LANGUAGES_GROUP),
-    PkgTool { label_key: Some("tool.nodeNpm"), ..pkg("pkg-node", "Node.js + npm", "node", &[("default", "nodejs npm")], Some("node -v; npm -v"), LANGUAGES_GROUP) },
-    pkg("pkg-typescript", "TypeScript + ts-node", "tsc", &[("default", "node-typescript"), ("apt", "node-typescript"), ("dnf", "typescript"), ("pacman", "typescript"), ("zypper", "node-typescript"), ("apk", "typescript")], Some("tsc --version"), LANGUAGES_GROUP),
+    pkg("pkg-dotnet-sdk", "C#/F# · .NET SDK", "dotnet", &[("brew", "dotnet"), ("apt", "dotnet-sdk-10.0"), ("pacman", "dotnet-sdk"), ("dnf", "dotnet-sdk-10.0"), ("zypper", "dotnet-sdk-10.0")], Some("dotnet --info"), LANGUAGES_GROUP),
+    PkgTool { label_key: Some("tool.nodeNpm"), ..pkg("pkg-node", "Node.js + npm", "node", &[("brew", "node"), ("default", "nodejs npm")], Some("node -v; npm -v"), LANGUAGES_GROUP) },
+    pkg("pkg-typescript", "TypeScript + ts-node", "tsc", &[("brew", "typescript"), ("default", "node-typescript"), ("apt", "node-typescript"), ("dnf", "typescript"), ("pacman", "typescript"), ("zypper", "node-typescript"), ("apk", "typescript")], Some("tsc --version"), LANGUAGES_GROUP),
     pkg("pkg-deno", "Deno", "deno", &[("default", "deno"), ("apt", "")], Some("deno --version"), LANGUAGES_GROUP),
     pkg("pkg-bun", "Bun", "bun", &[("default", "bun"), ("apt", "")], Some("bun --version"), LANGUAGES_GROUP),
     pkg("pkg-kotlin", "Kotlin", "kotlinc", &[("default", "kotlin")], Some("kotlinc -version"), LANGUAGES_GROUP),
@@ -1995,65 +2272,65 @@ static LINUX_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
     // Arch; no crea el alias histórico `/usr/bin/scala`. Usar el binario
     // real evita que el panel vuelva a ofrecer instalarlo después de una
     // instalación correcta.
-    PkgTool { aur_package: Some("scala3"), ..pkg("pkg-scala", "Scala", "scala3", &[], Some("scala3 -version"), LANGUAGES_GROUP) },
-    pkg("pkg-dart", "Dart", "dart", &[("default", "dart"), ("apt", "")], Some("dart --version"), LANGUAGES_GROUP),
+    PkgTool { aur_package: Some("scala3"), ..pkg("pkg-scala", "Scala", "scala3", &[("brew", "")], Some("scala3 -version"), LANGUAGES_GROUP) },
+    pkg("pkg-dart", "Dart", "dart", &[("brew", ""), ("default", "dart"), ("apt", "")], Some("dart --version"), LANGUAGES_GROUP),
     pkg("pkg-zig", "Zig", "zig", &[("default", "zig")], Some("zig version"), LANGUAGES_GROUP),
     pkg("pkg-nim", "Nim", "nim", &[("default", "nim")], Some("nim --version"), LANGUAGES_GROUP),
     pkg("pkg-crystal", "Crystal", "crystal", &[("default", "crystal")], Some("crystal --version"), LANGUAGES_GROUP),
-    PkgTool { aur_package: Some("swift-bin"), ..pkg("pkg-swift", "Swift", "swift", &[], Some("swift --version"), LANGUAGES_GROUP) },
+    PkgTool { aur_package: Some("swift-bin"), ..pkg("pkg-swift", "Swift", "swift", &[("brew", "swift")], Some("swift --version"), LANGUAGES_GROUP) },
     pkg("pkg-maven", "Java · Maven", "mvn", &[("default", "maven")], Some("mvn --version"), LANGUAGES_GROUP),
     pkg("pkg-gradle", "JVM · Gradle", "gradle", &[("default", "gradle")], Some("gradle --version"), LANGUAGES_GROUP),
     pkg("pkg-ant", "Java · Ant", "ant", &[("default", "ant")], Some("ant -version"), LANGUAGES_GROUP),
     pkg("pkg-sbt", "Scala · sbt", "sbt", &[("default", "sbt"), ("apt", "")], Some("sbt --version"), LANGUAGES_GROUP),
     pkg("pkg-bazel", "C/C++ · Bazel", "bazel", &[("default", "bazel"), ("apt", "")], Some("bazel --version"), LANGUAGES_GROUP),
-    pkg("pkg-ninja", "C/C++ · Ninja", "ninja", &[("default", "ninja-build"), ("pacman", "ninja")], Some("ninja --version"), LANGUAGES_GROUP),
+    pkg("pkg-ninja", "C/C++ · Ninja", "ninja", &[("brew", "ninja"), ("default", "ninja-build"), ("pacman", "ninja")], Some("ninja --version"), LANGUAGES_GROUP),
     pkg("pkg-meson", "C/C++ · Meson", "meson", &[("default", "meson")], Some("meson --version"), LANGUAGES_GROUP),
-    pkg("pkg-clang-tidy", "C/C++ · clang-tidy", "clang-tidy", &[("default", "clang-tools-extra"), ("apt", "clang-tidy"), ("pacman", "clang")], Some("clang-tidy --version"), LANGUAGES_GROUP),
+    pkg("pkg-clang-tidy", "C/C++ · clang-tidy", "clang-tidy", &[("brew", "llvm"), ("default", "clang-tools-extra"), ("apt", "clang-tidy"), ("pacman", "clang")], Some("clang-tidy --version"), LANGUAGES_GROUP),
     pkg("pkg-gdb", "C/C++ · GDB", "gdb", &[("default", "gdb")], Some("gdb --version"), LANGUAGES_GROUP),
     pkg("pkg-lldb", "C/C++ · LLDB", "lldb", &[("default", "lldb")], Some("lldb --version"), LANGUAGES_GROUP),
     pkg("pkg-valgrind", "C/C++ · Valgrind", "valgrind", &[("default", "valgrind")], Some("valgrind --version"), LANGUAGES_GROUP),
-    pkg("pkg-python", "Python", "python3", &[("default", "python3"), ("pacman", "python")], Some("python3 --version"), LANGUAGES_GROUP),
+    pkg("pkg-python", "Python", "python3", &[("brew", "python"), ("default", "python3"), ("pacman", "python")], Some("python3 --version"), LANGUAGES_GROUP),
     pkg("pkg-ruby",   "Ruby",   "ruby",    &[("default", "ruby"), ("apt", "ruby-full")], Some("ruby -v"), LANGUAGES_GROUP),
     PkgTool {
         label_key: Some("tool.java"),
         hint: Some("El JDK incluye jshell, el REPL de Java que aparece en el selector de entorno."),
-        ..pkg("pkg-java", "Java (JDK)", "java",
-            &[("default", "java-openjdk-devel"), ("apt", "default-jdk"), ("dnf", "java-latest-openjdk-devel"), ("pacman", "jdk-openjdk"), ("apk", "openjdk17-jdk")],
-            Some("java -version"), LANGUAGES_GROUP)
+        ..pkg("pkg-java", "Java (JDK)", "javac",
+            &[("brew", "openjdk"), ("default", "java-openjdk-devel"), ("apt", "default-jdk"), ("dnf", "java-latest-openjdk-devel"), ("pacman", "jdk-openjdk"), ("apk", "openjdk17-jdk")],
+            Some("javac -version"), LANGUAGES_GROUP)
     },
-    pkg("pkg-php",    "PHP",    "php",     &[("default", "php-cli"), ("pacman", "php"), ("zypper", "php8")], Some("php -v"), LANGUAGES_GROUP),
+    pkg("pkg-php",    "PHP",    "php",     &[("brew", "php"), ("default", "php-cli"), ("pacman", "php"), ("zypper", "php8")], Some("php -v"), LANGUAGES_GROUP),
     // Sin Composer no se instala ningún framework de PHP del catálogo (29-11).
     pkg("pkg-composer", "PHP · Composer", "composer", &[("default", "composer"), ("zypper", "php-composer2")], Some("composer --version"), LANGUAGES_GROUP),
-    pkg("pkg-go",     "Go",     "go",      &[("default", "golang"), ("pacman", "go"), ("zypper", "go")], Some("go version"), LANGUAGES_GROUP),
-    pkg("pkg-rust",   "Rust",   "rustc",   &[("default", "rust cargo"), ("apt", "rustc cargo"), ("pacman", "rust")], Some("rustc --version; cargo --version"), LANGUAGES_GROUP),
+    pkg("pkg-go",     "Go",     "go",      &[("brew", "go"), ("default", "golang"), ("pacman", "go"), ("zypper", "go")], Some("go version"), LANGUAGES_GROUP),
+    pkg("pkg-rust",   "Rust",   "rustc",   &[("brew", "rust"), ("default", "rust cargo"), ("apt", "rustc cargo"), ("pacman", "rust")], Some("rustc --version; cargo --version"), LANGUAGES_GROUP),
     pkg("pkg-perl",   "Perl",   "perl",    &[("default", "perl")],   Some("perl -v"),          LANGUAGES_GROUP),
     pkg("pkg-lua",    "Lua",    "lua",     &[("default", "lua"), ("apt", "lua5.4"), ("zypper", "lua54")], Some("lua -v"), LANGUAGES_GROUP),
     pkg("pkg-julia",  "Julia",  "julia",   &[("default", "julia"), ("apt", "")], Some("julia --version"), LANGUAGES_GROUP),
-    pkg("pkg-r",      "R",      "R",       &[("default", "r-base"), ("pacman", "r"), ("dnf", "R")], Some("R --version"), LANGUAGES_GROUP),
+    pkg("pkg-r",      "R",      "R",       &[("brew", "r"), ("default", "r-base"), ("pacman", "r"), ("dnf", "R")], Some("R --version"), LANGUAGES_GROUP),
     pkg("pkg-erlang", "Erlang", "erl",     &[("default", "erlang")], Some("erl -noshell -eval 'halt().'"), LANGUAGES_GROUP),
     pkg("pkg-elixir", "Elixir", "iex",     &[("default", "elixir")], Some("elixir --version"), LANGUAGES_GROUP),
     pkg("pkg-ocaml",  "OCaml",  "ocaml",   &[("default", "ocaml")], Some("ocaml -version"), LANGUAGES_GROUP),
-    pkg("pkg-racket", "Racket", "racket",  &[("default", "racket")], Some("racket --version"), LANGUAGES_GROUP),
+    pkg("pkg-racket", "Racket", "racket",  &[("brew", "minimal-racket"), ("default", "racket")], Some("racket --version"), LANGUAGES_GROUP),
     // El paquete `clojure` de Debian y Ubuntu trae `clojure`, no `clj` (que es
     // de las herramientas oficiales, como el de Arch): con `clj`, en Ubuntu se
     // instalaba bien y seguía saliendo «Instalar» (03-12). Su lanzador tampoco
     // entiende `-Sdescribe`, de ahí la segunda forma de ver la versión.
     pkg("pkg-clojure","Clojure","clojure", &[("default", "clojure")], Some("clojure -Sdescribe 2>/dev/null || clojure -e '(println (clojure-version))'"), LANGUAGES_GROUP),
     pkg("pkg-haskell","Haskell · GHCi", "ghci", &[("default", "ghc")], Some("ghc --version"), LANGUAGES_GROUP),
-    pkg("pkg-sqlite", "SQLite", "sqlite3", &[("default", "sqlite3")], Some("sqlite3 --version"), LANGUAGES_GROUP),
-    pkg("pkg-mariadb", "MariaDB + InnoDB", "mariadb", &[("apt", "mariadb-client"), ("dnf", "mariadb"), ("pacman", "mariadb"), ("zypper", "mariadb"), ("apk", "mariadb")], Some("mariadb --version"), LANGUAGES_GROUP),
-    pkg("pkg-mysql", "MySQL + InnoDB", "mysql", &[("apt", "default-mysql-client"), ("dnf", "mysql"), ("pacman", "mariadb"), ("zypper", "mysql-client"), ("apk", "mysql-client")], Some("mysql --version"), LANGUAGES_GROUP),
-    pkg("pkg-postgresql", "PostgreSQL + psql", "psql", &[("default", "postgresql"), ("apt", "postgresql-client"), ("dnf", "postgresql"), ("pacman", "postgresql"), ("zypper", "postgresql"), ("apk", "postgresql-client")], Some("psql --version"), LANGUAGES_GROUP),
+    pkg("pkg-sqlite", "SQLite", "sqlite3", &[("brew", "sqlite"), ("default", "sqlite3")], Some("sqlite3 --version"), LANGUAGES_GROUP),
+    PkgTool { hint: Some(MYSQL_MARIADB_HINT), ..pkg("pkg-mariadb", "MariaDB + InnoDB", "mariadb", &[("brew", "mariadb"), ("apt", "mariadb-client"), ("dnf", "mariadb"), ("pacman", "mariadb"), ("zypper", "mariadb"), ("apk", "mariadb")], Some("mariadb --version"), LANGUAGES_GROUP) },
+    PkgTool { hint: Some(MYSQL_MARIADB_HINT), ..pkg("pkg-mysql", "MySQL + InnoDB", "mysql", &[("brew", "mysql"), ("apt", "default-mysql-client"), ("dnf", "mysql"), ("pacman", "mariadb"), ("zypper", "mysql-client"), ("apk", "mysql-client")], Some("mysql --version"), LANGUAGES_GROUP) },
+    pkg("pkg-postgresql", "PostgreSQL + psql", "psql", &[("brew", "postgresql"), ("default", "postgresql"), ("apt", "postgresql-client"), ("dnf", "postgresql"), ("pacman", "postgresql"), ("zypper", "postgresql"), ("apk", "postgresql-client")], Some("psql --version"), LANGUAGES_GROUP),
     pkg("pkg-duckdb", "DuckDB", "duckdb", &[("default", "duckdb"), ("apt", "")], Some("duckdb --version"), LANGUAGES_GROUP),
-    PkgTool { aur_package: Some("mongosh-bin"), ..pkg("pkg-mongosh", "MongoDB · mongosh", "mongosh", &[], Some("mongosh --version"), LANGUAGES_GROUP) },
+    PkgTool { aur_package: Some("mongosh-bin"), ..pkg("pkg-mongosh", "MongoDB · mongosh", "mongosh", &[("brew", "mongosh")], Some("mongosh --version"), LANGUAGES_GROUP) },
     pkg("pkg-redis-cli", "Redis · redis-cli", "redis-cli", &[("default", "redis"), ("pacman", "valkey")], Some("redis-cli --version"), LANGUAGES_GROUP),
     pkg("pkg-openvpn", "OpenVPN", "openvpn", &[("default", "openvpn")], Some("openvpn --version"), SSH_GROUP),
     pkg("pkg-wireguard", "WireGuard", "wg", &[("default", "wireguard-tools")], Some("wg --version"), SSH_GROUP),
-    pkg("pkg-kubectl", "Kubernetes · kubectl", "kubectl", &[("pacman", "kubectl"), ("dnf", "kubernetes-client"), ("zypper", "kubectl"), ("apk", "kubectl")], Some("kubectl version --client"), DOCKER_GROUP),
-    pkg("pkg-helm", "Kubernetes · Helm", "helm", &[("pacman", "helm"), ("dnf", "helm"), ("zypper", "helm"), ("apk", "helm")], Some("helm version --short"), DOCKER_GROUP),
-    pkg("pkg-k9s", "Kubernetes · k9s (interactivo)", "k9s", &[("pacman", "k9s")], Some("k9s version --short"), DOCKER_GROUP),
+    pkg("pkg-kubectl", "Kubernetes · kubectl", "kubectl", &[("brew", "kubernetes-cli"), ("pacman", "kubectl"), ("dnf", "kubernetes-client"), ("zypper", "kubectl"), ("apk", "kubectl")], Some("kubectl version --client"), DOCKER_GROUP),
+    pkg("pkg-helm", "Kubernetes · Helm", "helm", &[("brew", "helm"), ("pacman", "helm"), ("dnf", "helm"), ("zypper", "helm"), ("apk", "helm")], Some("helm version --short"), DOCKER_GROUP),
+    pkg("pkg-k9s", "Kubernetes · k9s (interactivo)", "k9s", &[("brew", "k9s"), ("pacman", "k9s")], Some("k9s version --short"), DOCKER_GROUP),
     pkg("pkg-podman", "Podman", "podman", &[("default", "podman")], Some("podman --version"), DOCKER_GROUP),
-    pkg("pkg-tailscale", "Tailscale", "tailscale", &[("pacman", "tailscale"), ("apk", "tailscale")], Some("tailscale version"), SSH_GROUP),
+    pkg("pkg-tailscale", "Tailscale", "tailscale", &[("brew", "tailscale"), ("pacman", "tailscale"), ("apk", "tailscale")], Some("tailscale version"), SSH_GROUP),
 ]);
 
 /// Ejecutables que una distro WSL debe sondear para poder reutilizar este
@@ -2079,9 +2356,9 @@ pub fn linux_tool_executables() -> Vec<String> {
 
 #[rustfmt::skip]
 static LINUX_VIEWERS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
-    PkgTool { label_key: Some("tool.viewerImageLinux"), ..pkg("viewer-image",    "Eye of GNOME (imágenes)", "eog",   &[("default", "eog")],    None,                  VIEWER_GROUP) },
-    PkgTool { label_key: Some("tool.viewerMedia"),      ..pkg("viewer-media",    "VLC (audio y vídeo)",     "vlc",   &[("default", "vlc")],    Some("vlc --version"), VIEWER_GROUP) },
-    PkgTool { label_key: Some("tool.viewerDocument"),   ..pkg("viewer-document", "Evince (PDF)",            "evince",&[("default", "evince")], None,                  VIEWER_GROUP) },
+    PkgTool { label_key: Some("tool.viewerImageLinux"), ..pkg("viewer-image",    "Eye of GNOME (imágenes)", "eog",   &[("brew", ""), ("default", "eog")],    None,                  VIEWER_GROUP) },
+    PkgTool { label_key: Some("tool.viewerMedia"),      ..pkg("viewer-media",    "VLC (audio y vídeo)",     "vlc",   &[("brew", ""), ("default", "vlc")],    Some("vlc --version"), VIEWER_GROUP) },
+    PkgTool { label_key: Some("tool.viewerDocument"),   ..pkg("viewer-document", "Evince (PDF)",            "evince",&[("brew", ""), ("default", "evince")], None,                  VIEWER_GROUP) },
     PkgTool { label_key: Some("tool.viewerArchive"),    ..pkg("viewer-archive",  "p7zip (comprimidos)",     "7z",    &[("default", "p7zip"), ("apt", "p7zip-full"), ("pacman", "7zip")], Some("7z i"), VIEWER_GROUP) },
 ]);
 
@@ -2092,7 +2369,7 @@ static LINUX_VIEWERS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
 /// ids coinciden con los de `FILE_MANAGERS` en `file_viewers`.
 #[rustfmt::skip]
 static FILE_MANAGER_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
-    pkg("viewer-files-dolphin", "Dolphin (KDE)",          "dolphin", &[("default", "dolphin")], Some("dolphin --version"), VIEWER_GROUP),
+    pkg("viewer-files-dolphin", "Dolphin (KDE)",          "dolphin", &[("brew", ""), ("default", "dolphin")], Some("dolphin --version"), VIEWER_GROUP),
 ]);
 
 /// macOS: mismo ciclo de vida sobre Homebrew. Los identificadores de instalar
@@ -2107,7 +2384,7 @@ static MAC_TOOLS: Lazy<Vec<PkgTool>> = Lazy::new(|| vec![
     pkg("brew-node",   "Node.js",       "node",    &[("default", "node")],   Some("node -v; npm -v"),  LANGUAGES_GROUP),
     pkg("brew-python", "Python",        "python3", &[("default", "python")], Some("python3 --version"), LANGUAGES_GROUP),
     pkg("brew-ruby",   "Ruby",          "ruby",    &[("default", "ruby")],   Some("ruby -v"),          LANGUAGES_GROUP),
-    PkgTool { label_key: Some("tool.java"), ..pkg("brew-java", "Java (JDK)", "java", &[("default", "openjdk")], Some("java -version"), LANGUAGES_GROUP) },
+    PkgTool { label_key: Some("tool.java"), ..pkg("brew-java", "Java (JDK)", "javac", &[("default", "openjdk")], Some("javac -version"), LANGUAGES_GROUP) },
     pkg("brew-maven", "Java · Maven", "mvn", &[("default", "maven")], Some("mvn --version"), LANGUAGES_GROUP),
     pkg("brew-gradle", "JVM · Gradle", "gradle", &[("default", "gradle")], Some("gradle --version"), LANGUAGES_GROUP),
     pkg("brew-ant", "Java · Ant", "ant", &[("default", "ant")], Some("ant -version"), LANGUAGES_GROUP),
@@ -2139,10 +2416,7 @@ fn tool_lifecycle_actions(
     source: &str,
     t: &Translator,
 ) -> Vec<InstallAction> {
-    let label = match tool.label_key {
-        Some(key) => t.t(key, tool.label),
-        None => tool.label.to_string(),
-    };
+    let label = tool_label(tool.label_key, tool.label, t);
     let subgroup = label.clone();
 
     let mut install = InstallAction::new(
@@ -2244,10 +2518,7 @@ fn aur_tool_lifecycle_actions(
     aur_helper: &str,
     t: &Translator,
 ) -> Vec<InstallAction> {
-    let label = match tool.label_key {
-        Some(key) => t.t(key, tool.label),
-        None => tool.label.to_string(),
-    };
+    let label = tool_label(tool.label_key, tool.label, t);
     let subgroup = label.clone();
     let source = format!("AUR · {aur_helper}");
     // `--noconfirm` no evita que paru abra el editor/revisión del PKGBUILD ni
@@ -2437,7 +2708,13 @@ fn linux_code_editor_actions(
                 .hint("Quita el paquete del editor; tu configuración en la carpeta personal se queda."),
             ]
             .into_iter()
-            .map(|action| action.group(VIEWER_GROUP).subgroup(CODE_EDITORS_SUBGROUP))
+            .map(|action| {
+                action
+                    .group(VIEWER_GROUP)
+                    .subgroup(CODE_EDITORS_SUBGROUP)
+                    .subgroup_description(CODE_EDITORS_ABOUT)
+                    .subgroup_item(label)
+            })
             .collect::<Vec<_>>()
         })
         .collect()
@@ -2542,6 +2819,7 @@ fn windows_code_editor_actions(t: &Translator) -> Vec<InstallAction> {
                 format!("{label} (código y texto)")
             })
             .check(check_spec.as_deref())
+            .verb(if is_official_download { "Abrir" } else { "Instalar" })
             .hint(if is_official_download {
                 "Abre la página oficial para elegir el instalador de Windows. No se descarga ni instala nada en segundo plano."
             } else {
@@ -2578,6 +2856,8 @@ fn windows_code_editor_actions(t: &Translator) -> Vec<InstallAction> {
                     action
                         .group(VIEWER_GROUP)
                         .subgroup(CODE_EDITORS_SUBGROUP)
+                        .subgroup_description(CODE_EDITORS_ABOUT)
+                        .subgroup_item(label)
                         .powershell()
                 })
                 .collect::<Vec<_>>()
@@ -2731,6 +3011,15 @@ fn composer_allowed_plugins(package: &str) -> &'static [&'static str] {
     }
 }
 
+/// Paquetes que se piden junto a `package`, sin versión, para que Composer
+/// pueda mover también la restricción que ya tienen en el proyecto global.
+fn composer_companions(package: &str) -> &'static [&'static str] {
+    match package {
+        "pestphp/pest" => &["phpunit/phpunit"],
+        _ => &[],
+    }
+}
+
 /// Devuelve una sonda estable para el paquete que instala una acción de
 /// ecosistema. No se comprueba el ejecutable final porque muchos frameworks
 /// (Django, React, SQLAlchemy...) no dejan uno en PATH.
@@ -2784,8 +3073,11 @@ fn ecosystem_probe(command: &str) -> Option<String> {
             .get(index + 3)
             .map(|package| format!("ecosystem:composer|composer|{package}"));
     }
+    // Detrás puede ir la orden que pone su carpeta en el PATH (`&& …`).
     if tokens.first() == Some(&"gem") && tokens.get(1) == Some(&"install") {
         return tokens
+            .iter()
+            .take_while(|token| **token != "&&")
             .last()
             .map(|package| format!("ecosystem:gem|gem|{package}"));
     }
@@ -2807,9 +3099,13 @@ fn ecosystem_probe(command: &str) -> Option<String> {
             .get(4)
             .map(|package| format!("ecosystem:dart|dart|{package}"));
     }
-    if tokens.get(0..2) == Some(["luarocks", "install"].as_slice()) {
+    // En Windows va detrás del arreglo del intérprete (`… && luarocks install X`).
+    if let Some(index) = tokens
+        .windows(2)
+        .position(|window| window == ["luarocks", "install"])
+    {
         return tokens
-            .get(2)
+            .get(index + 2)
             .map(|package| format!("ecosystem:luarocks|luarocks|{package}"));
     }
     // `cabal update && cabal install [--opciones] X [&& …]`: el paquete es la
@@ -3098,6 +3394,7 @@ fn ai_actions(
     platform: &str,
     python_cmd: &'static str,
     npm_cmd: &'static str,
+    t: &Translator,
 ) -> Vec<InstallAction> {
     let mut npm_tools: Vec<(&str, &str, &str, &str)> = vec![
         ("ai-gemini-cli", "Gemini CLI", "@google/gemini-cli", "CLI oficial de Google. Iniciando sesión con una cuenta de Google tiene un nivel gratuito con límites; también admite una clave de API."),
@@ -3187,6 +3484,7 @@ fn ai_actions(
             .hint(crate::environments::ai::requirements_hint(
                 model,
                 total_memory,
+                t,
             ))
             .requires(Some("ollama"))
             .check(Some(&probe)),
@@ -3710,13 +4008,21 @@ fn ecosystem_actions(
             // Pest trae un plugin de Composer: sin permiso previo, Composer
             // pregunta «Do you trust…» y la instalación se queda esperando
             // (29-11); sin terminal interactiva, falla. Se le da permiso antes.
+            // 20-12: con PHPUnit ya en el proyecto global, su restricción
+            // (`^13.5`) impedía bajar a la versión que pide Pest 5 y `-W` no
+            // basta. Pedir los dos a la vez deja a Composer elegir un PHPUnit
+            // que valga para ambos (13.4 con Pest 5.4) y reescribir esa línea.
             format!(
-                "{}composer global require {package} --with-all-dependencies",
+                "{}composer global require {package}{} --with-all-dependencies",
                 composer_allowed_plugins(package)
                     .iter()
                     .map(|plugin| format!(
                         "composer global config --no-plugins allow-plugins.{plugin} true && "
                     ))
+                    .collect::<String>(),
+                composer_companions(package)
+                    .iter()
+                    .map(|companion| format!(" {companion}"))
                     .collect::<String>()
             ),
             "PHP · frameworks y herramientas",
@@ -3744,7 +4050,17 @@ fn ecosystem_actions(
             // 3.3 (`rdoc/markup/inline_parser`) aunque las gemas ya estén
             // instaladas, y tarda más que la instalación. El paquete sigue
             // siendo la última palabra: la sonda lo lee de ahí.
-            format!("gem install --user-install --no-document {package}"),
+            // `--user-install` deja los ejecutables en `Gem.user_dir\bin`, que
+            // RubyInstaller no pone en el PATH: «You don't have …/bin in your
+            // PATH» y `rails` no se reconocía (20-12, instalación real).
+            format!(
+                "gem install --user-install --no-document {package}{}",
+                if windows {
+                    user_path_append("ruby -e 'print Gem.user_dir'", "bin", "Carpeta de programas de las gemas")
+                } else {
+                    String::new()
+                }
+            ),
             "Ruby · frameworks y herramientas",
             "Necesita Ruby y RubyGems; en Windows, las gemas con extensiones nativas (Rails, Jekyll, Puma, Sidekiq) también el DevKit de Ruby. Se instala en el perfil de gemas del usuario.",
         ));
@@ -3858,10 +4174,28 @@ fn ecosystem_actions(
         actions.push(ecosystem_action(
             id,
             &format!("{label} (Lua)"),
-            format!("luarocks install {package}"),
+            // En Windows, el intérprete bien puesto y `deploy_bin_dir` (los
+            // `.bat` de busted o luacheck) en el PATH del usuario.
+            if windows {
+                format!(
+                    "{LUAROCKS_INTERPRETER_FIX}luarocks install {package}{}",
+                    user_path_append(
+                        "luarocks config deploy_bin_dir",
+                        "",
+                        "Carpeta de programas de LuaRocks"
+                    )
+                )
+            } else {
+                format!("luarocks install {package}")
+            },
             "Lua · frameworks y herramientas",
             "Necesita Lua y LuaRocks.",
         ));
+        // El requisito sale de la primera palabra, que en Windows es el
+        // `powershell` del arreglo: el de verdad es LuaRocks.
+        if let Some(action) = actions.last_mut() {
+            action.requires_cmd = Some("luarocks".to_string());
+        }
     }
 
     for (id, label, packages) in [
@@ -3928,69 +4262,75 @@ fn ecosystem_actions(
 
 // ---- WSL ----
 
-/// Instalar paquetes DENTRO de una distro, desde PowerShell. `apt` necesita
-/// refrescar índices antes, y solo instala si ese refresco fue bien.
-fn wsl_package_install(distro: &str, pkg_manager: &str, packages: &str) -> Option<String> {
-    let prefix = format!("wsl.exe -d {} --", ps_single(distro));
-    match pkg_manager {
-        "apt" => Some(format!(
-            "{prefix} sudo apt update; if ($LASTEXITCODE -eq 0) {{ {prefix} sudo apt install -y {packages} }}"
-        )),
-        "dnf" => Some(format!("{prefix} sudo dnf install -y {packages}")),
-        "pacman" => Some(format!("{prefix} sudo pacman -S --noconfirm {packages}")),
-        "zypper" => Some(format!("{prefix} sudo zypper install -y {packages}")),
-        "apk" => Some(format!("{prefix} sudo apk add {packages}")),
-        _ => None,
+/// Una orden del gestor DENTRO de una distro, desde PowerShell y como root
+/// (`-u root`): no depende de que la distro tenga sudo ni pide contraseña, y
+/// vale para cualquier gestor de la tabla de `system_profile`. Va por
+/// `sh -c` porque PowerShell se quedaría con el `&&`; las órdenes del gestor
+/// no llevan comillas.
+fn wsl_root(distro: &str, command: &str) -> String {
+    format!(
+        "wsl.exe -d {} -u root --exec sh -c {}",
+        ps_single(distro),
+        ps_single(command)
+    )
+}
+
+/// Los gestores de imagen (rpm-ostree…) no existen dentro de WSL.
+fn wsl_manager(pkg_manager: &str) -> Option<&'static super::system_profile::LinuxManager> {
+    super::system_profile::manager(pkg_manager).filter(|manager| !manager.image_based)
+}
+
+fn as_root(command: &str) -> String {
+    super::system_profile::apply_privilege(command, super::system_profile::Privilege::Root)
+        .unwrap_or_else(|| command.to_string())
+}
+
+/// Una distro recién instalada no tiene índices: `apt` y `apk` refrescan
+/// antes, y solo siguen si el refresco fue bien.
+fn with_refresh(manager: &super::system_profile::LinuxManager, command: String) -> String {
+    match manager.refresh {
+        Some(refresh) => format!("{} && {command}", as_root(refresh)),
+        None => command,
     }
 }
 
+/// Lo que baja paquetes: si falla y la distro no resuelve direcciones, lo dice.
+/// El error del gestor («Unable to locate package») culpa al paquete.
+fn wsl_root_online(distro: &str, command: &str) -> String {
+    wsl_root(
+        distro,
+        &format!(
+            "{command} || {{ code=$?; if command -v getent >/dev/null && ! getent hosts github.com >/dev/null; then echo; echo 'Esta distribución no tiene Internet: no resuelve direcciones. Cierra WSL con: wsl --shutdown, y vuelve a intentarlo.'; fi; exit $code; }}"
+        ),
+    )
+}
+
+fn wsl_package_install(distro: &str, pkg_manager: &str, packages: &str) -> Option<String> {
+    let manager = wsl_manager(pkg_manager)?;
+    let install = format!("{} {packages}", as_root(manager.commands.install));
+    Some(wsl_root_online(distro, &with_refresh(manager, install)))
+}
+
 fn wsl_package_update(distro: &str, pkg_manager: &str) -> Option<String> {
-    let prefix = format!("wsl.exe -d {} --", ps_single(distro));
-    match pkg_manager {
-        "apt" => Some(format!(
-            "{prefix} sudo apt update; if ($LASTEXITCODE -eq 0) {{ {prefix} sudo apt upgrade -y }}"
-        )),
-        "dnf" => Some(format!("{prefix} sudo dnf upgrade -y")),
-        "pacman" => Some(format!("{prefix} sudo pacman -Syu --noconfirm")),
-        "zypper" => Some(format!("{prefix} sudo zypper update -y")),
-        "apk" => Some(format!(
-            "{prefix} sudo apk update && {prefix} sudo apk upgrade"
-        )),
-        _ => None,
-    }
+    let manager = wsl_manager(pkg_manager)?;
+    Some(wsl_root_online(distro, &as_root(manager.commands.update)))
 }
 
 /// Actualiza un paquete concreto dentro de la distro. Se mantiene separado
 /// de la actualización global para que el submenú de cada herramienta tenga
 /// un ciclo de vida real y no actualice todo el sistema por accidente.
 fn wsl_package_update_one(distro: &str, pkg_manager: &str, package: &str) -> Option<String> {
-    let prefix = format!("wsl.exe -d {} --", ps_single(distro));
-    match pkg_manager {
-        "apt" => Some(format!(
-            "{prefix} sudo apt update; if ($LASTEXITCODE -eq 0) {{ {prefix} sudo apt install --only-upgrade -y {package} }}"
-        )),
-        "dnf" => Some(format!("{prefix} sudo dnf upgrade -y {package}")),
-        "pacman" => Some(format!(
-            "{prefix} sudo pacman -S --needed --noconfirm {package}"
-        )),
-        "zypper" => Some(format!("{prefix} sudo zypper update -y {package}")),
-        "apk" => Some(format!(
-            "{prefix} sudo apk update; if ($LASTEXITCODE -eq 0) {{ {prefix} sudo apk upgrade {package} }}"
-        )),
-        _ => None,
-    }
+    let manager = wsl_manager(pkg_manager)?;
+    let update = format!("{} {package}", as_root(manager.commands.update_one));
+    Some(wsl_root_online(distro, &with_refresh(manager, update)))
 }
 
 fn wsl_package_remove(distro: &str, pkg_manager: &str, package: &str) -> Option<String> {
-    let prefix = format!("wsl.exe -d {} --", ps_single(distro));
-    match pkg_manager {
-        "apt" => Some(format!("{prefix} sudo apt remove -y {package}")),
-        "dnf" => Some(format!("{prefix} sudo dnf remove -y {package}")),
-        "pacman" => Some(format!("{prefix} sudo pacman -Rns --noconfirm {package}")),
-        "zypper" => Some(format!("{prefix} sudo zypper remove -y {package}")),
-        "apk" => Some(format!("{prefix} sudo apk del {package}")),
-        _ => None,
-    }
+    let manager = wsl_manager(pkg_manager)?;
+    Some(wsl_root(
+        distro,
+        &format!("{} {package}", as_root(manager.commands.remove)),
+    ))
 }
 
 fn wsl_aur_install(distro: &str, helper: &str, package: &str) -> String {
@@ -4094,10 +4434,7 @@ fn wsl_tool_actions(
         // cuando procede.
         return Vec::new();
     };
-    let label = match tool.label_key {
-        Some(key) => t.t(key, tool.label),
-        None => tool.label.to_string(),
-    };
+    let label = tool_label(tool.label_key, tool.label, t);
     let present = wsl_tool_present(distro, tool);
     let package_manager = distro.package_manager.as_deref().unwrap_or_default();
     let is_aur = source == "AUR";
@@ -4166,14 +4503,14 @@ fn wsl_tool_actions(
             .subgroup(subgroup)
             .subgroup_item(item)
             .installed(false)
-            .hint(hint.clone()),
+            .hint(hint),
         );
     } else {
         if let Some(command) = update_command {
             actions.push(
                 InstallAction::new(
                     format!("wsl-{}-{base_id}-update", safe_id(&distro.name)),
-                    format!("Actualizar {label} en {}", distro.name),
+                    format!("Actualizar {label} ({})", distro.name),
                     command,
                 )
                 .short(format!("Actualizar {label}"))
@@ -4182,15 +4519,14 @@ fn wsl_tool_actions(
                 .subgroup(subgroup)
                 .subgroup_item(item)
                 .verb("Actualizar")
-                .installed(true)
-                .hint(hint.clone()),
+                .installed(true),
             );
         }
         if let Some(command) = remove_command {
             actions.push(
                 InstallAction::new(
                     format!("wsl-{}-{base_id}-uninstall", safe_id(&distro.name)),
-                    format!("Desinstalar {label} de {}", distro.name),
+                    format!("Desinstalar {label} ({})", distro.name),
                     command,
                 )
                 .short(format!("Desinstalar {label}"))
@@ -4199,8 +4535,7 @@ fn wsl_tool_actions(
                 .subgroup(subgroup)
                 .subgroup_item(item)
                 .verb("Desinstalar")
-                .installed(true)
-                .hint(hint.clone()),
+                .installed(true),
             );
         }
         if let Some(verify) = tool.verify {
@@ -4215,9 +4550,8 @@ fn wsl_tool_actions(
                 .group(WSL_GROUP)
                 .subgroup(subgroup)
                 .subgroup_item(item)
-                .verb("Ver")
-                .installed(true)
-                .hint(hint),
+                .verb("Versión")
+                .installed(true),
             );
         }
     }
@@ -4227,6 +4561,15 @@ fn wsl_tool_actions(
         }
     }
     actions
+}
+
+/// Cómo se instala no viene a cuento al desinstalar.
+fn blesh_hint(action: InstallAction) -> InstallAction {
+    if action.id.ends_with("-uninstall") {
+        action
+    } else {
+        action.hint(BLESH_HINT)
+    }
 }
 
 /// ble.sh dentro de una distro: instalar si la sonda no encontró su marcador;
@@ -4245,7 +4588,7 @@ fn wsl_blesh_actions(distro: &crate::wsl_env::InstalledDistro) -> Vec<InstallAct
     );
     let mut actions = Vec::new();
     if present {
-        let update = format!("Actualizar ble.sh en {}", distro.name);
+        let update = format!("Actualizar ble.sh ({})", distro.name);
         actions.push(
             InstallAction::new(
                 format!("{id}-update"),
@@ -4256,7 +4599,7 @@ fn wsl_blesh_actions(distro: &crate::wsl_env::InstalledDistro) -> Vec<InstallAct
             .verb("Actualizar")
             .installed(true),
         );
-        let uninstall = format!("Desinstalar ble.sh de {}", distro.name);
+        let uninstall = format!("Desinstalar ble.sh ({})", distro.name);
         actions.push(
             InstallAction::new(
                 format!("{id}-uninstall"),
@@ -4268,7 +4611,7 @@ fn wsl_blesh_actions(distro: &crate::wsl_env::InstalledDistro) -> Vec<InstallAct
             .installed(true),
         );
     } else {
-        let install = format!("Instalar ble.sh en {}", distro.name);
+        let install = format!("Instalar ble.sh ({})", distro.name);
         actions.push(
             InstallAction::new(
                 id,
@@ -4282,12 +4625,11 @@ fn wsl_blesh_actions(distro: &crate::wsl_env::InstalledDistro) -> Vec<InstallAct
     actions
         .into_iter()
         .map(|action| {
-            action
+            blesh_hint(action)
                 .powershell()
                 .group(WSL_GROUP)
                 .subgroup(subgroup.clone())
                 .subgroup_item(BLESH_SUBGROUP)
-                .hint(BLESH_HINT)
                 .description(action_description("blesh").unwrap_or_default())
         })
         .collect()
@@ -4324,10 +4666,9 @@ fn linux_blesh_actions() -> Vec<InstallAction> {
     ]
     .into_iter()
     .map(|action| {
-        action
+        blesh_hint(action)
             .group(SHELL_ADDONS_GROUP)
             .subgroup(BLESH_SUBGROUP)
-            .hint(BLESH_HINT)
     })
     .collect()
 }
@@ -4350,15 +4691,84 @@ fn wsl_aur_bootstrap_action(
     .hint("Necesario para instalar paquetes que solo están en AUR dentro de esta distro.")
 }
 
+/// Instalar una distribución de las que ofrece Microsoft.
+fn wsl_distro_action(name: &str, friendly: &str, t: &Translator) -> InstallAction {
+    let shown = if friendly.is_empty() { name } else { friendly };
+    let install_label = t.tp(
+        "action.wslDistroInstall",
+        &[("distro", shown.to_string())],
+        "Instalar {distro}",
+    );
+    InstallAction::new(
+        format!("{WSL_DISTRO}{}", safe_id(name)),
+        &install_label,
+        wsl_distro_install_command(name),
+    )
+    .short(install_label)
+    .powershell()
+    .group(WSL_GROUP)
+    .subgroup("Distribuciones disponibles")
+    .installed(false)
+    .hint(t.tp(
+        "action.wslDistroInstall.hint",
+        &[("name", name.to_string())],
+        "Nombre WSL: {name}. Windows puede pedir reinicio o la creación del usuario Linux.",
+    ))
+    .description(super::descriptions::distro_description(name))
+}
+
+/// La distribución `slug` sin abrirla al acabar: abrirla pregunta el usuario y
+/// la contraseña de Linux, y en la cola nadie contesta. Los pide la primera
+/// pestaña que se abra en ella.
+pub(crate) fn wsl_distro_unattended(
+    slug: &str,
+    online: &[crate::wsl_env::OnlineDistro],
+    t: &Translator,
+) -> Option<InstallAction> {
+    let mut action = online
+        .iter()
+        .map(|distro| (distro.name.as_str(), distro.friendly_name.as_str()))
+        .chain(crate::wsl_env::FALLBACK_ONLINE.iter().copied())
+        .find(|(name, _)| safe_id(name) == slug)
+        .map(|(name, friendly)| wsl_distro_action(name, friendly, t))?;
+    action.command = action
+        .command
+        .replace("wsl.exe --install -d ", "wsl.exe --install --no-launch -d ");
+    Some(action)
+}
+
+/// Lo de WSL que ofrece el instalador, que no puede preguntar a WSL: las
+/// distribuciones y los programas de Linux, que van en las elegidas. ble.sh no
+/// está: es del usuario de la distribución, que aún no existe.
+pub fn wsl_installer_actions(t: &Translator) -> Vec<InstallAction> {
+    let distros = crate::wsl_env::FALLBACK_ONLINE.iter().map(|(name, friendly)| {
+        wsl_distro_action(name, friendly, t)
+            .subgroup_item(*friendly)
+            .subgroup_description("Cada una es un Linux completo dentro de Windows. Si WSL no está activado, se activa antes: Windows pide reiniciar y la instalación sigue al volver a abrir WTerminal.")
+    });
+    let tools = LINUX_TOOLS.iter().filter(|tool| tool.id != "pkg-bash").map(|tool| {
+        let label = tool_label(tool.label_key, tool.label, t);
+        let base = tool.id.strip_prefix("pkg-").unwrap_or(tool.id);
+        InstallAction::new(format!("{WSL_TOOL}{base}"), &label, "")
+            .group(WSL_GROUP)
+            .subgroup("Programas para las distribuciones elegidas")
+            .subgroup_description("Se instalan en cada distribución que marques arriba o, si no marcas ninguna, en la que ya tengas.")
+            .description(action_description(tool.id).unwrap_or_default())
+            .subgroup_item(label)
+            .installed(false)
+    });
+    distros.chain(tools).collect()
+}
+
 /// Todo WSL vive bajo un único apartado; dentro, cada bloque (la plataforma, el
 /// catálogo de distribuciones y cada distro instalada) es un subgrupo
 /// plegable. Antes cada bloque era un apartado de primer nivel y en un Windows
 /// con dos o tres distros el panel se convertía en una lista interminable de
 /// cabeceras "WSL · ...".
-fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
+pub(crate) fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
     let Some(wsl) = wsl.filter(|context| context.available) else {
         return vec![InstallAction::new(
-            "wsl-install-base",
+            WSL_BASE_ID,
             "Activar WSL",
             wsl_platform_install_command(),
         )
@@ -4430,33 +4840,7 @@ fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
         if installed_names.contains(&distro.name.to_lowercase()) {
             continue;
         }
-        let nombre = if distro.friendly_name.is_empty() {
-            &distro.name
-        } else {
-            &distro.friendly_name
-        };
-        let install_label = t.tp(
-            "action.wslDistroInstall",
-            &[("distro", nombre.to_string())],
-            "Instalar {distro}",
-        );
-        actions.push(
-            InstallAction::new(
-                format!("wsl-distro-{}", safe_id(&distro.name)),
-                &install_label,
-                wsl_distro_install_command(&distro.name),
-            )
-            .short(install_label)
-            .powershell()
-            .group(WSL_GROUP)
-            .subgroup("Distribuciones disponibles")
-            .installed(false)
-            .hint(t.tp(
-                "action.wslDistroInstall.hint",
-                &[("name", distro.name.clone())],
-                "Nombre WSL: {name}. Windows puede pedir reinicio o la creación del usuario Linux.",
-            )),
-        );
+        actions.push(wsl_distro_action(&distro.name, &distro.friendly_name, t));
     }
 
     for distro in &wsl.installed {
@@ -4495,10 +4879,7 @@ fn wsl_actions(wsl: Option<&WslContext>, t: &Translator) -> Vec<InstallAction> {
             // La distro es el subgrupo y la herramienta su hijo: antes cada
             // herramienta era el subgrupo y repetía siete tarjetas, una por
             // distro («Instalar Dart… dentro de Ubuntu», «… de Fedora»…).
-            let tool_item = match tool.label_key {
-                Some(key) => t.t(key, tool.label),
-                None => tool.label.to_string(),
-            };
+            let tool_item = tool_label(tool.label_key, tool.label, t);
             actions.extend(wsl_tool_actions(
                 distro, tool, &subgroup, &tool_item, aur_helper, t,
             ));
@@ -4782,7 +5163,7 @@ fn windows_actions(
     actions.extend(pyreadline3_actions());
     actions.push(elixir_otp_action("windows", None));
     actions.extend(ecosystem_actions("python", "npm", true));
-    actions.extend(ai_actions("windows", "python", "npm"));
+    actions.extend(ai_actions("windows", "python", "npm", t));
     actions.push(
         InstallAction::new(
             "psreadline-predictions",
@@ -4824,13 +5205,16 @@ fn windows_actions(
         InstallAction::new(
             "winget-upgrade",
             "Actualizar todo con winget",
-            WINGET_UPGRADE_ALL,
+            updates::winget_upgrade_all(crate::preferences::current().update_reinstall),
         )
         .powershell()
         .verb("Actualizar"),
     );
     // 15-12: un «Actualizar» por origen y uno con todos (`updates`).
-    actions.extend(updates::windows_update_actions());
+    actions.extend(updates::windows_update_actions(
+        &updates::skipped_sources(),
+        crate::preferences::current().update_reinstall,
+    ));
     actions.push(git_pull_projects_action(projects_folder));
     actions.extend(wsl_actions(wsl, t));
     actions
@@ -4869,6 +5253,7 @@ fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
         .powershell()
         .group(LANGUAGES_GROUP)
         .subgroup("MSYS2 UCRT64")
+        .subgroup_item("GCC · Fortran · GDB (MSYS2)")
         .check(Some(MSYS2_DETECT))
         .hint(
             "Instala MSYS2 desde WinGet y después GCC, GFortran y GDB desde el repositorio UCRT64. Si la primera actualización cambia el núcleo de MSYS2, la acción la repite sola.",
@@ -4882,6 +5267,7 @@ fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
         .powershell()
         .group(LANGUAGES_GROUP)
         .subgroup("MSYS2 UCRT64")
+        .subgroup_item("GCC · Fortran · GDB (MSYS2)")
         .verb("Actualizar")
         .requires(Some(MSYS2_DETECT)),
         InstallAction::new(
@@ -4893,6 +5279,7 @@ fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
         .powershell()
         .group(LANGUAGES_GROUP)
         .subgroup("MSYS2 UCRT64")
+        .subgroup_item("GCC · Fortran · GDB (MSYS2)")
         .verb("Desinstalar")
         .requires(Some(MSYS2_DETECT)),
         InstallAction::new(
@@ -4904,6 +5291,7 @@ fn windows_msys2_toolchain_actions() -> Vec<InstallAction> {
         .powershell()
         .group(LANGUAGES_GROUP)
         .subgroup("MSYS2 UCRT64")
+        .subgroup_item("GCC · Fortran · GDB (MSYS2)")
         .verb("Versión")
         .requires(Some(MSYS2_DETECT)),
     ]
@@ -4975,9 +5363,18 @@ fn windows_msys2_ocaml_actions() -> Vec<InstallAction> {
 /// Cabal, Stack y HLS en Windows mediante su script oficial de PowerShell.
 fn windows_haskell_actions() -> Vec<InstallAction> {
     // El `try`, como en `chocolatey_command`: una directiva por GPO no la rompe.
-    let install = "try { Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction Stop } catch { }; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([ScriptBlock]::Create((Invoke-WebRequest https://www.haskell.org/ghcup/sh/bootstrap-haskell.ps1 -UseBasicParsing))) -Interactive -DisableCurl";
-    let manager = "$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe'); $path = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $path) { $command = Get-Command ghcup.exe -ErrorAction SilentlyContinue; if ($command) { $path = $command.Source } }; if (-not $path) { throw 'GHCup no está instalado.' }; & $path upgrade; if ($LASTEXITCODE -ne 0) { throw 'GHCup no pudo actualizarse.' }";
-    let version = "$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghc.exe'), 'C:\\ghcup\\bin\\ghc.exe'); $path = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $path) { $command = Get-Command ghc.exe -ErrorAction SilentlyContinue; if ($command) { $path = $command.Source } }; if (-not $path) { throw 'GHC no está instalado.' }; & $path --version";
+    // 20-12-2026: `-InBash` hace que la última fase (la que instala GHC y
+    // Cabal) corra en esta misma consola. Sin él, el script la lanza en una
+    // ventana MinGW aparte que espera una tecla, y vuelve en seguida: la
+    // terminal daba la acción por acabada sin Cabal, y HLint, Ormolu y
+    // Fourmolu fallaban dejando ventanas abiertas («eso esta en otra ventana»).
+    // Con «Programas» en la carpeta propia (`WTERMINAL_PROGRAMS`), GHCup y la
+    // carpeta de Cabal van a `<programas>\Haskell.GHCup` en vez de `C:\ghcup`
+    // y `C:\cabal` (20-12, Romen: «y no bastaria con mover ghcup
+    // automaticamente a E?»: mejor instalarlo ahí desde el principio).
+    let install = "$wtGhcup = @{}; if ($env:WTERMINAL_PROGRAMS) { $wtGhcupRoot = Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup'; $wtGhcup = @{ InstallDir = $wtGhcupRoot; CabalDir = (Join-Path $wtGhcupRoot 'cabal') } }; try { Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction Stop } catch { }; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([ScriptBlock]::Create((Invoke-WebRequest https://www.haskell.org/ghcup/sh/bootstrap-haskell.ps1 -UseBasicParsing))) -Interactive -InBash -DisableCurl @wtGhcup";
+    let manager = "$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghcup.exe'), 'C:\\ghcup\\bin\\ghcup.exe', $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup\\ghcup\\bin\\ghcup.exe' })); $path = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $path) { $command = Get-Command ghcup.exe -ErrorAction SilentlyContinue; if ($command) { $path = $command.Source } }; if (-not $path) { throw 'GHCup no está instalado.' }; & $path upgrade; if ($LASTEXITCODE -ne 0) { throw 'GHCup no pudo actualizarse.' }";
+    let version = "$paths = @((Join-Path $env:USERPROFILE '.ghcup\\bin\\ghc.exe'), 'C:\\ghcup\\bin\\ghc.exe', $(if ($env:WTERMINAL_PROGRAMS) { Join-Path $env:WTERMINAL_PROGRAMS 'Haskell.GHCup\\ghcup\\bin\\ghc.exe' })); $path = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $path) { $command = Get-Command ghc.exe -ErrorAction SilentlyContinue; if ($command) { $path = $command.Source } }; if (-not $path) { throw 'GHC no está instalado.' }; & $path --version";
     vec![
         InstallAction::new("windows-ghcup", "Haskell · GHCup", install)
             .short("Instalar con GHCup (sitio oficial)")
@@ -5334,7 +5731,7 @@ fn mac_actions(projects_folder: &str, t: &Translator) -> Vec<InstallAction> {
     actions.push(python_pip_action("macos", None, "python3"));
     actions.push(elixir_otp_action("macos", None));
     actions.extend(ecosystem_actions("python3", "npm", false));
-    actions.extend(ai_actions("macos", "python3", "npm"));
+    actions.extend(ai_actions("macos", "python3", "npm", t));
     actions.push(
         InstallAction::new(
             "brew-update",
@@ -5343,7 +5740,12 @@ fn mac_actions(projects_folder: &str, t: &Translator) -> Vec<InstallAction> {
         )
         .verb("Actualizar"),
     );
-    actions.extend(updates::posix_update_actions("macos", None, None));
+    actions.extend(updates::posix_update_actions(
+        "macos",
+        None,
+        None,
+        &updates::skipped_sources(),
+    ));
     actions
 }
 
@@ -6004,27 +6406,30 @@ static LINUX_ADB_PKG: &[(&str, &str)] = &[("apt", "android-tools-adb"), ("dnf", 
 static LINUX_SSH_PKG: &[(&str, &str)] = &[("apt", "openssh-client"), ("dnf", "openssh-clients"), ("pacman", "openssh"), ("zypper", "openssh-clients"), ("apk", "openssh-client")];
 
 fn package_for(table: &[(&str, &'static str)], pkg_manager: &str) -> &'static str {
-    table
-        .iter()
-        .find(|(name, _)| *name == pkg_manager)
+    super::system_profile::name_keys(pkg_manager)
+        .into_iter()
+        .find_map(|key| table.iter().find(|(name, _)| *name == key))
         .map(|(_, package)| *package)
         .unwrap_or_default()
 }
 
-fn linux_actions(
-    pkg_manager: Option<&str>,
-    has_snap: bool,
-    has_flatpak: bool,
-    projects_folder: &str,
-    aur_helper: Option<&str>,
-    t: &Translator,
-) -> Vec<InstallAction> {
+fn linux_actions(context: &InstallContext, t: &Translator) -> Vec<InstallAction> {
+    let pkg_manager = context.pkg_manager.as_deref();
+    let has_snap = context.has_snap;
+    let has_flatpak = context.has_flatpak;
+    let projects_folder = context.projects_folder.as_str();
+    let aur_helper = context.aur_helper.as_deref();
+    let known_manager = pkg_manager.is_some_and(|name| linux_pkg_commands(name).is_some());
     // Un gestor desconocido (o ninguno) cae en apt: es el más extendido y sus
     // comandos son los que más probabilidades tienen de servir.
     let pm = pkg_manager
         .filter(|name| linux_pkg_commands(name).is_some())
         .unwrap_or("apt");
     let commands = linux_pkg_commands(pm).expect("apt siempre está en la tabla");
+    // Con la raíz de solo lectura, o sin gestor conocido, las herramientas
+    // van a Homebrew si está: instala en el usuario y no se pierde con la
+    // siguiente imagen del sistema. Lo que brew no tiene sigue con el gestor.
+    let user_store = context.has_brew && (context.read_only.is_some() || !known_manager);
 
     let mut actions = vec![git_pull_projects_posix_action(projects_folder)];
 
@@ -6048,6 +6453,11 @@ fn linux_actions(
             .chain(LINUX_VIEWERS.iter())
             .chain(FILE_MANAGER_TOOLS.iter())
             .flat_map(|tool| {
+                if user_store {
+                    if let Some(package) = tool.package_for("brew") {
+                        return tool_lifecycle_actions(tool, package, &BREW_COMMANDS, "brew", t);
+                    }
+                }
                 if pm == "pacman" {
                     if let Some(package) = tool.aur_package {
                         return aur_helper
@@ -6067,7 +6477,7 @@ fn linux_actions(
     actions.push(python_pip_action("linux", Some(pm), "python3"));
     actions.push(elixir_otp_action("linux", Some(pm)));
     actions.extend(ecosystem_actions("python3", "npm", false));
-    actions.extend(ai_actions("linux", "python3", "npm"));
+    actions.extend(ai_actions("linux", "python3", "npm", t));
 
     // En Linux "Compatibilidad Windows" es lo que en Windows es WSL: la forma
     // de ejecutar lo del otro sistema. PowerShell y Wine son dos herramientas
@@ -6327,8 +6737,89 @@ fn linux_actions(
         "linux",
         Some(commands),
         aur_helper,
+        &updates::skipped_sources(),
     ));
+    if context.has_brew {
+        actions.push(
+            InstallAction::new(
+                "brew-update",
+                "Actualizar paquetes (brew)",
+                BREW_COMMANDS.update,
+            )
+            .verb("Actualizar")
+            .requires(Some("brew")),
+        );
+    }
+    if let Some(read_only) = context.read_only {
+        apply_read_only(&mut actions, read_only, pm, commands, known_manager);
+    }
     actions
+}
+
+/// En un sistema de solo lectura cada acción del gestor del sistema dice lo
+/// que va a pasar; en NixOS sin gestor conocido no se ofrece el apt de
+/// respaldo, que ahí no existe.
+fn apply_read_only(
+    actions: &mut Vec<InstallAction>,
+    read_only: ReadOnlySystem,
+    pm: &str,
+    commands: &PkgCommands,
+    known_manager: bool,
+) {
+    let uses_system = |action: &InstallAction| {
+        [
+            commands.install,
+            commands.update,
+            commands.update_one,
+            commands.remove,
+        ]
+        .into_iter()
+        .chain(commands.remove_core)
+        .any(|prefix| action.command.contains(prefix))
+    };
+    if read_only == ReadOnlySystem::Nix && !known_manager {
+        actions.retain(|action| !uses_system(action));
+        actions.push(
+            InstallAction::new(
+                "nix-profile-list",
+                "Ver lo instalado en tu perfil de Nix",
+                "nix profile list || nix-env -q",
+            )
+            .short("Ver tu perfil de Nix")
+            .verb("Ver")
+            .requires(Some("nix"))
+            .hint(read_only_note(read_only, pm, false)),
+        );
+        return;
+    }
+    let image_based = super::system_profile::manager(pm).is_some_and(|manager| manager.image_based);
+    let note = read_only_note(read_only, pm, image_based);
+    for action in actions.iter_mut().filter(|action| uses_system(action)) {
+        action.hint = Some(match action.hint.take() {
+            Some(hint) => format!("{hint} {note}"),
+            None => note.clone(),
+        });
+    }
+}
+
+fn read_only_note(read_only: ReadOnlySystem, pm: &str, image_based: bool) -> String {
+    if image_based {
+        format!(
+            "Sistema de imagen: {pm} añade el paquete como una capa sobre la imagen y el \
+             cambio entra en el siguiente arranque. Para herramientas de tu usuario, Homebrew \
+             o un contenedor (toolbox, distrobox) no necesitan reiniciar."
+        )
+    } else if read_only == ReadOnlySystem::Nix {
+        "NixOS: el sistema se declara en su configuración (configuration.nix o un flake). \
+         Para probar una herramienta sin instalarla: nix-shell -p <paquete>."
+            .to_string()
+    } else {
+        format!(
+            "La raíz del sistema es de solo lectura: {pm} puede negarse a instalar o perder lo \
+             instalado con la siguiente actualización del sistema. Homebrew instala en tu \
+             usuario y no se ve afectado."
+        )
+    }
 }
 
 // ---- Ensamblado ----
@@ -6370,7 +6861,9 @@ fn describe_action(mut action: InstallAction) -> InstallAction {
             action.description = Some(description);
         }
     }
+    // La de un programa dentro del apartado no explica el apartado entero.
     if action.subgroup_description.is_none()
+        && action.subgroup_item.is_none()
         && action.group != FRAMEWORKS_GROUP
         && action.group != WSL_GROUP
     {
@@ -6432,29 +6925,53 @@ fn cargo_retry_with_newer_rust(mut action: InstallAction, windows: bool) -> Inst
     action
 }
 
+fn with_privilege(
+    mut action: InstallAction,
+    privilege: Option<super::system_profile::Privilege>,
+) -> InstallAction {
+    if let Some(command) = privilege
+        .and_then(|privilege| super::system_profile::apply_privilege(&action.command, privilege))
+    {
+        action.command = command;
+    }
+    action
+}
+
+/// Id de «Actualizar todo (todos los orígenes)».
+pub const UPGRADE_EVERYTHING_ID: &str = "upgrade-everything";
+
 pub fn get_install_actions(context: &InstallContext, t: &Translator) -> Vec<InstallAction> {
     let actions = match context.platform.as_str() {
         "windows" => windows_actions(context.wsl.as_ref(), &context.projects_folder, t),
         "macos" => mac_actions(&context.projects_folder, t),
-        _ => linux_actions(
-            context.pkg_manager.as_deref(),
-            context.has_snap,
-            context.has_flatpak,
-            &context.projects_folder,
-            context.aur_helper.as_deref(),
-            t,
-        ),
+        _ => linux_actions(context, t),
     };
     let windows = context.platform == "windows";
+    // El catálogo escribe `sudo`; en un Linux sin sudo (root, doas, run0,
+    // pkexec) se cambia por lo que haya.
+    let privilege = match context.platform.as_str() {
+        "windows" | "macos" => None,
+        _ => context.privilege,
+    };
     sort_by_group(
         actions
             .into_iter()
             .map(|action| cargo_retry_with_newer_rust(action, windows))
+            .map(|action| with_privilege(action, privilege))
             .map(default_group)
             .map(describe_action)
             .map(|action| if windows { mark_admin(action) } else { action })
             .collect(),
     )
+}
+
+/// Los programas del apartado «Shells» en Windows, sin los que solo elevan.
+#[cfg(all(test, windows))]
+pub(crate) fn windows_shells() -> impl Iterator<Item = &'static str> {
+    WINDOWS_TOOLS
+        .iter()
+        .filter(|tool| tool.group == SHELLS_GROUP && tool.cmd != "gsudo")
+        .map(|tool| tool.cmd)
 }
 
 #[cfg(test)]
@@ -6529,7 +7046,8 @@ mod tests {
         let other = actions
             .iter()
             .find(|action| {
-                action.command.contains("winget install --id") && action.id != "winget-virtualbox"
+                // «Actualizar todo» también sabe instalar: no es una de estas.
+                action.command.starts_with("$wtStart") && action.id != "winget-virtualbox"
             })
             .expect("otra instalación de WinGet")
             .command
@@ -6565,6 +7083,137 @@ mod tests {
             projects_folder: "C:\\Proyectos".to_string(),
             ..InstallContext::default()
         }
+    }
+
+    fn linux_con(pm: &str) -> InstallContext {
+        InstallContext {
+            pkg_manager: Some(pm.to_string()),
+            ..contexto("linux")
+        }
+    }
+
+    /// 21-12 (Romen: «piénsalo por stores, repos, permisos»): el catálogo
+    /// escribe sudo y se adapta a lo que tenga el sistema.
+    #[test]
+    fn los_permisos_se_adaptan_a_root_doas_y_run0() {
+        use crate::packages::system_profile::Privilege;
+        let git = |privilege| {
+            let context = InstallContext {
+                privilege,
+                ..linux_con("apt")
+            };
+            buscar(&get_install_actions(&context, &t()), "pkg-git")
+                .command
+                .clone()
+        };
+        assert_eq!(git(None), "sudo apt install -y git");
+        assert_eq!(git(Some(Privilege::Sudo)), "sudo apt install -y git");
+        assert_eq!(git(Some(Privilege::Root)), "apt install -y git");
+        assert_eq!(git(Some(Privilege::Doas)), "doas apt install -y git");
+        assert_eq!(git(Some(Privilege::Run0)), "run0 apt install -y git");
+        // macOS no se toca.
+        let mac = InstallContext {
+            privilege: Some(Privilege::Root),
+            ..contexto("macos")
+        };
+        assert!(get_install_actions(&mac, &t())
+            .iter()
+            .any(|action| action.command.contains("sudo ")));
+    }
+
+    #[test]
+    fn un_gestor_que_no_se_penso_para_el_catalogo_sirve_por_su_fila() {
+        let void = get_install_actions(&linux_con("xbps"), &t());
+        assert_eq!(
+            buscar(&void, "pkg-git").command,
+            "sudo xbps-install -Sy git"
+        );
+        assert_eq!(
+            buscar(&void, "pkg-update").command,
+            "sudo xbps-install -Syu"
+        );
+        // rpm-ostree lee los nombres de dnf.
+        let atomic = InstallContext {
+            read_only: Some(ReadOnlySystem::Ostree),
+            ..linux_con("rpm-ostree")
+        };
+        let actions = get_install_actions(&atomic, &t());
+        let java = buscar(&actions, "pkg-java");
+        assert_eq!(
+            java.command,
+            "sudo rpm-ostree install -y --idempotent java-latest-openjdk-devel"
+        );
+        assert!(java
+            .hint
+            .as_deref()
+            .unwrap_or_default()
+            .contains("siguiente arranque"));
+    }
+
+    #[test]
+    fn con_la_raiz_de_solo_lectura_y_homebrew_las_herramientas_van_a_brew() {
+        let steamos = InstallContext {
+            read_only: Some(ReadOnlySystem::ReadOnlyRoot),
+            has_brew: true,
+            ..linux_con("pacman")
+        };
+        let actions = get_install_actions(&steamos, &t());
+        assert_eq!(buscar(&actions, "pkg-node").command, "brew install node");
+        assert_eq!(
+            buscar(&actions, "pkg-kubectl").command,
+            "brew install kubernetes-cli"
+        );
+        assert!(actions.iter().any(|action| action.id == "brew-update"));
+        // Lo que brew no tiene sigue con el gestor, avisando.
+        let vlc = buscar(&actions, "viewer-media");
+        assert_eq!(vlc.command, "sudo pacman -S --noconfirm vlc");
+        assert!(vlc
+            .hint
+            .as_deref()
+            .unwrap_or_default()
+            .contains("solo lectura"));
+        // Sin Homebrew: el gestor, con el aviso.
+        let sin_brew = InstallContext {
+            has_brew: false,
+            ..steamos
+        };
+        let git = buscar(&get_install_actions(&sin_brew, &t()), "pkg-git").clone();
+        assert_eq!(git.command, "sudo pacman -S --noconfirm git");
+        assert!(git.hint.unwrap_or_default().contains("Homebrew"));
+        // Un Linux normal con Homebrew instalado sigue con su gestor.
+        let normal = InstallContext {
+            has_brew: true,
+            ..linux_con("apt")
+        };
+        assert_eq!(
+            buscar(&get_install_actions(&normal, &t()), "pkg-node").command,
+            "sudo apt install -y nodejs npm"
+        );
+    }
+
+    #[test]
+    fn en_nixos_no_se_ofrece_el_apt_de_respaldo() {
+        let nixos = InstallContext {
+            read_only: Some(ReadOnlySystem::Nix),
+            ..contexto("linux")
+        };
+        let actions = get_install_actions(&nixos, &t());
+        let apt: Vec<_> = actions
+            .iter()
+            .filter(|action| action.command.contains("apt "))
+            .map(|action| format!("{}: {}", action.id, action.command))
+            .collect();
+        assert!(apt.is_empty(), "{apt:#?}");
+        assert!(actions.iter().any(|action| action.id == "nix-profile-list"));
+        // Con Homebrew, las herramientas van a brew.
+        let con_brew = InstallContext {
+            has_brew: true,
+            ..nixos
+        };
+        assert_eq!(
+            buscar(&get_install_actions(&con_brew, &t()), "pkg-git").command,
+            "brew install git"
+        );
     }
 
     /// 06-12, suite destructiva: con el paquete de NSudo quitado, el NSudo que
@@ -6653,6 +7302,7 @@ mod tests {
             listing_error: false,
             previous_inventory: false,
             unrunnable: vec![],
+            host_files_hidden: false,
         }
     }
 
@@ -6858,6 +7508,14 @@ mod tests {
         assert!(ghcup
             .command
             .contains("www.haskell.org/ghcup/sh/bootstrap-haskell.ps1"));
+        // La última fase en esta consola: sin ventana aparte que espere tecla.
+        assert!(ghcup.command.contains(" -Interactive -InBash "));
+        // Con la carpeta propia, GHCup y Cabal van a `programas\Haskell.GHCup`.
+        assert!(ghcup
+            .command
+            .contains("InstallDir = $wtGhcupRoot; CabalDir ="));
+        assert!(ghcup.command.ends_with(" @wtGhcup"));
+        assert!(GHCUP_TOOLCHAIN_DETECT.contains("'Haskell.GHCup\\ghcup\\bin\\ghci.exe'"));
         assert_eq!(ghcup.check_cmd.as_deref(), Some(GHCUP_TOOLCHAIN_DETECT));
     }
 
@@ -7046,7 +7704,7 @@ mod tests {
             "composer global config --no-plugins allow-plugins.pestphp/pest-plugin true && ";
         assert_eq!(
             pest.command,
-            format!("{allow}composer global require pestphp/pest --with-all-dependencies")
+            format!("{allow}composer global require pestphp/pest phpunit/phpunit --with-all-dependencies")
         );
         assert_eq!(
             pest.check_cmd.as_deref(),
@@ -7054,7 +7712,7 @@ mod tests {
         );
         assert_eq!(
             buscar(&windows, "framework-pest-update").command,
-            format!("{allow}composer global update pestphp/pest --with-all-dependencies")
+            format!("{allow}composer global update pestphp/pest phpunit/phpunit --with-all-dependencies")
         );
         // Los demás no llevan permisos de plugins.
         assert_eq!(
@@ -7395,7 +8053,7 @@ mod tests {
         assert_eq!(bottles.subgroup.as_deref(), Some("Bottles"));
         assert_eq!(
             bottles.subgroup_description.as_deref(),
-            Some("Gestiona prefijos de Wine, runners y dependencias por aplicación.")
+            Some("Manages Wine prefixes, runners and dependencies per app.")
         );
         assert_eq!(bottles.verb.as_deref(), Some("Open"));
         assert_eq!(bottles.label, "Open Bottles");
@@ -7439,6 +8097,48 @@ mod tests {
             .any(|action| action.group == WINDOWS_COMPAT_GROUP));
     }
 
+    /// Los siete «Quita el editor con WinGet…» seguidos: lo que se repite en una
+    /// tarjeta sobra. Cada distribución por instalar es un programa distinto.
+    #[test]
+    fn ninguna_ayuda_se_repite_en_la_misma_tarjeta() {
+        for platform in ["windows", "linux", "macos"] {
+            let mut seen = std::collections::BTreeMap::new();
+            for action in get_install_actions(&contexto(platform), &t()) {
+                // Instalarlo y lo que pide tenerlo no salen a la vez.
+                let install = crate::commands_install::is_install_action(&action);
+                let (Some(card), Some(hint)) = (action.subgroup, action.hint) else {
+                    continue;
+                };
+                if action.id.starts_with("wsl-distro-") {
+                    continue;
+                }
+                let place = (action.group, card, action.subgroup_item, install, hint);
+                if let Some(other) = seen.insert(place.clone(), action.id.clone()) {
+                    panic!(
+                        "{platform}: {other} y {} dicen lo mismo en {place:?}",
+                        action.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// «Editores de código» se explicaba con lo que es Visual Studio Code.
+    #[test]
+    fn un_apartado_no_se_explica_con_uno_de_sus_programas() {
+        for platform in ["windows", "linux", "macos"] {
+            for action in get_install_actions(&contexto(platform), &t()) {
+                if action.subgroup_item.is_some() && action.description.is_some() {
+                    assert_ne!(
+                        action.subgroup_description, action.description,
+                        "{platform}: {}",
+                        action.id
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn cada_editor_conserva_su_nombre_dentro_del_submenu() {
         for platform in ["linux", "windows"] {
@@ -7450,7 +8150,9 @@ mod tests {
             assert!(!editors.is_empty(), "{platform}: no hay editores");
             // Instalar es la que lleva el nombre con «(código y texto)»;
             // actualizar y desinstalar lo nombran tras el verbo.
-            for editor in editors.into_iter().filter(|editor| editor.verb.is_none()) {
+            for editor in editors.into_iter().filter(|editor| {
+                !matches!(editor.verb.as_deref(), Some("Actualizar" | "Desinstalar"))
+            }) {
                 let short = editor.short_label.as_deref().unwrap_or_default();
                 assert_ne!(short, "Instalar con pacman", "{platform}: {}", editor.id);
                 assert_ne!(short, "Instalar con winget", "{platform}: {}", editor.id);
@@ -7950,6 +8652,14 @@ exit 0
                 "if \"%1\"==\"upgrade\" if \"%2\"==\"--all\" goto all",
                 "if \"%1\"==\"upgrade\" if \"%2\"==\"--id\" goto one",
                 "if \"%1\"==\"list\" goto list",
+                "if \"%1\"==\"upgrade\" goto table",
+                "exit /b 0",
+                ":table",
+                "echo Nombre    Id               Version        Disponible",
+                "echo --------------------------------------------------------",
+                "echo Prueba    WTerminal.Prueba 4.3.2          4.3.3",
+                "echo QuickLook QL-Win.QuickLook 4.5.0.0        4.6.0",
+                "echo 2 actualizaciones disponibles.",
                 "exit /b 0",
                 ":all",
                 "echo Nombre    Id               Version        Disponible",
@@ -7976,6 +8686,7 @@ exit 0
                 "if \"%FAKE_MODE%\"==\"ok\" exit /b 0",
                 "exit /b -1978335188",
                 ":one",
+                "if \"%3\"==\"QL-Win.QuickLook\" exit /b -1978335189",
                 "echo hecho>\"%~dp0%3.done\"",
                 "exit /b 0",
                 ":list",
@@ -8031,9 +8742,12 @@ exit 0
                 ])
                 .env("PATH", &path)
                 .env("FAKE_MODE", mode)
+                .env("WTERMINAL_PROGRAMS", dir.path().join("programas"))
                 .output()
                 .expect("Windows PowerShell");
             let read = |name: &str| std::fs::read_to_string(bin.join(name)).unwrap_or_default();
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(errors.trim().is_empty(), "{errors}");
             (
                 output.status.code(),
                 String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -8043,17 +8757,40 @@ exit 0
         };
         // Todo bien: ni reintento ni consultas de más.
         let (code, stdout, calls, gsudo) = run("ok");
-        assert_eq!(code, Some(0), "{stdout}");
+        assert_eq!(code, Some(0), "{stdout}{calls}");
         assert!(gsudo.is_empty(), "{gsudo}");
-        assert_eq!(calls.lines().count(), 1, "{calls}");
-        // 08-12, en un equipo real: QuickLook salía en la tabla y WinGet no
-        // lo intentaba («no se aplica a su sistema o requisitos»); se nombra,
-        // sin tocar el veredicto, y no se nombra lo que sí intentó.
+        assert_eq!(calls.lines().count(), 3, "{calls}");
+        assert!(!calls.contains("--location"), "{calls}");
+        // 27-12: lo que tiene su carpeta en la carpeta propia se actualiza en
+        // ella, antes que el resto (Deno, PHP y Racket se iban a C:).
+        let own = dir.path().join("programas").join("WTerminal.Prueba");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("helm.exe"), "x").unwrap();
+        let (code, stdout, calls, _) = run("ok");
+        assert_eq!(code, Some(0), "{stdout}");
+        let one = calls
+            .find("upgrade --id WTerminal.Prueba -e")
+            .unwrap_or_else(|| panic!("{calls}"));
+        assert!(one < calls.find("upgrade --all").unwrap(), "{calls}");
         assert!(
-            stdout.contains("no las aplica al actualizar todo: QL-Win.QuickLook."),
+            calls.contains(&format!("--location {}", own.display())),
+            "{calls}"
+        );
+        std::fs::remove_dir_all(&own).unwrap();
+        // 08-12, en un equipo real: QuickLook salía en la tabla y WinGet no
+        // lo intentaba («no se aplica a su sistema o requisitos»). Se pide por
+        // su Id, se dice el motivo y no se desinstala; lo que sí intentó, no.
+        assert!(calls.contains("upgrade --id QL-Win.QuickLook"), "{calls}");
+        assert!(
+            stdout.contains("QL-Win.QuickLook (de 4.5.0.0 a 4.6.0) no entra"),
             "{stdout}"
         );
-        assert!(!stdout.contains("todo: OpenAI.ChatGPT"), "{stdout}");
+        assert!(stdout.contains("no sirve para este equipo"), "{stdout}");
+        assert!(!calls.contains("uninstall"), "{calls}");
+        assert!(!stdout.contains("OpenAI.ChatGPT (de"), "{stdout}");
+        // El resumen dice qué cambió y de qué versión a cuál.
+        assert!(stdout.contains("Actualizados: 2, en 0 min"), "{stdout}");
+        assert!(stdout.contains("Helm.Helm: de 4.3.2 a 4.3.3"), "{stdout}");
         // Un fallo que no es de permisos no se eleva: sigue en error, pero
         // dice cuál y por qué (11-12: acababa en ✘ sin una palabra).
         let (code, stdout, _, gsudo) = run("other");
@@ -8088,9 +8825,10 @@ exit 0
         assert_eq!(code, Some(0), "{stdout}");
         assert!(!stdout.contains("Siguen sin actualizar"), "{stdout}");
         if crate::platform::is_process_elevated() {
-            // Ya elevado (CI): no hay nada que reintentar.
-            let (code, _, _, gsudo) = run("admin");
-            assert_eq!(code, Some(-1_978_335_188));
+            // Ya elevado (GitHub): no se reintenta, y lo que la lista sigue
+            // dando por pendiente queda en error.
+            let (code, stdout, _, gsudo) = run("deferred");
+            assert_eq!(code, Some(-1_978_335_188), "{stdout}");
             assert!(gsudo.is_empty(), "{gsudo}");
             return;
         }
@@ -8142,6 +8880,240 @@ exit 0
         assert!(!calls.contains("upgrade --id OpenAI.ChatGPT"), "{calls}");
     }
 
+    /// 29-12, en el equipo de Romen: OP Auto Clicker pasó de MSI a EXE y WinGet
+    /// solo decía «desinstale el paquete e instale la versión más reciente».
+    /// Se reinstala; sin la descarga no se toca nada y, si la nueva falla,
+    /// vuelve la anterior. Con WinGet simulado, cada final posible.
+    #[cfg(windows)]
+    #[test]
+    fn actualizar_todo_reinstala_lo_que_cambia_de_instalador_sin_dejarte_sin_el() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("winget.cmd"),
+            [
+                "@echo off",
+                "echo %*>>\"%~dp0calls.txt\"",
+                "if \"%1\"==\"upgrade\" if \"%2\"==\"--id\" goto one",
+                "if \"%1\"==\"upgrade\" goto table",
+                "if \"%1\"==\"download\" goto download",
+                "if \"%1\"==\"uninstall\" goto uninstall",
+                "if \"%1\"==\"install\" goto install",
+                "if \"%1\"==\"list\" if \"%FAKE_MODE%\"==\"quitado\" exit /b -1978335212",
+                "if \"%1\"==\"list\" echo Prueba %FAKE_ID% V4.0",
+                "exit /b 0",
+                ":table",
+                "echo Nombre          Id      Version Disponible",
+                "echo --------------------------------------------------------",
+                "echo OP Auto Clicker %FAKE_ID% V4.0    4.1",
+                "echo 1 actualizaciones disponibles.",
+                "exit /b 0",
+                ":one",
+                "if \"%FAKE_MODE%\"==\"aparte\" exit /b 0",
+                "if \"%FAKE_MODE%\"==\"fijado\" exit /b -1978335128",
+                "if \"%FAKE_MODE%\"==\"raro\" exit /b 7",
+                // Los WinGet anteriores a su código propio solo lo dicen.
+                "if \"%FAKE_MODE%\"==\"antiguo\" echo A newer version was found, but the install technology is different from the current version installed. Please uninstall the package and install the newer version.",
+                "if \"%FAKE_MODE%\"==\"antiguo\" exit /b -1978335189",
+                "exit /b -1978335090",
+                ":download",
+                "if \"%FAKE_MODE%\"==\"sinred\" exit /b 5",
+                "exit /b 0",
+                ":uninstall",
+                "if \"%FAKE_MODE%\"==\"noquita\" exit /b 6",
+                "if \"%FAKE_MODE%\"==\"quitado\" exit /b 3010",
+                "exit /b 0",
+                ":install",
+                "if \"%FAKE_MODE%\"==\"perdido\" exit /b 9",
+                "if \"%FAKE_MODE%\"==\"vuelve\" if not \"%5\"==\"--version\" exit /b 9",
+                "exit /b 0",
+                "",
+            ]
+            .join("\r\n"),
+        )
+        .unwrap();
+        let path = format!(
+            "{};{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = |mode: &str, id: &str, reinstall: bool| {
+            let _ = std::fs::remove_file(bin.join("calls.txt"));
+            let command = updates::winget_upgrade_all(reinstall);
+            let output = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("{command}; Write-Host ('LEFT=' + ($global:wtLeft -join ',')); exit $LASTEXITCODE"),
+                ])
+                .env("PATH", &path)
+                .env("FAKE_MODE", mode)
+                .env("FAKE_ID", id)
+                .env("WTERMINAL_PROGRAMS", dir.path().join("programas"))
+                .output()
+                .expect("Windows PowerShell");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(errors.trim().is_empty(), "{mode}: {errors}");
+            let calls = std::fs::read_to_string(bin.join("calls.txt")).unwrap_or_default();
+            // Solo las órdenes que cambian algo, en su orden.
+            let changes: Vec<String> = calls
+                .lines()
+                .filter(|line| {
+                    ["download", "uninstall", "install"]
+                        .iter()
+                        .any(|verb| line.starts_with(verb))
+                })
+                .map(|line| {
+                    let old = if line.contains("--version V4.0") {
+                        " V4.0"
+                    } else {
+                        ""
+                    };
+                    format!("{}{old}", line.split(' ').next().unwrap())
+                })
+                .collect();
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                changes.join(" > "),
+            )
+        };
+        const ID: &str = "OPAutoClicker.OPAutoClicker";
+        let kept = format!("LEFT={ID}");
+        let whole = "download > uninstall > install";
+        // (qué pasa, órdenes que cambian algo, código, qué queda, qué se dice)
+        for (mode, changes, code, left, says) in [
+            ("cambia", whole, 0, "LEFT=", "de V4.0 a 4.1 (reinstalado)"),
+            ("antiguo", whole, 0, "LEFT=", "de V4.0 a 4.1 (reinstalado)"),
+            // El desinstalador pide reiniciar, pero el programa ya no está.
+            ("quitado", whole, 0, "LEFT=", "de V4.0 a 4.1 (reinstalado)"),
+            ("aparte", "", 0, "LEFT=", "Actualizados: 1"),
+            (
+                "sinred",
+                "download",
+                0,
+                &kept,
+                "se queda la que tienes, sin tocar",
+            ),
+            (
+                "noquita",
+                "download > uninstall",
+                0,
+                &kept,
+                "no se instala la nueva",
+            ),
+            (
+                "vuelve",
+                "download > uninstall > install > install V4.0",
+                0,
+                &kept,
+                "Vuelves a tener la V4.0",
+            ),
+            (
+                "perdido",
+                "download > uninstall > install > install V4.0",
+                1,
+                &kept,
+                "se ha quedado sin instalar",
+            ),
+            ("fijado", "", 0, &kept, "se respeta"),
+            (
+                "raro",
+                "",
+                0,
+                &kept,
+                "Para reintentarlo: winget upgrade --id",
+            ),
+        ] {
+            let (got, stdout, did) = run(mode, ID, true);
+            assert_eq!(did, changes, "{mode}: {stdout}");
+            assert_eq!(got, Some(code), "{mode}: {stdout}");
+            assert!(
+                stdout.lines().any(|line| line.trim() == left),
+                "{mode}: {stdout}"
+            );
+            assert!(stdout.contains(says), "{mode}: {stdout}");
+        }
+        // Apagado en Ajustes, o si WTerminal lo está usando: solo las órdenes.
+        for (id, reinstall) in [(ID, false), ("Microsoft.PowerShell", true)] {
+            let (code, stdout, did) = run("cambia", id, reinstall);
+            assert_eq!((code, did.as_str()), (Some(0), ""), "{stdout}");
+            for order in ["uninstall", "install"] {
+                assert!(
+                    stdout.contains(&format!("  winget {order} --id {id} -e")),
+                    "{stdout}"
+                );
+            }
+        }
+    }
+
+    /// 27-12: Racket abría su desinstalador al actualizar y se quedaba
+    /// esperando. A lo que va a actualizarse y no dice cómo quitarse en
+    /// silencio se le escribe su orden; a lo demás no se le toca nada.
+    #[cfg(windows)]
+    #[test]
+    fn antes_de_actualizar_el_desinstalador_queda_en_silencio() {
+        let dir = tempfile::tempdir().unwrap();
+        let nsis = dir.path().join("Con espacios").join("Uninstall.exe");
+        std::fs::create_dir_all(nsis.parent().unwrap()).unwrap();
+        std::fs::write(&nsis, b"MZ....NullsoftInst....").unwrap();
+        let other = dir.path().join("otro.exe");
+        std::fs::write(&other, b"MZ").unwrap();
+        let tag = format!("WT{}", std::process::id());
+        let script = format!(
+            r#"$root = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'; $names = @('a', 'b', 'c', 'd') | ForEach-Object {{ "{tag}-$_" }};
+            try {{
+            foreach ($n in $names) {{ New-Item -Path "$root\$n" | Out-Null; Set-ItemProperty "$root\$n" DisplayName "$n programa de prueba"; Set-ItemProperty "$root\$n" UninstallString '"{nsis}"' }};
+            Set-ItemProperty "$root\{tag}-b" QuietUninstallString 'la suya'; Set-ItemProperty "$root\{tag}-c" UninstallString '"{other}"';
+            $wtRows = @('Nombre Id Version', '--------------------', '{tag}-a programa de prueba X.A 1 2', '{tag}-b programa de prueba X.B 1 2', '{tag}-c programa de prueba X.C 1 2', '', '{tag}-d programa de prueba X.D 1 2');
+            {prepare}
+            foreach ($n in $names) {{ Write-Output ("$n=" + (Get-ItemProperty "$root\$n").QuietUninstallString) }}
+            }} finally {{ foreach ($n in $names) {{ Remove-Item "$root\$n" -Recurse -ErrorAction SilentlyContinue }} }}"#,
+            nsis = nsis.display(),
+            other = other.display(),
+            prepare = winget_prepare!(),
+        );
+        let file = dir.path().join("prueba.ps1");
+        std::fs::write(&file, format!("\u{feff}{script}")).unwrap();
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&file)
+            .output()
+            .expect("Windows PowerShell");
+        let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        let line = |name: &str| {
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{tag}-{name}=")))
+                .unwrap_or_else(|| panic!("{stdout}\n{}", String::from_utf8_lossy(&output.stderr)))
+                .to_string()
+        };
+        assert_eq!(
+            line("a"),
+            format!(
+                "\"{}\" /S _?={}",
+                nsis.display(),
+                nsis.parent().unwrap().display()
+            )
+        );
+        assert_eq!(line("b"), "la suya");
+        assert_eq!(
+            line("c"),
+            "",
+            "no se sabe quitar en silencio: no se inventa"
+        );
+        assert_eq!(line("d"), "", "no está en la tabla: no se toca");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn los_comandos_de_virtualizacion_y_sus_scripts_elevados_tienen_sintaxis_powershell_valida() {
         let actions = get_install_actions(&contexto("windows"), &t());
@@ -8406,11 +9378,32 @@ exit 0
     fn las_gemas_se_instalan_sin_documentacion_y_la_sonda_sigue_viendo_el_paquete() {
         let actions = get_install_actions(&contexto("windows"), &t());
         let rails = buscar(&actions, "framework-rails");
-        assert_eq!(
-            rails.command,
-            "gem install --user-install --no-document rails"
-        );
+        assert!(rails
+            .command
+            .starts_with("gem install --user-install --no-document rails && powershell "));
+        // 20-12: su carpeta `bin` va al PATH del usuario.
+        assert!(rails.command.contains("ruby -e 'print Gem.user_dir'"));
+        assert!(!rails.command.contains('%'));
+        assert_eq!(rails.command.matches('"').count(), 2);
         assert_eq!(rails.check_cmd.as_deref(), Some("ecosystem:gem|gem|rails"));
+        // LuaRocks: el intérprete bien puesto y sus lanzadores en el PATH.
+        let busted = buscar(&actions, "framework-luarocks-busted");
+        assert!(busted.command.starts_with(LUAROCKS_INTERPRETER_FIX));
+        assert!(busted
+            .command
+            .contains("&& luarocks install busted && powershell "));
+        assert!(busted.command.contains("luarocks config deploy_bin_dir"));
+        assert!(!busted.command.contains('%'));
+        assert_eq!(
+            busted.check_cmd.as_deref(),
+            Some("ecosystem:luarocks|luarocks|busted")
+        );
+        assert_eq!(busted.requires_cmd.as_deref(), Some("luarocks"));
+        let linux = get_install_actions(&contexto("linux"), &t());
+        assert_eq!(
+            buscar(&linux, "framework-luarocks-busted").command,
+            "luarocks install busted"
+        );
     }
 
     #[test]
@@ -8694,7 +9687,7 @@ exit 0
         // El título de la tarjeta dice de qué distro es: comparten subgrupo.
         assert_eq!(
             install.short_label.as_deref(),
-            Some("Instalar ble.sh en Ubuntu")
+            Some("Instalar ble.sh (Ubuntu)")
         );
         assert!(install.description.is_some());
         assert!(!actions.iter().any(|a| a.id == "wsl-ubuntu-blesh-update"));
@@ -8762,7 +9755,7 @@ exit 0
     #[cfg(unix)]
     #[test]
     fn lo_previo_de_ble_sh_se_detiene_si_no_puede_instalar() {
-        let output = std::process::Command::new("sh")
+        let output = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!("{}echo SIGUE", blesh_prerequisites(Some("apt"))))
             .env("PATH", "/nonexistent")
@@ -8770,7 +9763,7 @@ exit 0
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("no hay sudo: instala como root curl tar xz-utils gawk procps"));
+            .contains("no hay sudo ni doas: instala como root curl tar xz-utils gawk procps"));
         assert!(!String::from_utf8_lossy(&output.stdout).contains("SIGUE"));
     }
 
@@ -8818,7 +9811,7 @@ exit 0
             .any(|a| a.id == "wsl-arch-zsh-autosuggestions-uninstall"));
         assert!(buscar(&actions, "wsl-arch-zsh-syntax-highlighting")
             .command
-            .contains("sudo pacman -S --noconfirm zsh-syntax-highlighting"));
+            .contains("pacman -S --noconfirm zsh-syntax-highlighting"));
         // En Linux se detectan por el mismo marcador que en WSL.
         let linux = get_install_actions(&contexto("linux"), &t());
         assert_eq!(
@@ -8879,17 +9872,42 @@ exit 0
 
     #[test]
     fn apt_refresca_indices_antes_de_instalar_y_solo_sigue_si_fue_bien() {
-        let command = wsl_package_install("Ubuntu", "apt", "git").unwrap();
-        assert!(command.contains("sudo apt update; if ($LASTEXITCODE -eq 0)"));
-        assert!(command.contains("sudo apt install -y git"));
-        // pacman no necesita ese refresco previo.
-        assert_eq!(
-            wsl_package_install("Arch", "pacman", "git").unwrap(),
-            "wsl.exe -d 'Arch' -- sudo pacman -S --noconfirm git"
+        // La orden del gestor va primero; detrás, el aviso de «sin Internet».
+        let starts = |command: Option<String>, expected: &str| {
+            let command = command.unwrap();
+            assert!(
+                command.starts_with(&format!("{expected} || {{ code=$?;")),
+                "{command}"
+            );
+            assert!(command.ends_with("exit $code; }'"), "{command}");
+            assert!(
+                !command.contains('"'),
+                "PowerShell 5.1 perdería las comillas dobles"
+            );
+        };
+        starts(
+            wsl_package_install("Ubuntu", "apt", "git"),
+            "wsl.exe -d 'Ubuntu' -u root --exec sh -c 'apt update && apt install -y git",
         );
-        assert_eq!(
-            wsl_package_install("Alpine", "apk", "git").unwrap(),
-            "wsl.exe -d 'Alpine' -- sudo apk add git"
+        // pacman no necesita ese refresco previo.
+        starts(
+            wsl_package_install("Arch", "pacman", "git"),
+            "wsl.exe -d 'Arch' -u root --exec sh -c 'pacman -S --noconfirm git",
+        );
+        starts(
+            wsl_package_install("Alpine", "apk", "git"),
+            "wsl.exe -d 'Alpine' -u root --exec sh -c 'apk update && apk add git",
+        );
+        // 21-12: un gestor de la tabla que no se pensó para WSL sirve igual,
+        // y uno de imagen (no existe dentro de WSL) no genera nada.
+        starts(
+            wsl_package_install("Void", "xbps", "git"),
+            "wsl.exe -d 'Void' -u root --exec sh -c 'xbps-install -Sy git",
+        );
+        assert!(wsl_package_install("Rara", "rpm-ostree", "git").is_none());
+        starts(
+            wsl_package_update("Ubuntu", "apt"),
+            "wsl.exe -d 'Ubuntu' -u root --exec sh -c 'apt update && apt upgrade -y",
         );
     }
 
@@ -9501,6 +10519,59 @@ exit 0
         }
     }
 
+    /// 25-12: WinGet solo trae elan, y `lean` terminaba en error sin una versión
+    /// elegida. Al quitarlo, sus versiones (3,6 GB cada una) quedaban atrás.
+    #[test]
+    fn lean_se_instala_con_una_version_y_se_quita_con_todas() {
+        let mut actions = get_install_actions(&contexto("windows"), &t());
+        let install = buscar(&actions, "winget-lean");
+        assert!(install.command.contains("--id Lean.Elan"));
+        assert!(install.command.ends_with(LEAN_TOOLCHAIN_SETUP));
+        assert!(LEAN_TOOLCHAIN_SETUP.starts_with("if ($LASTEXITCODE -eq 0)"));
+        assert!(LEAN_TOOLCHAIN_SETUP.contains("elan default stable"));
+        assert!(LEAN_TOOLCHAIN_SETUP.contains("$env:ELAN_HOME"));
+        let uninstall = buscar(&actions, "winget-lean-uninstall");
+        let versions = uninstall.command.find("elan toolchain uninstall").unwrap();
+        assert!(versions < uninstall.command.find("winget uninstall").unwrap());
+        // Las demás se quitan solo con WinGet.
+        actions.retain(|action| action.id != "winget-lean-uninstall");
+        assert!(!actions
+            .iter()
+            .any(|action| action.command.contains("elan toolchain uninstall")));
+    }
+
+    /// 25-12: `sml '@SMLversion'` abría el REPL, y las órdenes siguientes de esa
+    /// pestaña se escribían dentro de él.
+    #[test]
+    fn ver_la_version_de_standard_ml_no_deja_el_repl_abierto() {
+        let actions = get_install_actions(&contexto("windows"), &t());
+        assert_eq!(buscar(&actions, "winget-sml-version").command, "'' | sml");
+    }
+
+    #[test]
+    fn lo_que_ejecuta_archivos_y_esta_en_winget_se_puede_instalar() {
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for (program, id) in [
+            ("xonsh", "winget-xonsh"),
+            ("elvish", "winget-elvish"),
+            ("sml", "winget-sml"),
+            ("janet", "winget-janet"),
+            ("raku", "winget-raku"),
+            ("crystal", "winget-crystal"),
+            ("lean", "winget-lean"),
+            ("sclang", "winget-supercollider"),
+        ] {
+            assert!(installer_of(program, true).is_some(), "{program}");
+            for suffix in ["", "-update", "-uninstall", "-version"] {
+                let action = buscar(&actions, &format!("{id}{suffix}"));
+                assert!(!action.command.is_empty(), "{id}{suffix}");
+            }
+            assert!(action_description(id).is_some(), "{id}");
+        }
+        // El instalador que anuncia el manifiesto de Gforth ya no existe (404).
+        assert!(installer_of("gforth", true).is_none());
+    }
+
     #[test]
     fn go_install_nombra_el_ejecutable_sin_el_sufijo_de_version() {
         assert_eq!(
@@ -9875,6 +10946,30 @@ exit 0
     }
 
     #[test]
+    fn cada_programa_que_se_ofrece_tiene_su_accion_en_el_catalogo() {
+        let actions = get_install_actions(&contexto("windows"), &t());
+        for (program, _, id) in WINDOWS_PROVIDED {
+            // Cada programa, una vez y sin tapar a una herramienta de la tabla.
+            assert_eq!(
+                installer_of(program, true).map(|(_, id)| id),
+                Some(*id),
+                "{program}"
+            );
+            assert!(
+                !WINDOWS_TOOLS.iter().any(|tool| tool.cmd == *program),
+                "{program} ya está en WINDOWS_TOOLS"
+            );
+            buscar(&actions, id);
+        }
+        for tool in WINDOWS_TOOLS.iter().filter(|tool| !tool.cmd.is_empty()) {
+            let program = tool.cmd.trim_end_matches(".exe");
+            assert!(installer_of(program, true).is_some(), "{program}");
+        }
+        assert_eq!(installer_of("no-existe", true), None);
+        assert_eq!(installer_of("julia", false), Some(("Julia", "pkg-julia")));
+    }
+
+    #[test]
     fn elixir_comprueba_public_key_antes_de_ofrecer_herramientas_hex() {
         for platform in ["windows", "linux", "macos"] {
             let actions = get_install_actions(&contexto(platform), &t());
@@ -10213,6 +11308,74 @@ exit 0
         assert_eq!(buscar(&ingles, "winget-go").label, "Install Go (winget)");
     }
 
+    /// Las palabras que están en los textos en español y en ninguno en inglés
+    /// delatan lo que falta por traducir, como en el recorrido visual; aquí,
+    /// con los catálogos de los tres sistemas.
+    #[test]
+    fn en_ingles_ninguna_accion_se_queda_con_palabras_en_espanol() {
+        use std::collections::BTreeSet;
+        let catalog =
+            |text: &str| -> BTreeMap<String, String> { serde_json::from_str(text).unwrap() };
+        let words = |text: &str| -> Vec<String> {
+            text.to_lowercase()
+                .split(|c: char| !c.is_alphabetic())
+                .filter(|word| word.chars().count() >= 4)
+                .map(str::to_string)
+                .collect()
+        };
+        let es = catalog(include_str!("../../locales/es.json"));
+        let en = catalog(include_str!("../../locales/en.json"));
+        let english: BTreeSet<String> = (en.values().chain(ENGLISH_PHRASES.values()))
+            .flat_map(|text| words(text))
+            .collect();
+        let spanish: BTreeSet<String> = (es.values().chain(ENGLISH_PHRASES.keys()))
+            .flat_map(|text| words(text))
+            .filter(|word| !english.contains(word))
+            .collect();
+        let mut left = BTreeSet::new();
+        let full = InstalledDistro {
+            tools: LINUX_TOOLS
+                .iter()
+                .map(|tool| tool.cmd.to_string())
+                .collect(),
+            ..distro("Ubuntu", "apt")
+        };
+        let with_wsl = |installed| InstallContext {
+            wsl: Some(WslContext {
+                available: true,
+                installed: vec![installed],
+                online: vec![],
+            }),
+            ..contexto("windows")
+        };
+        for context in [
+            with_wsl(full),
+            with_wsl(distro("Debian", "apt")),
+            linux_con("apt"),
+            contexto("macos"),
+        ] {
+            for action in get_install_actions(&context, &Translator::new("en")) {
+                let action = action.translated("en");
+                let texts = [
+                    Some(action.label),
+                    action.short_label,
+                    action.verb,
+                    action.subgroup,
+                    action.subgroup_item,
+                    action.subgroup_description,
+                    action.hint,
+                    action.description,
+                    action.done,
+                ];
+                left.extend(texts.into_iter().flatten().filter(|text| {
+                    text.contains(['á', 'é', 'í', 'ó', 'ú', 'ñ', '¿', '¡'])
+                        || words(text).iter().any(|word| spanish.contains(word))
+                }));
+            }
+        }
+        assert!(left.is_empty(), "siguen en español: {left:#?}");
+    }
+
     #[test]
     fn ninguna_etiqueta_traducida_deja_un_parametro_sin_resolver() {
         for language in ["es", "en"] {
@@ -10243,6 +11406,136 @@ exit 0
         assert_eq!(adb.label, "Show connected ADB devices");
         assert_eq!(adb.verb.as_deref(), Some("View"));
         assert_eq!(adb.group_key, Some("group.android".to_string()));
+    }
+
+    /// «Volver a la PSReadLine de Windows» decía «Elimina la herramienta del
+    /// sistema»: la ayuda genérica tapaba la suya (26-12).
+    /// Con la interfaz en inglés, «No está instalado» o «se salta» salían en
+    /// español en la terminal: eran texto fijo dentro de la orden.
+    #[test]
+    fn lo_que_escriben_las_ordenes_tambien_se_traduce() {
+        let quotes = |text: &str| -> String {
+            text.chars()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        '\'' | '"' | '`' | ';' | '|' | '&' | '$' | '{' | '}' | '%'
+                    )
+                })
+                .collect()
+        };
+        for (spanish, english) in COMMAND_MESSAGES.iter() {
+            assert_eq!(
+                quotes(spanish),
+                quotes(english),
+                "cambia la orden: {spanish}"
+            );
+            assert_eq!(
+                spanish.starts_with(' '),
+                english.starts_with(' '),
+                "{spanish}"
+            );
+            assert_eq!(spanish.ends_with(' '), english.ends_with(' '), "{spanish}");
+        }
+        let leftover = regex::Regex::new(
+            r"(?i).{0,40}([áéíóúñ¿¡]|(^|[^\w./\\-])(el|los|las|con|para|del|se|que|esta|una|desde|cuando|codigo)([^\w./\\:-]|$)).{0,40}",
+        )
+        .unwrap();
+        let mut missing = std::collections::BTreeSet::new();
+        for platform in ["windows", "linux", "macos"] {
+            for action in get_install_actions(&contexto(platform), &Translator::new("en")) {
+                assert_eq!(
+                    action.translated("es").command,
+                    action.command,
+                    "{}",
+                    action.id
+                );
+                let command = action.translated("fr").command;
+                if let Some(text) = leftover.find(&command) {
+                    missing.insert(format!("{platform} {}: {}", action.id, text.as_str()));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "sin traducir en commands-en.json: {missing:#?}"
+        );
+    }
+
+    #[test]
+    fn cada_ayuda_es_la_suya_y_esta_traducida() {
+        let generic =
+            |language: &str| crate::i18n::translate(language, "action.uninstall.hint", &[], "");
+        let (generic_es, generic_en) = (generic("es"), generic("en"));
+        let mut missing = std::collections::BTreeSet::new();
+        for platform in ["windows", "linux", "macos"] {
+            let spanish = get_install_actions(&contexto(platform), &Translator::new("es"));
+            let english = get_install_actions(&contexto(platform), &Translator::new("en"));
+            for (es, en) in spanish.iter().zip(&english) {
+                let shown = (es.translated("es"), en.translated("en"));
+                for (name, own, es, en) in [
+                    ("hint", &es.hint, shown.0.hint, shown.1.hint),
+                    (
+                        "description",
+                        &es.description,
+                        shown.0.description,
+                        shown.1.description,
+                    ),
+                    (
+                        "label",
+                        &Some(es.label.clone()),
+                        Some(shown.0.label),
+                        Some(shown.1.label),
+                    ),
+                    (
+                        "shortLabel",
+                        &es.short_label,
+                        shown.0.short_label,
+                        shown.1.short_label,
+                    ),
+                    ("subgroup", &es.subgroup, shown.0.subgroup, shown.1.subgroup),
+                    (
+                        "subgroupDescription",
+                        &es.subgroup_description,
+                        shown.0.subgroup_description,
+                        shown.1.subgroup_description,
+                    ),
+                    (
+                        "subgroupItem",
+                        &es.subgroup_item,
+                        shown.0.subgroup_item,
+                        shown.1.subgroup_item,
+                    ),
+                ] {
+                    let Some(own) = own.as_ref().filter(|own| **own != generic_es) else {
+                        continue;
+                    };
+                    assert_ne!(
+                        es.as_deref(),
+                        Some(generic_es.as_str()),
+                        "{platform}: {own}"
+                    );
+                    let en = en.unwrap_or_default();
+                    // Palabras que solo salen si algo se ha quedado a medias.
+                    let leftover = en.split([' ', '(', ')', '.', ',']).any(|word| {
+                        [
+                            "de", "la", "el", "los", "las", "con", "para", "y", "del", "versión",
+                            "código", "descarga",
+                        ]
+                        .contains(&word.to_lowercase().as_str())
+                    });
+                    if leftover || en == generic_en {
+                        missing.insert(format!("{name} | {own} => {en}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{} textos sin traducir:\n{}",
+            missing.len(),
+            missing.into_iter().collect::<Vec<_>>().join("\n")
+        );
     }
 
     #[test]

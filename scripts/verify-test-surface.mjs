@@ -1,7 +1,8 @@
-import { accessSync, constants, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { docsCorpus } from './lib/docs.mjs';
+import { reportChecks } from './lib/check-count.mjs';
 
 // Contrato de mantenimiento de la batería de pruebas. Este script no arranca
 // la aplicación ni instala nada: comprueba que el smoke y los tests siguen
@@ -41,6 +42,7 @@ const requiredFiles = [
     'scripts/verify-e2e-report.mjs',
     'scripts/test-e2e-report.mjs',
     'scripts/test-e2e-url-matcher.mjs',
+    'scripts/test-e2e-free-port.mjs',
     'scripts/test-e2e-native-driver.mjs',
     'scripts/test-release-hash.mjs',
     'scripts/test-release-publish.mjs',
@@ -150,7 +152,7 @@ const panels = read('src/lib/panels.svelte.ts');
 const appCss = read('src/styles/app.css');
 for (const id of ['deps', 'projects', 'scripts', 'settings']) {
     check(`Toolbar tiene el panel ${id}`, toolbar.includes(`panels.toggle('${id}')`));
-    check(`App carga el panel ${id}`, app.includes(`load${id[0].toUpperCase()}${id.slice(1)}`));
+    check(`App carga el panel ${id}`, app.includes(`loadPanel("${id}")`));
     check(`Panel store declara ${id}`, panels.includes(`'${id}'`));
 }
 check('Panel store declara explorer', panels.includes("'explorer'"));
@@ -158,6 +160,17 @@ check('App monta el explorador', app.includes('<ExplorerSidebar />'));
 check('Panel común implementa cierre, Escape y foco', ['panels.close()', "event.key === 'Escape'", 'previousFocus'].every((marker) => read('src/components/Panel.svelte').includes(marker)));
 check('Panel común implementa acordeón exclusivo en los paneles', read('src/components/DependenciesPanel.svelte').includes('exclusiveAccordionGroups'));
 check('Biblioteca conserva ejecución directa de scripts', read('src/components/ScriptsPanel.svelte').includes('onclick={() => run(script, false)}'));
+check('Biblioteca, Explorador y «wterminal run» comparten tabla y orden de los tipos de archivo', (() => {
+    const rule = read('src-tauri/src/app/run_rule.rs');
+    const uses = (file) => read(file).split('#[cfg(test)]')[0];
+    return read('src-tauri/src/scripts/types.rs').includes('FILE_RUNNERS')
+        && read('src-tauri/src/scripts/types.rs').includes('fn cada_fila_de_la_tabla_esta_en_el_panel_y_se_ejecuta()')
+        && ['todo_lo_que_el_panel_deja_ejecutar_tiene_su_orden', 'como_administrador_se_ejecuta_de_verdad'].every((name) => rule.includes(`fn ${name}()`))
+        && read('package.json').includes('"test:elevation"')
+        && uses('src-tauri/src/app/panel_commands.rs').includes('RunRule::of')
+        && uses('src-tauri/src/app/external_open.rs').includes('RunRule::of')
+        && read('tests/e2e/suites.mjs').includes("id: 'library-types'");
+})());
 check('Biblioteca no empaqueta ni inyecta scripts operativos de LTerminal', (() => {
     const panelCommands = read('src-tauri/src/app/panel_commands.rs');
     const production = panelCommands.split('#[cfg(test)]')[0];
@@ -177,7 +190,7 @@ check('LTools es la única fuente de acciones fijadas en la Biblioteca', (() => 
     const settings = read('src/components/SettingsPanel.svelte');
     return scriptsPanel.includes('data-testid="scripts-ltools"')
         && !scriptsPanel.includes('data-testid="scripts-quick-operations"')
-        && !scriptsPanel.includes('app.preferences?.showQuickActions')
+        && !read('src/lib/types.ts').includes('showQuickActions')
         && !settings.includes('settings-show-quick-actions');
 })());
 check('La flecha de LTools se espeja como chevrón y no gira un glifo circular', (() => {
@@ -236,14 +249,14 @@ check('El comando antiguo de acciones rápidas queda como compatibilidad sin mut
         && parser.includes('quickActions')
         && terminal.includes('configureQuickActions')
         && terminal.includes('Uso heredado')
-        && !terminal.includes('savePreferences({ showQuickActions: next })');
+        && !terminal.includes('showQuickActions');
 })());
 check('Biblioteca conserva Acceso rápido global y traducido', ['scripts.quickAccess', 'const pinned = $derived((data?.pinned ?? []).filter(matches))'].every((marker) => read('src/components/ScriptsPanel.svelte').includes(marker)));
-check('Explorador contiene copiar, cortar, eliminar y pegar', ['explorer.copy', 'explorer.cut', 'explorer.trash', 'explorer.paste'].every((marker) => read('src/components/ExplorerSidebar.svelte').includes(marker)));
+check('Explorador contiene copiar, cortar, eliminar y pegar', ["'entry-copy'", "'entry-cut'", "'entry-trash'", "'entry-paste'"].every((marker) => read('src/components/ExplorerSidebar.svelte').includes(marker)));
 check('El menú contextual de la terminal abre Ajustes también en modo limpio', (() => {
     const terminal = read('src/components/TerminalPane.svelte');
     const smoke = read('tests/e2e/smoke.mjs');
-    return terminal.includes("runMenu('settings')")
+    return terminal.includes('onclick={() => runMenu(action)}') && read('src/lib/terminal-menu.ts').includes("'menu-settings': 'settings'")
         && terminal.includes("winslim:open-settings")
         && smoke.includes("terminalMenuText.includes(settingsLabel)");
 })());
@@ -252,7 +265,7 @@ check('Terminal reajusta xterm y conserva el banner en el mismo scrollback', ['R
 check('La nueva pestaña entra en la rejilla antes de montar su xterm',
     read('src/lib/appState.svelte.ts').includes('const createdId = await this.createTab(entorno, siguiente)')
         && read('src/lib/appState.svelte.ts').includes('this.panes = nextPanes.slice(0, siguiente)')
-        && read('src/lib/appState.svelte.ts').includes('async createTab(envId?: string, paneCount?: number): Promise<string | null>'));
+        && read('src/lib/appState.svelte.ts').includes('async createTab(envId?: string, paneCount?: number, cwd?: string | null): Promise<string | null>'));
 check('La creación de una casilla nueva solicita banner compacto al backend',
     read('src/lib/api.ts').includes('paneCount: paneCount ?? null')
         && read('src-tauri/src/app/commands.rs').includes('pane_count: Option<i64>')
@@ -457,7 +470,7 @@ check('Los botones de git de Proyectos nombran la operación y enseñan la orden
         && /push/.test(spanish['ghm.push']);
 })());
 check('Todos los paneles redimensionables responden al ancho del panel', [
-    read('src/components/SettingsPanel.svelte').includes('@container (max-width: 480px)'),
+    /\.tabs \{\s*display: flex;\s*flex-wrap: wrap;/u.test(read('src/components/SettingsPanel.svelte')),
     read('src/components/ScriptsPanel.svelte').includes('@container (max-width: 420px)'),
     read('src/components/ProjectsPanel.svelte').includes('@container (max-width: 360px)'),
     !read('src/components/ScriptsPanel.svelte').includes('@media (max-width: 420px)')
@@ -565,7 +578,7 @@ check('El banner se imprime como salida PTY normal',
         && terminalTabs.includes('Outbound::Data')
         && terminalTabs.includes('print_banner'));
 check('El resize solo ajusta xterm y no repinta automáticamente',
-    terminalPane.includes('api.resize(tabId, targetCols, rows, fullScreenApp)')
+    terminalPane.includes('api.resize(tabId, cols, rows, fullScreenApp)')
         && !terminalPane.includes('api.refreshBanner'));
 check('El resize conserva el anclaje al prompt al envolver líneas largas',
     terminalPane.includes('const wasAtBottom = bufferBeforeResize.viewportY')
@@ -588,7 +601,7 @@ check('Limpiar desde la paleta espera al final de la macro de cmd (banner y prom
     read('tests/e2e/smoke.mjs').includes("recordEvent('palette-clear-wait'")
         && read('tests/e2e/smoke.mjs').includes('(!clearReprintsBanner || banner)'));
 check('Los menús de idioma y de entornos caben en la ventana con cualquier tamaño de interfaz (scroll y vh/vw entre --ui-scale)',
-    read('src/components/Toolbar.svelte').includes('max-height: calc(100vh / var(--ui-scale, 1) - 40px - 6px - 10px)')
+    read('src/components/Toolbar.svelte').includes('max-height: calc(100vh / var(--ui-scale, 1) - var(--toolbar-size, 40px) - 6px - 10px)')
         && read('src/components/Toolbar.svelte').includes('max-height: min(calc(70vh / var(--ui-scale, 1)), 480px)')
         && read('tests/e2e/smoke.mjs').includes("recordEvent('ui-scale-menus'")
         && read('tests/e2e/smoke.mjs').includes("['idioma', '.lang-btn', '.lang-menu', '.lang-backdrop']"));
@@ -628,15 +641,42 @@ check('Mi GitHub completo: Actions (artefactos, workflows con entradas, secretos
         && /textarea\.masked\s*\{\s*-webkit-text-security: disc;/.test(read('src/components/GithubAdmin.svelte'))
         && read('tests/e2e/smoke.mjs').includes("'El valor del secreto apareció en los argumentos de gh'")
         && read('tests/e2e/smoke.mjs').includes('mi-github-gestionar-vista-grande'));
-check('Instalador modular: plantilla propia con página de componentes, first-run.json, desinstalador con la carpeta propia y su tamaño, y 15 idiomas',
-    read('src-tauri/windows/installer/installer.nsi').includes('Page custom WtComponentsPage WtComponentsLeave')
-        && read('src-tauri/windows/installer/installer.nsi').includes('--wterminal-uninstall-report')
+check('Instalador modular: páginas de componentes al instalar y al desinstalar, first-run.json con ajustes y programas, y 15 idiomas',
+    read('src-tauri/windows/installer/installer.nsi').includes('!insertmacro MUI_PAGE_COMPONENTS')
+        && read('src-tauri/windows/installer/installer.nsi').includes('!insertmacro MUI_UNPAGE_COMPONENTS')
+        // Las secciones de la plantilla no salen en la página, ni textos en inglés de NSIS.
+        && read('src-tauri/windows/installer/installer.nsi').includes('Section "-un.WTerminal"')
+        && !read('src-tauri/windows/installer/installer.nsi').includes('${GetSize}')
+        && ['EarlyChecks', 'WebView2', 'Install'].every((name) => read('src-tauri/windows/installer/installer.nsi').includes(`Section "-${name}"`))
         && read('src-tauri/windows/installer/hooks.nsh').includes('FileOpen $0 "$INSTDIR\\first-run.json" w')
-        && read('src-tauri/windows/installer/hooks.nsh').includes('!insertmacro WT_STRINGS HINDI')
+        && read('src-tauri/windows/installer/strings.nsh').includes('LangString wtProgramsIntro ${LANG_HINDI}')
+        // Cada opción explica qué hace: la de integración a la vista y las demás al señalarlas.
+        && read('src-tauri/windows/installer/installer.nsi').includes('Page custom WtIntegrationPage')
+        && read('src-tauri/windows/installer/hooks.nsh').includes('!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN')
+        && ['settings', 'programs'].every((list) => read(`src-tauri/windows/installer/${list}.nsh`).split('\n')
+            .filter((line) => /^ {2}!insertmacro \$\{(?:DO|OPEN|CHOICE)\} .*"/u.test(line))
+            .every((line) => /" "[^"]/u.test(line)))
+        // 25-12: sin abrir WTerminal no hay ajustes ni integración, y se avisa.
+        && read('src-tauri/windows/installer/installer.nsi').includes('!define MUI_PAGE_CUSTOMFUNCTION_SHOW WtFinishShow')
+        && (read('src-tauri/windows/installer/strings.nsh').match(/LangString wtFinishNote /gu) ?? []).length === 15
         && read('src-tauri/tauri.windows.installer.conf.json').includes('"template": "windows/installer/installer.nsi"')
         && read('src-tauri/tauri.windows.installer.conf.json').includes('"Hindi": "windows/installer/Hindi.nsh"')
         && read('src-tauri/src/platform/first_run.rs').includes('fn el_informe_solo_ofrece_borrar_una_carpeta_propia_de_wterminal()')
-        && read('src-tauri/src/lib.rs').includes('platform::first_run::apply();'));
+        && read('src-tauri/src/platform/first_run.rs').includes('fn el_instalador_ofrece_todo_el_catalogo()')
+        && read('src-tauri/src/platform/first_run.rs').includes('fn los_ajustes_del_instalador_existen_y_salen_como_de_fabrica()')
+        && read('src-tauri/src/platform/first_run.rs').includes('fn el_desinstalador_ofrece_los_programas_de_la_carpeta_propia_que_sabe_quitar()')
+        && read('src-tauri/src/platform/first_run.rs').includes('fn de_los_ajustes_del_instalador_solo_se_guarda_lo_que_cambia()')
+        && read('src/App.svelte').includes('installQueue.start(programs')
+        && read('src-tauri/src/lib.rs').includes('platform::first_run::pending();'));
+{
+    // Los números que dan la guía, el README y el informe son los de las listas.
+    const settings = (read('src-tauri/windows/installer/settings.nsh').match(/^ {2}!insertmacro \$\{(?:DO\} "[^"]*"|CHOICE\}) \w+ "/gmu) ?? []).length;
+    const programs = (read('src-tauri/windows/installer/programs.nsh').match(/^ {2}!insertmacro \$\{DO\} /gmu) ?? []).length;
+    check(`La documentación dice cuánto ofrece el instalador (${settings} ajustes y ${programs} programas)`,
+        ['documentacion/uso/instalacion/instalador-modular.md', 'documentacion/uso/instalacion/README.md', 'documentacion/arquitectura/diagramas/instalador-y-desinstalador.md']
+            .every((file) => read(file).includes(`${settings} ajustes`) && read(file).includes(`${programs} programas`))
+            && read('README.md').includes(`${programs} programas`));
+}
 // Revisión del 09-11 (C17, C21, C31-C36): «Borrar la carpeta propia» nunca
 // hace RmDir /r de la raíz, solo de las subcarpetas que el informe da por
 // borrables y con los nombres fijos de first_run::STORE_SUBDIRS; nunca una raíz
@@ -650,18 +690,19 @@ check('Instalador modular: plantilla propia con página de componentes, first-ru
     const subdirs = [...(firstRun.match(/pub const STORE_SUBDIRS[\s\S]*?\n\];/)?.[0] ?? '').matchAll(/\(Category::\w+, "([^"]+)"\)/g)].map((match) => match[1]);
     check('El desinstalador borra la carpeta propia por subcarpetas, respeta la carpeta propia al borrar los datos y olvida first-run',
         subdirs.length === 10
-            && subdirs.every((name) => hooks.includes(`!insertmacro WT_DELETE_STORE_DIR "${name}"`))
+            && subdirs.every((name) => hooks.includes(`!insertmacro \${DO} "${name}"`))
             && !hooks.includes('RmDir /r "$WtStorePath"')
             && hooks.includes('RmDir /r "$WtStorePath\\${NAME}"')
             && hooks.includes('ReadINIStr $0 "${WT_REPORT}" "delete" "${NAME}"')
             && hooks.includes('${AndIf} $1 != $WtDataKeep')
             && hooks.includes('Delete "$INSTDIR\\first-run.json"')
-            && hooks.includes('LangString wtStoreKept ${LANG_${LANG}} "${KEPT}"')
+            // Lo no marcado se queda: borrar pide la casilla o que esté vacía.
+            && hooks.includes('${AndIfNot} ${SectionIsSelected} ${WtUn_${NAME}}')
             && template.includes('!define WT_REPORT "$PLUGINSDIR\\wterminal-uninstall-report.ini"')
-            && template.includes('--wterminal-uninstall-report "${WT_REPORT}"')
-            && template.includes('ReadINIStr $WtDataKeep "${WT_REPORT}" "data" "keep"')
-            && template.includes('$(wtStoreKept): $WtStoreKept')
-            && template.indexOf('Var WtDataKeep') < template.indexOf('Section Uninstall')
+            && hooks.includes('--wterminal-uninstall-report "${WT_REPORT}"')
+            && hooks.includes('ReadINIStr $WtDataKeep "${WT_REPORT}" "data" "keep"')
+            && hooks.includes('$(wtStoreKept): $0')
+            && template.indexOf('Var WtDataKeep') < template.indexOf('Section "-un.WTerminal"')
             && firstRun.includes('real_path(root).parent().is_none()')
             && firstRun.includes('fn la_marca_no_basta_en_una_carpeta_con_otras_cosas_ni_en_una_raiz()')
             && firstRun.includes('fn solo_se_borra_lo_que_se_recupera_y_nunca_lo_que_hay_que_conservar()')
@@ -671,11 +712,11 @@ check('Instalador modular: plantilla propia con página de componentes, first-ru
 }
 // Tauri copia los customLanguageFiles añadiendo su propio BOM: con otro en el
 // original, makensis lee «﻿;» como orden (09-11: «Invalid command»).
-check('Los idiomas propios del instalador van sin BOM (Tauri pone el suyo al copiarlos)',
-    ['Polish', 'Romanian', 'Hindi'].every((name) => !read(`src-tauri/windows/installer/${name}.nsh`).startsWith('﻿')));
+check('Los idiomas propios del instalador van sin BOM (Tauri pone el suyo al copiarlos) y con todas sus cadenas',
+    ['German', 'Polish', 'Romanian', 'Hindi'].every((name) => { const text = read(`src-tauri/windows/installer/${name}.nsh`); return !text.startsWith('\uFEFF') && [...read('src-tauri/windows/installer/Polish.nsh').matchAll(/^LangString (\S+)/gmu)].every(([line]) => text.includes(`\n${line} `)); }));
 check('La integración Windows registra y consume rutas de archivos',
-    windowsIntegration.includes('Software\\Classes\\*\\shell\\WTerminal')
-        && windowsIntegration.includes('--open-path')
+    read('src-tauri/src/platform/explorer_menus.rs').includes('Software\\Classes\\*\\shell\\WTerminal')
+        && read('src-tauri/src/platform/explorer_menus.rs').includes('fn cada_orden_la_entiende_el_contrato_y_abre_en_su_carpeta()')
         && read('src-tauri/src/app/open_contract.rs').includes('"--open-path"')
         && read('src-tauri/src/lib.rs').includes('app::open_contract::parse_cli('));
 // 11-12: la integración de la terminal con Windows y su contrato público
@@ -710,6 +751,10 @@ check('La integración Windows registra y consume rutas de archivos',
         && external.includes('crate::platform::run_elevated(&exe, &args, &directory)')
         && external.includes('if automated() && std::env::var_os(control_pipe::PIPE_ENV).is_none() {')
         && external.includes('pub const EXTERNAL_OPEN_EVENT: &str = "external-open";'));
+    check('Varias WTerminal en el mismo instante se abren por turnos: WebView2 es común y una podía quedarse sin enseñar la ventana',
+        read('src-tauri/src/lib.rs').includes('app::external_open::dispatch_in_turn(cli)')
+        && read('src-tauri/src/app/startup.rs').includes('fn dos_ventanas_se_abren_por_turnos()')
+        && read('tests/e2e/smoke.mjs').includes('await exerciseSimultaneousStarts()'));
     check('La terminal recibe consolas traspasadas (handoff) con la señal de tamaño de ConPTY, probado con una pseudoconsola de verdad',
         handoff.includes('pub const PTY_SIGNAL_RESIZE_WINDOW: u16 = 8;')
         && handoff.includes('startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;')
@@ -717,13 +762,49 @@ check('La integración Windows registra y consume rutas de archivos',
         && pty.includes('Adopted {') && pty.includes('pub fn adopt<E, X>(')
         && tabs.includes('pub fn create_adopted_tab(')
         && read('tests/e2e/smoke.mjs').includes("'handoff-launch', '--title', 'Traspaso E2E'"));
-    check('Explorador, buscador y scripts: cada verbo por separado, escudo en administrador y limpieza al desinstalar',
-        extras.includes('pub const SCRIPT_EXTENSIONS: &[&str] = &["bat", "cmd", "ps1", "py", "sh", "mysh"];')
-        && extras.includes('Software\\Classes\\SystemFileAssociations\\.{ext}\\shell\\{verb}')
-        && extras.includes('key.set_value("HasLUAShield", &"")')
+    const menus = read('src-tauri/src/platform/explorer_menus.rs');
+    const scripts = read('src-tauri/src/platform/script_associations.rs');
+    const legacy = read('src-tauri/src/platform/windows_shell_legacy.rs');
+    const defaultTerminal = read('src-tauri/src/platform/default_terminal.rs');
+    const runnerTests = read('src-tauri/src/scripts/runners/tests.rs');
+    const shellTests = read('src-tauri/src/platform/shell_probe/tests.rs');
+    check('Las extensiones del Explorador son las de la tabla de lo que se sabe ejecutar, cada una con su ejemplo y su orden en cada shell',
+        scripts.includes('use crate::scripts::runners::{runner_for, Group, FILE_RUNNERS};')
+        && !extras.includes('SCRIPT_EXTENSIONS')
+        && ['cada_fila_tiene_su_ejemplo', 'cada_fila_da_una_orden_en_cada_shell', 'cada_grupo_tiene_nombre_y_alguna_extension', 'lo_que_falta_se_ofrece_instalar_con_el_catalogo', 'cada_tipo_se_ejecuta_de_verdad'].every((name) => runnerTests.includes(`fn ${name}()`))
+        && read('package.json').includes('"test:runners"'));
+    check('Explorador, buscador y scripts: cada verbo por separado, sin tocar lo de otras aplicaciones, escudo en administrador y limpieza al desinstalar',
+        scripts.includes('Software\\Classes\\SystemFileAssociations\\.{ext}\\shell\\{verb}')
+        && ['el_doble_clic_se_propone_sin_tocar_el_programa_que_ya_lo_abre', 'encender_y_apagar_deja_el_registro_como_estaba', 'lo_de_una_copia_que_ya_no_existe_pasa_a_esta', 'al_desinstalar_una_copia_se_queda_lo_de_la_otra_que_existe'].every((name) => scripts.includes(`fn ${name}()`))
+        && ['cada_parte_se_enciende_y_se_apaga_sin_dejar_nada', 'lo_que_el_usuario_quito_a_mano_no_vuelve', 'al_desinstalar_se_va_lo_de_esta_copia_y_lo_de_las_que_no_existen'].every((name) => menus.includes(`fn ${name}()`))
+        && menus.includes('"HasLUAShield"')
         && extras.includes('pub const SEARCH_SHORTCUT: &str = "WTerminal.lnk";')
-        && read('src-tauri/src/platform/windows_integration.rs').includes('super::windows_shell_extras::uninstall_cleanup();')
+        && extras.includes('fn la_primera_vez_se_enciende_todo_y_al_desinstalar_no_queda_nada()')
+        && read('src-tauri/src/platform/mod.rs').includes('windows_integration::uninstall_cleanup()')
         && read('src/components/WindowsIntegrationSettings.svelte').includes('settings-integration-assoc-'));
+    {
+        const table = read('src-tauri/src/scripts/runners.rs').match(/pub static FILE_RUNNERS[\s\S]*?\n\];/u)?.[0] ?? '';
+        const known = [...table.matchAll(/\b(?:launcher|command|build)\("(\w+)"/gu)].map((match) => match[1]).sort();
+        const page = read('documentacion/sistema/integracion-con-windows/explorador-buscador-y-asociaciones.md');
+        const listed = [...(page.match(/\| Grupo \| Extensiones \|[\s\S]*?\n\n/u)?.[0] ?? '').matchAll(/`\.(\w+)`/gu)].map((match) => match[1]).sort();
+        check('La documentación lista las extensiones de la tabla, ni una más ni una menos',
+            known.length > 100 && JSON.stringify(known) === JSON.stringify(listed) && page.includes(`Son ${known.length};`));
+    }
+    check('La terminal predeterminada se prueba de verdad en el E2E y el registro vuelve a como estaba',
+        read('tests/e2e/smoke.mjs').includes('async function exerciseDefaultTerminal()')
+        && read('tests/e2e/smoke.mjs').includes('await restoreDefaultTerminal();')
+        && read('scripts/test-installer.mjs').includes("step('Registro del usuario sin restos de la integración'"));
+    check('Ninguna versión escribe la elección del usuario (UserChoice), y lo que tocaban las anteriores vuelve a su sitio',
+        !existsSync(new URL('../src-tauri/src/platform/user_choice_hash.rs', import.meta.url))
+        && legacy.includes('fn deshacer_deja_los_tipos_de_archivo_de_los_demas_como_estaban()')
+        && legacy.includes('fn la_eleccion_que_hizo_el_usuario_despues_no_se_toca()')
+        && legacy.includes('fn al_actualizar_queda_encendido_lo_mismo_sin_tocar_a_los_demas()'));
+    check('La terminal predeterminada se enciende, se repara y se quita devolviendo lo que había',
+        ['encenderla_y_apagarla_deja_todo_como_estaba', 'si_despues_se_eligio_otra_terminal_se_queda_esa', 'se_repara_lo_que_borro_un_antivirus', 'al_desinstalar_no_queda_nada_de_esta_copia', 'el_registro_lleva_servidor_proxy_y_las_cinco_interfaces'].every((name) => defaultTerminal.includes(`fn ${name}()`)));
+    check('La integración se prueba en el Explorador de verdad, extensión a extensión, y la build no sigue si falla',
+        ['cada_extension_tiene_su_entrada_y_sale_en_abrir_con', 'un_archivo_llega_entero_desde_el_menu_abrir_con_y_doble_clic', 'las_carpetas_y_los_discos_se_abren_en_su_sitio', 'la_extension_de_otra_aplicacion_la_decide_el_usuario', 'los_bat_y_cmd_se_siguen_ejecutando_sin_preguntar', 'sin_su_ejecutable_lo_de_los_demas_sigue_funcionando', 'al_quitarla_el_explorador_queda_como_estaba'].every((name) => shellTests.includes(`fn ${name}()`))
+        && read('package.json').includes('"test:windows-shell": "node scripts/test-windows-shell.mjs"')
+        && read('windows/build-stages.ps1').includes('scripts/test-windows-shell.mjs'));
     check('El perfil .ps1 propio de WTerminal es la vía de integración con PowerShell',
         programs.includes('pub const PS_INTEGRATION_ID: &str = "wterminalIntegration";')
         && programs.includes('("powershell", PS_INTEGRATION_ID, "true"),')
@@ -736,6 +817,114 @@ check('La integración Windows registra y consume rutas de archivos',
 }
 
 const smoke = read('tests/e2e/smoke.mjs');
+
+// 20-12: lo nuevo de este día, con su prueba (Romen: «añadir o mejorar tests
+// de las funciones, ajustes y popups nuevos»).
+{
+    const dialog = read('src/components/MissingToolDialog.svelte');
+    const state = read('src/lib/appState.svelte.ts');
+    const appShell20 = read('src/App.svelte');
+    check('El popup de herramienta que falta tiene Sí, No, Más tarde y No volver a mostrar, y el E2E de avisos pulsa los tres que no instalan',
+        ['missing-tool-yes', 'missing-tool-no', 'missing-tool-later', 'missing-tool-never-dialog'].every((id) => dialog.includes(`data-testid="${id}"`))
+            && dialog.includes('api.runInstallAction(')
+            && state.includes('offerToolInstall(suggestion: ToolSuggestion')
+            && appShell20.includes("kind === 'missingTool' || kind === 'missingToolUnasked'")
+            && smoke.includes("results.push({ id: 'missing-tool-dialog', no: true, later: true, never: true });"));
+    check('Tras una instalación lanzada desde la app se vuelve a detectar la herramienta y los entornos',
+        state.includes('noteCommandFinished(tabId: string, exitCode')
+            && state.includes('redetectAfterInstall(')
+            && state.includes('autoDetectAfterInstall === false')
+            && read('src/components/TerminalPane.svelte').includes('app.noteCommandFinished(tabId, record.exitCode);')
+            && read('src/lib/api.ts').includes('INSTALL_STARTED_EVENT')
+            && /^autoDetectAfterInstall = true$/mu.test(read('src-tauri/default_settings.toml')));
+    check('El recorrido de Ajustes cambia, comprueba y restaura cada ajuste y deja todo como estaba',
+        smoke.includes("const settingsWalkthroughOnly = process.env.E2E_SETTINGS_WALKTHROUGH_ONLY === '1';")
+            && smoke.includes('El recorrido dejó ajustes cambiados')
+            && smoke.includes('Ajustes vuelve arriba al cambiar de pestaña')
+            && read('tests/e2e/suites.mjs').includes("id: 'settings-walkthrough'"));
+    check('El aviso del perfil portable distingue el perfil automático de los propios y el E2E lo fuerza',
+        appShell20.includes('data-testid="profile-offer-auto"')
+            && appShell20.includes("kind === 'portableProfileAuto'")
+            && smoke.includes("results.push({ id: 'profile-offer-auto', dismiss: true });"));
+    // Perfiles por partes (20-12).
+    const tauriRuntimeEarly20 = read('src-tauri/src/lib.rs');
+    const profileParts20 = read('src-tauri/src/app/profile_parts.rs');
+    const profileCommands20 = read('src-tauri/src/app/commands.rs');
+    check('El perfil se guarda por partes (ajustes, plugins, programas, proyectos, biblioteca) con su versión 2',
+        profileParts20.includes('pub const PROFILE_PARTS: [&str; 5] = ["settings", "plugins", "programs", "projects", "library"];')
+            && profileParts20.includes('pub const SCHEMA_VERSION: u64 = 2;')
+            && profileCommands20.includes('fn profile_document(')
+            && profileCommands20.includes('document["parts"] = serde_json::json!(written);'));
+    check('Importar un perfil solo cambia los ajustes que trae y nunca pisa un script de la Biblioteca',
+        profileParts20.includes('pub fn settings_patch(')
+            && profileParts20.includes('fn la_biblioteca_se_guarda_y_se_restaura_sin_pisar_nada')
+            && profileCommands20.includes('profile_parts::settings_patch('));
+    check('Importar un perfil dice qué programas faltan y la interfaz los instala de uno en uno, a la vista',
+        profileCommands20.includes('crate::store_adopt::missing_actions(')
+            && read('src/components/ProfileImport.svelte').includes('data-testid="profile-import-install-all"')
+            && read('src/lib/install-queue.svelte.ts').includes('api.INSTALL_FINISHED_EVENT'));
+    // La instalación real (20-12): Python recién instalado y el acceso de la Store.
+    const consoleUi20 = read('src-tauri/src/terminal/console_ui.rs');
+    const pathEnv20 = read('src-tauri/src/infrastructure/path_env.rs');
+    const packageCommands20 = read('src-tauri/src/packages/commands.rs');
+    check('Lo nuevo del PATH entra delante de los accesos de la Microsoft Store, en la pestaña y en la app',
+        consoleUi20.includes("-like '*\\\\Microsoft\\\\WindowsApps'")
+            && consoleUi20.includes('$wtList.InsertRange($wtAt, $wtNew)')
+            && pathEnv20.includes('fn is_store_aliases_dir(')
+            && pathEnv20.includes('fn lo_nuevo_del_path_va_delante_de_los_accesos_de_la_store'));
+    check('Un framework de Python sin Python instala antes Python, sin contar el acceso de la Store',
+        packageCommands20.includes('.strip_prefix("module:")')
+            && packageCommands20.includes('fn un_modulo_sin_su_interprete_pide_el_interprete')
+            && packageCommands20.includes("$_.Source -notmatch 'WindowsApps'"));
+    check('Kotlin con un Java 8 delante avisa en vez de fallar',
+        read('src-tauri/src/packages/actions.rs').includes('$kotlinRc = $LASTEXITCODE'));
+    check('GHCup instala en la misma consola, sin ventana MinGW aparte que espere una tecla',
+        read('src-tauri/src/packages/actions.rs').includes('-Interactive -InBash -DisableCurl @wtGhcup'));
+    check('Octave y LLVM entran en el PATH de la app aunque su instalador no los añada',
+        read('src-tauri/src/packages/program_paths.rs').includes('fn octave_y_llvm_entran_por_su_registro_o_su_carpeta_propia'));
+    check('Pest pide PHPUnit a la vez para que Composer ajuste su restricción',
+        read('src-tauri/src/packages/actions.rs').includes('"pestphp/pest" => &["phpunit/phpunit"]'));
+    check('Las gemas y LuaRocks dejan su carpeta de programas en el PATH del usuario',
+        read('src-tauri/src/packages/actions.rs').includes('fn user_path_append(')
+            && read('src-tauri/src/packages/actions.rs').includes('const LUAROCKS_INTERPRETER_FIX'));
+    check('pub y los escripts de Mix van al PATH desde la carpeta propia',
+        read('src-tauri/src/config/toolchain_store.rs').includes('Bin::Sub("escripts")')
+            && read('src-tauri/src/config/toolchain_store.rs').includes('("pub", &["PUB_CACHE"])'));
+    check('Las carpetas bin de la carpeta propia que aparecen al instalar entran en el PATH sin reiniciar',
+        read('src-tauri/src/config/toolchain_store.rs').includes('pub fn refresh_bin_dirs()')
+            && read('src-tauri/src/packages/commands.rs').includes('crate::config::toolchain_store::refresh_bin_dirs();'));
+    check('El aviso de actualizaciones pregunta a todos los orígenes y lanza la acción de cada uno',
+        read('src-tauri/src/updater/package_updates.rs').includes('pub fn check_all(')
+            && read('src-tauri/src/updater/package_updates.rs').includes('fn cada_consulta_es_de_solo_lectura')
+            && read('src-tauri/src/updater/commands.rs').includes('package_updates::check_all(')
+            && read('src/App.svelte').includes('function packageUpdateAction(status: PackageUpdateStatus)')
+            && read('src/App.svelte').includes('data-testid={`package-update-source-${source.id}`}')
+            && read('src-tauri/src/packages/actions/updates.rs').includes('"scoop-update-all"')
+            && read('documentacion/uso/configuracion/avisos.md').includes('### 12.8 Actualizaciones de los programas, de todos los orígenes'));
+    // 21-12 (Romen: «que la terminal me avisase de actualizaciones de otros
+    // proyectos y releases de GitHub… No quiero que haga las releases»).
+    check('El aviso de proyectos solo mira (git ls-remote, sin fetch ni pull) y descarga lo que encontró el backend',
+        read('src-tauri/src/projects/release_watch.rs').includes('fn check_clones(')
+            && read('src-tauri/src/projects/release_watch.rs').includes('"ls-remote"')
+            && !read('src-tauri/src/projects/release_watch.rs').includes('"fetch"')
+            && !read('src-tauri/src/projects/release_watch.rs').includes('"pull"')
+            && read('src-tauri/src/projects/commands.rs').includes('pub fn projects_updates_download(')
+            && read('src-tauri/src/projects/commands.rs').includes('project_release_update(')
+            && read('src/App.svelte').includes('data-testid="project-update-never"')
+            && read('tests/e2e/smoke.mjs').includes("{ kind: 'projectUpdates', id: 'project-update', key: 'checkProjectUpdatesOnStartup' }")
+            && read('documentacion/uso/proyectos-y-github/releases.md').includes('### 8.1 Aviso de versiones nuevas'));
+    check('El JDK del catálogo se detecta por javac: un JRE suelto no lo da por instalado',
+        read('src-tauri/src/packages/actions.rs').includes('..win("winget-java", "Java (JDK)", "javac", "EclipseAdoptium.Temurin.21.JDK", Some("javac -version")'));
+    check('Las variables nuevas de un instalador llegan a la pestaña y a la app sin pisar ninguna',
+        read('src-tauri/src/terminal/console_ui.rs').includes('const NEW_VARIABLES_PS')
+            && read('src-tauri/src/platform/windows/path.rs').includes('fn persistent_new_variables'));
+    check('dotnet tool usa nuget.org cuando el NuGet.Config del usuario no tiene orígenes',
+        packageCommands20.includes('fn with_nuget_source(')
+            && packageCommands20.includes('fn sin_origenes_de_nuget_dotnet_tool_usa_nuget_org'));
+    check('Los comandos del perfil por partes están registrados',
+        tauriRuntimeEarly20.includes('commands::profile_inspect,')
+            && tauriRuntimeEarly20.includes('commands::profile_missing_programs,'));
+}
 const e2eReportVerifier = read('scripts/verify-e2e-report.mjs');
 const tauriRuntime = read('src-tauri/src/lib.rs');
 const tauriConfig = JSON.parse(read('src-tauri/tauri.conf.json'));
@@ -991,15 +1180,18 @@ check('Dependencias clasifica contenedores y ADB en las secciones correctas',
         && smoke.includes("Plataformas e integración no muestra juntos Docker y ADB")
         && smoke.includes("androidSectionId !== 'platforms'")
         && smoke.includes("recordEvent('dependency-taxonomy'"));
-check('La terminal no copia automáticamente una selección y conserva el menú de edición',
+// 22-11 (Romen: «seleccionar ya copia»): copiar al seleccionar, de fábrica
+// encendido y con su casilla para apagarlo. Sustituye al contrato del 22-10,
+// que exigía que no copiara.
+check('La terminal copia la selección al soltar el ratón si copyOnSelect lo permite y conserva el menú de edición',
     terminalPane.includes('function selectionRange')
         && terminalPane.includes('getSelectionPosition')
         && terminalPane.includes("action === 'cut'")
         && terminalPane.includes("action === 'delete'")
-        && !terminalPane.includes('handleMouseUp')
-        && !terminalPane.includes('copyOnSelect')
-        && !terminalPane.includes('onmouseup={handleMouseUp}')
-        && !settingsPanel.includes('settings.copyOnSelect'));
+        && terminalPane.includes("host.addEventListener('mouseup', copySelectionOnRelease, { capture: true });")
+        && terminalPane.includes("app.preferences?.copyOnSelect === false")
+        && settingsPanel.includes('data-testid="settings-copy-on-select"')
+        && /^copyOnSelect = true$/mu.test(read('src-tauri/default_settings.toml')));
 check('La comprobación manual de actualizaciones prueba una build con confianza embebida',
     dependenciesPanel.includes('data-testid="dependency-self-update"')
         && smoke.includes('E2E_UPDATE_RETRY_ONLY')
@@ -1063,6 +1255,7 @@ for (const [name, source] of [['Linux', linuxBuild], ['Windows', windowsBuild]])
     check(`${name} verifica el frontend compilado`, name === 'Windows'
         ? source.includes('$frontendText') && source.includes('$marker')
         : source.includes('frontend') && source.includes('shortcutPaneLeft') && source.includes('environment-controls'));
+    check(`${name} busca las marcas en todos los .js del frontend, no solo en el de arranque`, !source.includes('index-*.js'));
     check(`${name} conserva logs en errores`, source.includes('log') && (source.includes('tail') || source.includes('Get-Content')));
 }
 for (const marker of ['x86_64-pc-windows-gnu', 'exclude-all-symbols', 'conpty.dll', 'OpenConsole.exe', 'WebView2Loader.dll', 'wine-smoke']) {
@@ -1136,7 +1329,7 @@ check('El E2E fuerza AppImage sin FUSE y acota las peticiones WebDriver',
         && read('src/lib/api.ts').includes('__wtPendingIpc')
         && smoke.includes('window.__wtPendingIpc'));
     check('El E2E de sugerencias fuerza el aviso de caché de ble.sh',
-        read('scripts/prepare-e2e-shell-tools.mjs').includes('touch ${E2E_BLESH_PREFIX}/blesh/lib/init-term.sh')
+        read('scripts/prepare-e2e-shell-tools.mjs').includes('touch ${prefix}/blesh/lib/init-term.sh')
         && smoke.includes("line.includes('Desalineación entre ConPTY y xterm tras el arranque')"));
     // Sin awk, `ble.sh --install` no termina (FedoraLinux-44, build 22): el
     // E2E y el catálogo comprueban la misma lista de órdenes antes de instalar.
@@ -1178,7 +1371,7 @@ check('El E2E fuerza AppImage sin FUSE y acota las peticiones WebDriver',
         && windowsIntegration.includes('fn solo_se_vuelve_sin_elevar_si_nada_lo_volveria_a_elevar')
         && windowsIntegration.includes('fn la_copia_sin_elevar_pierde_la_marca_y_conserva_lo_demas')
         && elevationSource.includes('pub fn run_unelevated(')
-        && elevationSource.includes('if token_is_elevated(shell_token.0) {')
+        && elevationSource.includes('Some(true) => return Err(')
         && read('src/components/SettingsPanel.svelte').includes('data-testid="settings-restart-unelevated"')
         && read('src/components/SettingsPanel.svelte').includes('role="radiogroup" data-testid="settings-admin-mode"')
         && smoke.includes("await chooseAdminMode(normalCss, { start: false, flag: false }, '«Sin permisos»');")
@@ -1228,10 +1421,13 @@ check('El E2E fuerza AppImage sin FUSE y acota las peticiones WebDriver',
 
 // Menú contextual: «Buscar» con la selección y cortar/borrar cualquier parte
 // de lo escrito (no solo lo que toca el cursor), con su E2E en cada shell.
+check('El editor de temas mira que nada salga cortado y compara con los menús y terminales de verdad',
+    ["await nothingCut(view);", "sameMenu('[data-testid=\"terminal-context-menu\"]', 'terminal-menu'", "sameMenu('[data-testid=\"tab-menu\"]', 'tab-menu'", "sameMenu('[data-part=\"menu\"]', 'explorer-menu'", 'for (const id of factoryThemes)', 'recupera sus colores']
+        .every((marker) => smoke.includes(marker)));
 check('Cortar o borrar una parte interior de lo escrito tiene lógica probada y E2E por shell',
     read('src/lib/input-selection.ts').includes('export function inputSelectionEdit(')
     && read('scripts/test-frontend-logic.mjs').includes("importTypeScript('src/lib/input-selection.ts')")
-    && read('src/components/TerminalPane.svelte').includes('data-testid="terminal-menu-search"')
+    && read('src/components/TerminalPane.svelte').includes('data-testid={`terminal-${id}`}')
     && smoke.includes("smokeReport.focusedScenario = 'context-menu-edit';")
     && smoke.includes('async function exerciseInputSelection(shell, cell)')
     && read('tests/e2e/suites.mjs').includes("E2E_CONTEXT_MENU_EDIT_ONLY: '1'"));
@@ -1324,7 +1520,7 @@ check('La carpeta propia lo centraliza todo de fábrica y publica las bin de her
     && read('src-tauri/src/platform/path_integration.rs').includes('fn las_carpetas_de_herramientas_entran_al_final_y_solo_salen_las_propias')
     && read('src-tauri/src/platform/path_integration.rs').includes('if cfg!(test) || e2e_skips_path_auto() {')
     && read('src-tauri/src/config/settings.rs').includes('crate::platform::path_integration::sync_tool_bins()')
-    && read('src-tauri/src/lib.rs').includes('platform::path_integration::sync_tool_bins()')
+    && read('src-tauri/src/app/startup.rs').includes('path_integration::sync_tool_bins')
     && smoke.includes("['npm_config_prefix', true], ['NODE_REPL_HISTORY', true]"));
 // Dos guardados a la vez (el tamaño de la ventana y Ajustes) compartían el
 // temporal y dejaban settings.json vacío: escritura y lectura bajo un cerrojo.
@@ -1348,9 +1544,14 @@ check('Los controles de Ajustes quedan por encima del pie fijo al desplazarse a 
 // prompt al pintar el recuadro (cuenta la marca OSC 133 `B`); y las pruebas
 // lanzadas desde PowerShell 7 no rompen los powershell.exe 5.1 que usan.
 check('Las pestañas que arrancan con un programa interactivo aceptan teclas y su E2E responde a gh',
-    read('src/components/TerminalPane.svelte').includes('function shellPromptAfterBanner(')
-    && read('src/components/TerminalPane.svelte').includes('|| shellPromptAfterBanner(latestBanner)')
-    && read('src/components/TerminalPane.svelte').includes('|| (titleRow >= 0 && promptMarkedBelow(titleRow)))')
+    read('src/components/TerminalPane.svelte').includes('const title = bannerTitleRow(lines);')
+    && read('src/components/TerminalPane.svelte').includes('|| below.some((line) => isShellInputLine(line))')
+    && read('src/components/TerminalPane.svelte').includes('return reportStartupReady(promptMarkedBelow(start + title)')
+    && read('src/components/TerminalPane.svelte').includes('if (paneIsAdopted()) {')
+    && read('scripts/test-frontend-logic.mjs').includes('la ruta del prompt no es el título del banner')
+    && smoke.includes('await waitForPaneStartup(cell, 6000);')
+    && smoke.includes('async function exerciseStartupInput()')
+    && read('tests/e2e/suites.mjs').includes("E2E_STARTUP_INPUT_ONLY: '1'")
     && read('src/components/TerminalPane.svelte').includes('lastPromptMark = term?.registerMarker(0);')
     && smoke.includes("'pregunta Y/n de gh auth login'")
     && smoke.includes("'la respuesta a la pregunta de gh llega a la terminal'")
@@ -1386,7 +1587,8 @@ check('La E2E de Windows reintenta una vez la sesión WebDriver que no se crea',
 check('Todos los colores del tema se personalizan y ningún componente usa colores fijos',
     read('src-tauri/default_settings.toml').includes('accentSoftColor = ')
     && read('src-tauri/src/config/preferences.rs').includes('fn todos_los_colores_del_tema_se_pueden_cambiar()')
-    && read('src/components/SettingsPanel.svelte').includes('data-testid="settings-accent-soft"')
+    && [...read('src-tauri/default_settings.toml').matchAll(/^((?:ui|accent|terminal|fastfetch)\w*Color|terminal(?:Back|Fore)ground)\s*=/gmu)]
+        .every(([, key]) => read('src/components/ThemeEditor.svelte').includes(`key: "${key}"`))
     && read('src/lib/theme.ts').includes('export function searchDecorations(')
     && read('scripts/test-frontend-logic.mjs').includes('colores fijos en los estilos (usa las variables del tema)'));
 // 04-12: la guía de primeros pasos solo se montaba con Ajustes y en un primer
@@ -1513,6 +1715,10 @@ check('Suites opcionales, intermitentes ×3 y programas fuera del PATH', (() => 
         && smoke.includes("if (hypervStep === 'activar') {")
         && smoke.includes("process.env.E2E_REAL_INSTALL_VERIFY_INSTALLED === '1'")
         && smoke.includes('const unusable = usable.filter((item) => item.version && !item.ok);')
+        && smoke.includes("list(process.env.E2E_REAL_INSTALL_ADOPT)")
+        && smoke.includes("await invokeJson('store_adopt_run', { ids: chosen.map((item) => item.id) });")
+        && read('src-tauri/src/config/store_adopt.rs').includes('fn ghcup_folders(')
+        && read('src-tauri/src/config/store_adopt.rs').includes('fn robocopy_copy_flags(elevated: bool)')
         && probes.includes('export function optionalEnvironmentProbe(')
         && paths.includes('pub fn program_bin_dirs_from(')
         && paths.includes('fn encuentra_cada_programa_por_su_registro_su_carpeta_propia_o_program_files()')
@@ -1524,16 +1730,20 @@ check('Suites opcionales, intermitentes ×3 y programas fuera del PATH', (() => 
         && read('src-tauri/src/packages/commands.rs').includes('fn is_version_action(')
         && read('src-tauri/src/packages/commands.rs').includes('if listed == Some(true) && inventory.targeted_allowed && command != "__package__" {')
         && read('src-tauri/src/packages/commands.rs').includes('fn la_accion_ve_las_carpetas_que_la_app_acaba_de_anadir()')
-        && read('src/components/TerminalPane.svelte').includes('horizontalScrollAfterResize(scrollBeforeResize, currentMaximum)')
+        && read('src/components/TerminalPane.svelte').includes('horizontalScrollAfterResize(scrollBeforeResize, currentMaximum, textEnd)')
         && !read('src/components/TerminalPane.svelte').includes('restoreAtHorizontalEnd')
+        // 30-12: el foco que vuelve a la ventana no mueve a quien está leyendo.
+        && read('src/components/TerminalPane.svelte').includes('Math.min(horizontalReadLeft, viewport.scrollWidth - viewport.clientWidth)')
+        && read('tests/e2e/smoke.mjs').includes('await exerciseHorizontalReadingFocus();')
         && read('scripts/test-frontend-logic.mjs').includes('escribiendo no se salta al extremo')
         && read('src-tauri/src/packages/actions.rs').includes('fn actualizar_todo_reintenta_elevado_solo_lo_que_pide_administrador()')
-        && read('src-tauri/src/packages/actions.rs').includes('"winget-upgrade",\n            "Actualizar todo con winget",\n            WINGET_UPGRADE_ALL,')
+        && read('src-tauri/src/packages/actions.rs').includes('"winget-upgrade",\n            "Actualizar todo con winget",\n            updates::winget_upgrade_all(crate::preferences::current().update_reinstall),')
         && read('src-tauri/src/packages/commands.rs').includes('if let Some(rest) = command.strip_prefix("<# ") {')
         && read('src-tauri/src/packages/actions.rs').includes('$wtPending = @($wtSeen | Where-Object { $wtDone -notcontains $_ -and -not $wtDeferred.Contains($_) } |')
         && read('src-tauri/src/config/programs.rs').includes('fn el_bloque_antiguo_del_perfil_se_pone_al_dia_en_su_sitio()')
         && read('src-tauri/src/config/programs.rs').includes('fn los_recomendados_incluyen_utf8_y_rutas_largas_y_no_tocan_la_coautoria()')
-        && read('src-tauri/src/config/programs.rs').includes('system::refresh_profile_blocks();')
+        && /if !crate::platform::windows_integration::automated\(\) \{[^}]*system::refresh_profile_blocks\(\);\s*apply_recommended\(\);/u.test(read('src-tauri/src/config/programs.rs'))
+        && ['scripts/run-e2e-suite.mjs', 'scripts/test-installer.mjs'].every((file) => read(file).includes('restorePowerShellProfiles(profilesBefore)'))
         // 07-12: el pie de Ajustes fuera del scroll, su E2E y el informe solo.
         && read('src/components/Panel.svelte').includes('<div class="panel-footer" data-testid="panel-footer">')
         && read('src/components/SettingsPanel.svelte').includes('footer={draft ? settingsFooter : undefined}')
@@ -1553,13 +1763,13 @@ check('Suites opcionales, intermitentes ×3 y programas fuera del PATH', (() => 
         && read('scripts/build-report-page.html').includes('function pendingBanner(d)')
         && read('scripts/build-report-page.html').includes('function openVideo(path, seconds, caption)')
         && !read('scripts/build-report-page.html').includes('function changesSection(c)')
-        && read('scripts/build-report.mjs').includes("import { collectTemplate, contentPath, mergeContent, PENDING, pendingFields } from './report-content.mjs';")
+        && read('scripts/build-report.mjs').includes("from './report-content.mjs';")
         && read('scripts/assemble-release.mjs').includes('campos por rellenar')
         && read('scripts/publish-github-release.mjs').includes('no se publica una plantilla')
         && read('windows/build-stages.ps1').includes('<meta name="wterminal-report-pending" content="(\\d+)">')
         && read('scripts/build-report.mjs').includes('AVISO: el informe es una plantilla con')
         && !/orquestador de la VM|desde la build anterior/u.test(read('scripts/build-report-page.html'))
-        && read('src-tauri/src/packages/actions.rs').includes('WinGet las lista pero no las aplica al actualizar todo')
+        && read('src-tauri/src/packages/actions.rs').includes(') no entra en la actualización conjunta: se intenta aparte.')
         // Build 120: la huella al abrir Ajustes espera al guardado en vuelo, y
         // settings-search corre con los guardados retrasados para que la
         // carrera se dé siempre.
@@ -1630,3 +1840,4 @@ if (failures.length) {
     process.exit(1);
 }
 console.log(`Superficie de tests verificada (${checks.length} contratos).`);
+reportChecks(checks.length);

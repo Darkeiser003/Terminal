@@ -34,7 +34,7 @@
 
 **Usa:** [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md)
 
-**Lo usan:** [`src-tauri/src/environments/agent_chat.rs`](../environments/agent_chat.rs.md), [`src-tauri/src/platform/system_info.rs`](../platform/system_info.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
+**Lo usan:** [`src-tauri/src/environments/agent_chat.rs`](../environments/agent_chat.rs.md), [`src-tauri/src/platform/system_info.rs`](../platform/system_info.rs.md), [`src-tauri/src/terminal/pty.rs`](pty.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 

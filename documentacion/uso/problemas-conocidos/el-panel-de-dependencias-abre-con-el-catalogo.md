@@ -9,7 +9,8 @@ en segundo plano; al desplegar una herramienta se reutiliza el estado confirmado
 o se comprueba solo su familia si todavía no está en caché. **Repetir detección**
 fuerza una pasada nueva de PATH, WinGet, WSL y gestores de paquetes; su duración
 depende de las sondas disponibles en el equipo y se registra en
-`ipc.install_refresh`.
+`ipc.install_refresh`. Cerrar el panel mientras detecta no pierde nada: al
+volver a abrirlo espera la misma pasada.
 
 El resultado confirmado se conserva también entre arranques en
 `install-actions-cache.json`. Al abrir la aplicación se usa como base inmediata

@@ -11,7 +11,7 @@
 > los REPL de WSL no reconocían su prompt (build 96: tcl, SBCL, Maxima y
 > SWI-Prolog dejaban la entrada bloqueada hasta el plazo de seguridad).
 
-*TypeScript · 106 líneas*
+*TypeScript · 109 líneas*
 
 ## Lo que expone
 

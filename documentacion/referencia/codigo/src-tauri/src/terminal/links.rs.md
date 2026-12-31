@@ -27,7 +27,7 @@
 > lanzar el navegador. El log guarda la acción y el host, nunca la URL entera
 > (puede llevar tokens de un enlace de acceso).
 
-*Rust · 596 líneas*
+*Rust · 598 líneas*
 
 ## Comandos IPC
 

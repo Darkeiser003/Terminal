@@ -38,7 +38,7 @@ sequenceDiagram
     autonumber
     participant IA as Agente
     participant CLI as wterminal --ctl
-    participant S as agent_control.rs (127.0.0.1)
+    participant S as agent_control.rs<br/>(127.0.0.1)
     participant W as Ventana de WTerminal
     actor U as Usuario
     IA->>CLI: --ctl "accion winget-python"

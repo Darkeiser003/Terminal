@@ -31,7 +31,7 @@
 >   `agentChatGuide`); entera, con `wterminal --agent-guide [tema]`, que la
 >   imprime y sale sin abrir ventana ([`guide`]).
 
-*Rust · 1692 líneas*
+*Rust · 1715 líneas*
 
 ## Lo que expone
 

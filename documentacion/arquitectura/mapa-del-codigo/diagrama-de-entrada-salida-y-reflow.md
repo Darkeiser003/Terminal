@@ -5,7 +5,7 @@
 ## Diagrama de entrada, salida y reflow
 
 ```mermaid
-flowchart LR
+flowchart TD
     K[Tecla o pegado] --> X[xterm.onData]
     X --> INT{"¿orden «:» con Intro?"}
     INT -->|sí| RUN[runInternal: la contesta WTerminal]
@@ -31,8 +31,8 @@ flowchart LR
     RS -->|sí| F[fitAndReport: columnas/filas]
     F --> V[api.resize → commands::pty_resize]
     V --> T
-    RS -->|no| H
-    M --> H[Host: scroll horizontal único]
+    RS -->|no| H[Host: scroll horizontal único]
+    F --> H
     H --> UP{"¿el usuario está leyendo arriba?"}
     UP -->|sí| KEEP[La vista no baja sola]
     UP -->|no| END[Sigue al final]
@@ -96,7 +96,12 @@ prompt. Por eso:
   `--terminal-content-width` si no llega. Solo amplía, nunca encoge, y no
   actúa en pantalla completa, que va siempre al ancho de la vista. El E2E
   `horizontal` lo vigila justo después de la salida y 5 s más tarde
-  (`widestReachable`).
+  (`widestReachable`). Encoger la rejilla es cosa de
+  `fitAndReport`. Con la vista quieta sobre filas cortas, `narrowOverShortRows`
+  encoge solo el ancho desplazable, para que no quede una barra sin nada que
+  enseñar al volver de una línea larga del historial (`horizontal-read`). Lo
+  avisa el observador del ancho de la raíz de xterm, por donde pasa todo lo que
+  ensancha el panel, y se repite si otro reajuste lo vuelve a ensanchar.
 
 - La salida del inicializador no llega a xterm: el backend la sustituye por
   `banner_text` tras el marcador. El archivo que la shell imprime con `type`
@@ -160,7 +165,10 @@ prompt. Por eso:
   no cabe. La reserva de entrada mide prompt + tecleado (`inputStartColumn`).
   Solo un gesto real (puntero pulsado o rueda) bloquea el seguimiento; el
   desplazamiento nativo que provoca el textarea de xterm no, y teclear cierra
-  la ventana del gesto. Escenario: `E2E_INPUT_FOLLOW_ONLY` (tecleo a ritmo
+  la ventana del gesto. Quien está leyendo se queda donde estaba
+  (`horizontalReadLeft`): al volver el foco a la ventana, el navegador enseña
+  ese textarea, y `onHorizontalViewportScroll` lo deshace antes de pintar (lo
+  vigila `horizontal-read`). Escenario: `E2E_INPUT_FOLLOW_ONLY` (tecleo a ritmo
   humano, scroll manual, Mayús+rueda, Inicio/Fin/flechas/Retroceso, inserción,
   ventana, más de 1024 columnas e Intro).
 - Al recalcular columnas mientras se escribe, la vista se queda donde estaba y
@@ -182,7 +190,11 @@ cuyo historial se desplaza y que después crece, al volver a un panel o al
 agrandar la ventana).
 El buffer de xterm conserva el historial. El tamaño de la barra horizontal por
 sí solo no prueba que el final esté pintado: el E2E debe inspeccionar tanto
-buffer/DOM como píxeles del extremo y los frames intermedios. Cambiar esta
+buffer/DOM como píxeles del extremo y los frames intermedios. Al revés, una
+barra sin ninguna fila que rebase el panel es un fallo:
+`noteBarsWithoutText` lo comprueba en cada captura, de cualquier escenario.
+Lo que decide si hay barra es el ancho de la raíz de xterm, nunca el de
+`.xterm-screen`, que lleva 8 px de margen mientras la barra existe. Cambiar esta
 cadena obliga a revisar el escenario de input largo, scroll, `cls`, resize y
 división de paneles.
 

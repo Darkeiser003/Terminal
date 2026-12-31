@@ -18,7 +18,7 @@
 > carpeta personal; el smoke pasa esa ruta a la app con
 > `LTERMINAL_E2E_BLESH_PATH`, que solo se acepta en modo E2E.
 
-*JavaScript (Node) · 235 líneas*
+*JavaScript (Node) · 244 líneas*
 
 ## Funciones
 
@@ -27,12 +27,12 @@
 | `CLINK` | constante | — |
 | `PSREADLINE` | constante | — |
 | `BLESH` | constante | Igual que `BLESH_URL`/`BLESH_SHA256` de `packages/actions.rs`. |
-| `E2E_BLESH_PREFIX` | constante | Carpeta de la distro donde el E2E instala ble.sh (`--install` crea `blesh/`). `/var/tmp` y no `/tmp`: con systemd (Ubuntu 26.04) `/tmp` es tmpfs y se vacía cada vez que la instancia de la distro se detiene por inactividad, así que ble.sh desaparecía entre la preparación y la pestaña de bash. |
+| `E2E_BLESH_PREFIX` | constante | Carpeta de la distro donde el E2E instala ble.sh (`--install` crea `blesh/`). `/var/tmp` y no `/tmp`: con systemd (Ubuntu 26.04) `/tmp` es tmpfs y se vacía cada vez que la instancia de la distro se detiene por inactividad, así que ble.sh desaparecía entre la preparación y la pestaña de bash. Detrás lleva el uid: si la distro cambia de usuario predeterminado, el nuevo no puede borrar lo que instaló el anterior (root). |
 | `DEFAULT_TOOLS_DIR` | constante | — |
 | `prepareShellTools` | función | Prepara (o reutiliza) las herramientas y devuelve sus carpetas. |
 | `BLESH_REQUIRED_COMMANDS` | constante | Órdenes que ble.sh exige al cargarse: igual que `BLESH_REQUIRED_COMMANDS` de `packages/actions.rs`. Sin alguna, `ble.sh --install` no termina: en la build 22, FedoraLinux-44 (sin awk) agotó el plazo y tumbó la suite. |
 | `WSL_PROBE_SCRIPT` | constante | Lo que el E2E necesita en la distro: bash, las órdenes de ble.sh y algo con que extraer el .tar.xz. Imprime `ok` o `falta: …`. |
-| `prepareWslBashWithBlesh` | función | Distro WSL para el E2E de bash, con ble.sh ya instalado en ella: la pedida, Ubuntu si existe y luego las demás. La pedida y Ubuntu se reintentan ante un fallo pasajero de WSL; una distro a la que le falta algo, o donde ble.sh no se instala, cede el turno a la siguiente. `null` si no hay WSL o ninguna sirve. `deps` sustituye a WSL en los tests. |
+| `prepareWslBashWithBlesh` | función | Distro WSL para el E2E de bash, con ble.sh ya instalado en ella: la pedida, Ubuntu si existe y luego las demás. La pedida y Ubuntu se reintentan ante un fallo pasajero de WSL; una distro a la que le falta algo, o donde ble.sh no se instala, cede el turno a la siguiente. `null` si no hay WSL o ninguna sirve, y error si alguna servía y ble.sh no se instaló: así bash no se queda sin probar con la prueba en verde. `deps` sustituye a WSL en los tests. |
 | `prepareBleshInWsl` | función | Instala ble.sh en el `/tmp` de la distro y devuelve la ruta de su `ble.sh` dentro de ella. Se reinstala en cada ejecución (es local y tarda un segundo): `/tmp` de WSL se vacía al reiniciar la distro. |
 
 ## Relaciones

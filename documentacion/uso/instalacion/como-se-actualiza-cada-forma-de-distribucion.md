@@ -16,11 +16,11 @@ encuentra una release estable, el aviso inferior solo aparece tras autenticar
 con Ed25519 el manifiesto y confirmar que este declara el SHA-256 del artefacto
 de la plataforma. El paquete completo se descarga y vuelve a verificarse solo
 si se pulsa «Actualizar y reiniciar». También se consulta el gestor nativo de
-paquetes (WinGet en Windows; apt, dnf, pacman, zypper o apk en Linux); ese aviso
+paquetes (WinGet en Windows; en Linux, el gestor del sistema y Homebrew si está); ese aviso
 solo informa y abre Entorno y dependencias. No instala aplicaciones en segundo
 plano. El gestor puede refrescar su propia caché durante la consulta, que tiene
 un timeout y nunca bloquea la interfaz. Las dos consultas al arrancar se pueden
-apagar por separado en Ajustes › Privacidad y red (ver
+apagar por separado en Ajustes › Aplicación (ver
 [Privacidad y red](../configuracion/privacidad-y-red.md#11-privacidad-y-red)); el panel de Dependencias sigue pudiendo
 buscar actualizaciones a mano.
 
@@ -32,7 +32,7 @@ en Linux, descartando otras arquitecturas):
 
 | Copia | Cómo se reconoce | Adjunto | Cómo se aplica |
 |---|---|---|---|
-| Portable de un solo archivo | Lleva la cola `WTPORT01` | `-Portable.exe` | El archivo nuevo sustituye al que corre (renombrado a `.old`) y la app se reinicia |
+| Un solo `.exe` (`-SingleFile`; las releases no lo traen, así que se le ofrece solo si alguna lo publica) | Lleva la cola `WTPORT01` | `-Portable.exe` | El archivo nuevo sustituye al que corre (renombrado a `.old`) y la app se reinicia |
 | Carpeta desempaquetada | Ni portable ni `uninstall.exe` | `.zip` | Se extrae, se copia a `<nombre>.new` y, solo si todo copió bien, se renombra; si algo falla se deshace |
 | Instalada con el NSIS | `uninstall.exe` junto al ejecutable | `-setup.exe` | Se baja a `%LOCALAPPDATA%\WTerminal\update`, un aviso de UAC y el instalador en modo pasivo (`/P /UPDATE /R`), que mantiene desinstalador, registro y accesos directos |
 | AppImage | `$APPIMAGE`, que exporta su runtime | `.AppImage` | Como el portable: el archivo nuevo, con permiso de ejecución, sustituye al que corre |

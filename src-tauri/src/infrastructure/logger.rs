@@ -57,7 +57,7 @@ static CURRENT_LEVEL: Lazy<Level> = Lazy::new(|| {
 /// (que es acumulativo entre arranques): sirve para distinguir de un vistazo
 /// dónde empieza y termina cada sesión.
 pub static SESSION_ID: Lazy<String> = Lazy::new(|| {
-    let millis = chrono::Utc::now().timestamp_millis().unsigned_abs();
+    let millis = jiff::Timestamp::now().as_millisecond().unsigned_abs();
     let base36 = to_base36(millis);
     base36[base36.len().saturating_sub(6)..].to_string()
 });
@@ -150,8 +150,8 @@ fn append(line: &str) {
 }
 
 fn timestamp() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string()
 }
 

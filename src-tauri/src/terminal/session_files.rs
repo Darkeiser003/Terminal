@@ -42,6 +42,8 @@ pub struct SessionRequest<'a> {
     pub initial_banner: bool,
     /// Controla si `clear`/`cls` vuelve a imprimir el banner de esta pestaña.
     pub clear_reprint_banner: bool,
+    /// Si la shell dice cuándo empieza y acaba cada orden, y cómo.
+    pub command_marks: bool,
 }
 
 /// Windows PowerShell 5 solo interpreta UTF-8 de forma fiable cuando el archivo
@@ -146,10 +148,11 @@ pub fn write_session_files(request: &SessionRequest<'_>, t: &Translator) -> Sess
         }
     }
 
-    // Docker, ADB y Wine no llegan a los temporales del host: el backend
+    // Docker, ADB, Wine y una distro de WSL sin los discos de Windows no llegan
+    // a los temporales del host: el backend
     // entregará el banner como salida PTY en el primer resize real. Los REPL
     // ya salieron arriba sin banner para proteger su prompt interactivo.
-    if !alias_profiles::transport_loads_host_files(request.env.transport) {
+    if !request.env.loads_host_files() {
         return SessionFiles {
             init_command: None,
             banner_text,
@@ -195,7 +198,7 @@ pub fn write_session_files(request: &SessionRequest<'_>, t: &Translator) -> Sess
             windows_manager: request.windows_manager,
             initial_banner: request.initial_banner && show_banner,
             assist_lines: &assist_lines,
-            command_marks: crate::preferences::current().terminal_command_marks,
+            command_marks: request.command_marks,
         },
     );
 
@@ -341,8 +344,14 @@ pub fn refresh_banner_files(tab_id: &str, note: Option<&str>, banner: &str) {
     let clear_toggle = dir.join(format!("clear-banner-{tab_id}.flag"));
     let preferences = crate::preferences::current();
     let clear_reprint = preferences.show_system_banner && preferences.clear_reprint_banner;
-    if std::fs::write(&normal, &text).is_err()
-        || std::fs::write(&cleared, format!("\x1b[H\x1b[2J\x1b[3J{text}")).is_err()
+    // De una vez: la shell puede estar leyéndolo y, vacío, dejaba su prompt
+    // encima de la cabecera.
+    let replace = |path: &Path, text: &str| {
+        crate::environments::agent_chat_history::write_atomic(path, text.as_bytes())
+            .or_else(|_| std::fs::write(path, text))
+    };
+    if replace(&normal, &text).is_err()
+        || replace(&cleared, &format!("\x1b[H\x1b[2J\x1b[3J{text}")).is_err()
     {
         log_warn!(
             "No se pudo actualizar el banner de la pestaña",
@@ -547,6 +556,44 @@ mod tests {
         std::fs::remove_file(dir.join("banner-tab-98.txt")).unwrap();
     }
 
+    /// 28-12: cargaba `/mnt/c/…/init.sh`, que allí no existe, y la pestaña se
+    /// quedaba en negro. Sin él abre como Docker: con banner y sin alias.
+    #[test]
+    fn una_distro_sin_los_discos_de_windows_no_carga_archivos_de_alli() {
+        let tab_id = "wsl-sin-discos";
+        let mut env = Environment::new(
+            "wsl:Aislada",
+            "WSL: Aislada · bash",
+            crate::environments::ShellKind::Bash,
+            "wsl.exe",
+            &[],
+        );
+        env.transport = crate::environments::Transport::Wsl;
+        for (hidden, loads) in [(false, true), (true, false)] {
+            env.host_files_hidden = hidden;
+            let files = write_session_files(
+                &SessionRequest {
+                    tab_id,
+                    env: &env,
+                    script_aliases: &[],
+                    app_name: "WTerminal",
+                    nsudo_path: None,
+                    windows_manager: None,
+                    manager_label: None,
+                    show_banner: true,
+                    banner: "sistema",
+                    initial_banner: true,
+                    clear_reprint_banner: true,
+                    command_marks: true,
+                },
+                &Translator::default(),
+            );
+            assert_eq!(files.init_command.is_some(), loads);
+            assert!(files.banner_text.contains("sistema"));
+        }
+        remove_for_tab(tab_id);
+    }
+
     #[test]
     fn los_repl_no_reciben_fastfetch_automatico() {
         let tab_id = "repl-banner-regression";
@@ -570,6 +617,7 @@ mod tests {
             banner: "WTerminal\nCPU: test",
             initial_banner: true,
             clear_reprint_banner: true,
+            command_marks: true,
         };
         let files = write_session_files(&request, &Translator::new("es"));
         assert!(files.banner_text.is_empty());
@@ -602,6 +650,7 @@ mod tests {
             banner: "",
             initial_banner: true,
             clear_reprint_banner: true,
+            command_marks: true,
         };
         let files = write_session_files(&request, &Translator::new("es"));
         assert!(files.banner_text.is_empty());

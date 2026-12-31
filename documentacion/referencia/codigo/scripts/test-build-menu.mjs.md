@@ -4,4 +4,4 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Opciones del menú de build.
 
-*JavaScript (Node) · 191 líneas · lo ejecuta `npm run test:build-menu`*
+*JavaScript (Node) · 193 líneas · lo ejecuta `npm run test:build-menu`*

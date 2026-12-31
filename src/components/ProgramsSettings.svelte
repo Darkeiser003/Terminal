@@ -8,10 +8,13 @@
     // cada programa en su desplegable, con cuántos ajustes cambiaste; los
     // desplegables enseñan el valor de verdad en vez de «lo que trae el
     // programa», salvo cuando no se sabe cuál es.
-    import { onMount } from "svelte";
+    import { onMount, tick } from "svelte";
     import { app } from "../lib/appState.svelte";
     import * as api from "../lib/api";
     import type { ProgramSection, ProgramSetting } from "../lib/types";
+
+    /** `onlist`: la lista de programas ha cambiado (llega después de abrir). */
+    let { onlist }: { onlist: () => void } = $props();
 
     let sections = $state<ProgramSection[]>([]);
     let loading = $state(true);
@@ -93,6 +96,10 @@
 
     onMount(() => {
         void load();
+    });
+    $effect(() => {
+        void [loading, sections];
+        void tick().then(onlist);
     });
 </script>
 
@@ -181,6 +188,9 @@
                                             {#if !knownDefault(setting) && !setting.options.some((option) => option.value === "")}
                                                 <option value="">{app.t("settings.programsDefault", "Lo que trae el programa")}</option>
                                             {/if}
+                                            {#if setting.value && !setting.options.some((option) => option.value === setting.value)}
+                                                <option value={setting.value}>{setting.value}</option>
+                                            {/if}
                                             {#each setting.options as option (option.value)}
                                                 <option value={option.value}>{option.label}</option>
                                             {/each}
@@ -188,6 +198,8 @@
                                     {:else}
                                         <input
                                             type={setting.kind === "number" ? "number" : "text"}
+                                            min={setting.range?.[0]}
+                                            max={setting.range?.[1]}
                                             value={setting.value}
                                             placeholder={setting.defaultValue || app.t("settings.programsDefault", "Lo que trae el programa")}
                                             disabled={busy}
@@ -222,7 +234,7 @@
         line-height: 1.45;
     }
     .refreshing {
-        font-size: 0.9em;
+        font-size: calc(11px * var(--letters, 1));
     }
     .error {
         color: var(--danger);
@@ -263,11 +275,11 @@
         flex: 1;
     }
     .badge {
-        font-size: 0.8em;
+        font-size: calc(11px * var(--letters, 1));
         padding: 1px 8px;
         border-radius: 10px;
         background: var(--accent-soft);
-        color: var(--accent);
+        color: var(--accent-on-soft);
     }
     .chevron {
         color: var(--muted);
@@ -297,7 +309,7 @@
     }
     .meta code {
         font-size: 0.95em;
-        word-break: break-all;
+        overflow-wrap: anywhere;
     }
     .meta .undo {
         grid-column: 2;
@@ -313,9 +325,14 @@
     }
     .field {
         display: grid;
-        grid-template-columns: 1fr minmax(180px, 280px);
+        /* La opción más larga de un desplegable tiene que caber. */
+        grid-template-columns: minmax(0, 1fr) fit-content(62%);
         gap: 12px;
         align-items: center;
+    }
+    .field input,
+    .field select {
+        min-width: 200px;
     }
     .field span,
     .check span {
@@ -338,7 +355,7 @@
         margin-top: 3px;
     }
     .missing {
-        font-size: 0.9em;
+        font-size: calc(11px * var(--letters, 1));
     }
     @media (max-width: 560px) {
         .field {

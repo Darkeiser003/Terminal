@@ -9,7 +9,7 @@
 > Parser estricto de comandos de la aplicación. No interpreta sintaxis de la
 > shell: acepta líneas completas con `:` y el alias público del desarrollador.
 
-*Rust · 276 líneas*
+*Rust · 280 líneas*
 
 ## Lo que expone
 

@@ -40,6 +40,10 @@ pub struct Virtualization {
     /// `False`: WSL2 no arrancaba y la plataforma de VM se deshacía al
     /// reiniciar (29-11).
     pub hardware_support: Option<bool>,
+    /// La «Plataforma de máquina virtual» de Windows (la de WSL2) está
+    /// activada. Con ella activada y sin virtualización por hardware, Windows
+    /// quiere un hipervisor que no puede arrancar: WSL2 no funciona (21-12).
+    pub vm_platform_enabled: Option<bool>,
 }
 
 impl Virtualization {
@@ -87,26 +91,67 @@ fn parse_bool(value: &str) -> Option<bool> {
 /// se leen por orden.
 pub const HARDWARE_SUPPORT_PREFIX: &str = "virtualizacion-base=";
 
+/// Prefijo de la línea de la «Plataforma de máquina virtual»
+/// (`Win32_OptionalFeature`, `InstallState` 1 = activada).
+pub const VM_PLATFORM_PREFIX: &str = "plataforma-vm=";
+
 /// Interpreta la salida de la sonda: firmware e hipervisor por orden y la
 /// virtualización base de Device Guard por su prefijo (si no está, no se sabe).
 pub fn parse_probe(output: &str) -> Virtualization {
     let mut hardware_support = None;
+    let mut vm_platform_enabled = None;
     let mut valores = Vec::new();
     for linea in output
         .lines()
         .map(str::trim)
         .filter(|linea| !linea.is_empty())
     {
-        match linea.strip_prefix(HARDWARE_SUPPORT_PREFIX) {
-            Some(valor) => hardware_support = parse_bool(valor),
-            None => valores.push(linea),
+        if let Some(valor) = linea.strip_prefix(HARDWARE_SUPPORT_PREFIX) {
+            hardware_support = parse_bool(valor);
+        } else if let Some(valor) = linea.strip_prefix(VM_PLATFORM_PREFIX) {
+            vm_platform_enabled = parse_bool(valor);
+        } else {
+            valores.push(linea);
         }
     }
     Virtualization {
         firmware_enabled: valores.first().and_then(|valor| parse_bool(valor)),
         hypervisor_present: valores.get(1).and_then(|valor| parse_bool(valor)),
         hardware_support,
+        vm_platform_enabled,
     }
+}
+
+/// Lo que impide que WSL virtualice, visto al abrir una pestaña de WSL
+/// (21-12, Romen: «el hipervisor de Windows estaba deshabilitado y no se
+/// estaba comprobando, dando fallos durante la virtualización»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WslVirtualizationIssue {
+    /// Windows tiene la plataforma de máquina virtual activada (o la distro es
+    /// WSL2), pero el equipo no expone virtualización por hardware: el
+    /// hipervisor de Windows no arranca. En una VM falta la virtualización
+    /// anidada del anfitrión; en un equipo físico, VT-x/AMD-V en la BIOS.
+    NoHardwareSupport,
+    /// La distro es WSL2 y la plataforma de máquina virtual está desactivada.
+    PlatformDisabled,
+}
+
+/// Decide si avisar. Solo con datos: lo que no se sabe (`None`) no avisa. Una
+/// distro WSL1 sin la plataforma activada no necesita nada y no avisa.
+pub fn wsl_issue(
+    v: &Virtualization,
+    distro_is_wsl2: Option<bool>,
+) -> Option<WslVirtualizationIssue> {
+    if v.hardware_support == Some(false)
+        && (v.vm_platform_enabled == Some(true) || distro_is_wsl2 == Some(true))
+    {
+        return Some(WslVirtualizationIssue::NoHardwareSupport);
+    }
+    if distro_is_wsl2 == Some(true) && v.vm_platform_enabled == Some(false) {
+        return Some(WslVirtualizationIssue::PlatformDisabled);
+    }
+    None
 }
 
 /// Pregunta al sistema y conserva el resultado hasta una recarga explícita.
@@ -152,6 +197,47 @@ fn probe() -> Virtualization {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_plataforma_de_vm_se_lee_por_su_prefijo() {
+        let v = parse_probe("True\nTrue\nvirtualizacion-base=False\nplataforma-vm=True\n");
+        assert_eq!(v.hardware_support, Some(false));
+        assert_eq!(v.vm_platform_enabled, Some(true));
+        assert_eq!(parse_probe("True\nTrue").vm_platform_enabled, None);
+    }
+
+    #[test]
+    fn se_avisa_al_abrir_wsl_solo_cuando_algo_impide_virtualizar() {
+        // La VM de pruebas (21-12): VMware sin virtualización anidada, la
+        // plataforma activada y Ubuntu en WSL1. El hipervisor de Windows no
+        // arranca aunque esté configurado: se avisa.
+        let vm_sin_anidada =
+            parse_probe("True\nTrue\nvirtualizacion-base=False\nplataforma-vm=True");
+        assert_eq!(
+            wsl_issue(&vm_sin_anidada, Some(false)),
+            Some(WslVirtualizationIssue::NoHardwareSupport)
+        );
+        // Sin la plataforma y con WSL1: no hace falta virtualizar, no se avisa.
+        let solo_wsl1 = parse_probe("True\nTrue\nvirtualizacion-base=False\nplataforma-vm=False");
+        assert_eq!(wsl_issue(&solo_wsl1, Some(false)), None);
+        // Pero una distro WSL2 sin virtualización no arranca.
+        assert_eq!(
+            wsl_issue(&solo_wsl1, Some(true)),
+            Some(WslVirtualizationIssue::NoHardwareSupport)
+        );
+        // Con virtualización y WSL2 sin la plataforma: hay que activarla.
+        let sin_plataforma =
+            parse_probe("True\nFalse\nvirtualizacion-base=True\nplataforma-vm=False");
+        assert_eq!(
+            wsl_issue(&sin_plataforma, Some(true)),
+            Some(WslVirtualizationIssue::PlatformDisabled)
+        );
+        // Todo bien: nada.
+        let bien = parse_probe("False\nTrue\nvirtualizacion-base=True\nplataforma-vm=True");
+        assert_eq!(wsl_issue(&bien, Some(true)), None);
+        // Lo que no se sabe no avisa.
+        assert_eq!(wsl_issue(&Virtualization::default(), None), None);
+    }
 
     #[test]
     fn la_sonda_se_lee_como_dos_booleanos_en_orden() {

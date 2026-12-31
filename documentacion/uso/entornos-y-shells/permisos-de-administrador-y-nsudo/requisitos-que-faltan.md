@@ -15,14 +15,23 @@ herramientas o GHCup para cabal.
   `RUBY_DEVKIT_DETECT`, que en Windows es el requisito de las cuatro gemas que
   compilan extensiones nativas), se ejecuta. Una sonda que no responde no
   cuenta como ausente: no se instala nada «por si acaso».
+- **Un módulo de un intérprete** (`module:python:pip`, el requisito de los
+  frameworks de Python) mira primero el intérprete: `python --version` tiene
+  que decir «Python 3.», así que el acceso de la Microsoft Store no cuenta.
+  Si falta, lo que se instala antes es el intérprete (`winget-python`); si
+  está, se comprueba el módulo con `python -c "import pip"`. Hasta el 20-12
+  este tipo de requisito se daba por cumplido sin mirar, y sin Python cada
+  framework fallaba con «no se encontró Python» (Romen: «cuando falte Python
+  y trates de instalar una herramienta que lo requiere, que te ofrezca
+  instalarlo»).
 - **Quién lo instala** (`requirement_provider`) es la instalación que lo
   detecta: `composer`, `winget:Paquete|ruby`… O un alias: `gem` llega con
   Ruby, `npm` con Node.js, `luarocks` con el Lua de WinGet, `cabal` con GHCup y
   `dotnet` con el SDK. Se resuelven hasta dos niveles: a Rails le falta el
   DevKit y, si falta también Ruby, se instala Ruby, que ya trae el DevKit.
 - **La orden combinada** (`with_requirement`) es un script de PowerShell:
-  instala el requisito, relee el PATH, comprueba que ya está y sigue con la
-  acción. Las acciones de cmd van por un `.cmd` temporal, porque pasarle a cmd
+  instala el requisito, relee el PATH, comprueba que ya está (sin contar los
+  accesos de `…\Microsoft\WindowsApps`) y sigue con la acción. Las acciones de cmd van por un `.cmd` temporal, porque pasarle a cmd
   una orden con comillas desde PowerShell 5.1 las rompe. Si el requisito no
   queda instalado, se para y lo dice. Si alguno necesita administrador, se
   eleva todo.

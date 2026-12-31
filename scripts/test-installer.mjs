@@ -12,19 +12,26 @@
 //    ejecutable instalado es el de la release (solo puede cambiar la marca de
 //    tipo de paquete que Tauri escribe al empaquetar).
 // 4. Ejecuta el recorrido E2E completo sobre la aplicación instalada.
-// 5. Pide la desinstalación y comprueba que no queda nada, ni en el PATH del
-//    usuario.
+// 5. Enciende toda la integración con Windows de la copia instalada: menús,
+//    las extensiones, buscador y terminal predeterminada.
+// 6. Pide la desinstalación.
+// 7. Recorre a la vista las páginas del instalador y del desinstalador, con una
+//    captura de cada una (scripts/capture-installer-pages.ps1; no con --quick).
+// 8. Comprueba que no queda nada, ni en el PATH del usuario ni en su registro.
 import { execFile as execFileCallback } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { release } from 'node:os';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runSmokeScenario } from '../tests/e2e/run-scenario.mjs';
 import { planSuites } from '../tests/e2e/suites.mjs';
 import { describeWindowsPathChange, restoreWindowsPathIntegration, sameWindowsPathSnapshot, snapshotWindowsPathIntegration } from '../tests/e2e/windows-path-guard.mjs';
+import { restorePowerShellProfiles, snapshotPowerShellProfiles } from '../tests/e2e/powershell-profile-guard.mjs';
+import { restoreDefaultTerminal, SERVER_CLSID, snapshotDefaultTerminal } from '../tests/e2e/default-terminal-guard.mjs';
 import { dropPowerShell7ModulePath } from '../tests/e2e/powershell-env.mjs';
 // Lanzado desde PowerShell 7, el PSModulePath heredado rompe los powershell.exe 5.1
 // que lanzan estas pruebas (ver tests/e2e/powershell-env.mjs).
@@ -127,6 +134,49 @@ async function waitForFile(path, timeoutMs, errorPath) {
     return null;
 }
 
+/** Lo que hay de WTerminal en el registro del usuario: claves con su nombre y
+ *  valores que llevan a su carpeta. */
+export async function registryTraces(installDir) {
+    const classes = 'HKCU\\Software\\Classes';
+    const places = [classes, 'HKCU\\Software\\WTerminal', 'HKCU\\Software\\RegisteredApplications',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths', 'HKCU\\Console\\%%Startup'];
+    const searches = [
+        ...places.map((place) => [place, '/d', '/f', installDir]),
+        [classes, '/k', '/f', 'WTerminal'],
+        ['HKCU\\Console\\%%Startup', '/d', '/f', SERVER_CLSID],
+    ];
+    const found = await Promise.all(searches.map(async ([place, ...what]) => {
+        try {
+            return parseRegistryQuery((await execFile('reg.exe', ['query', place, '/s', ...what], { windowsHide: true, maxBuffer: 32 * 1024 * 1024 })).stdout);
+        } catch {
+            return []; // reg.exe termina con 1 si no encuentra nada.
+        }
+    }));
+    return [...new Set(found.flat())].sort();
+}
+
+/** Las claves de una consulta de reg.exe, sin la caché de nombres que lleva Windows. */
+export function parseRegistryQuery(text) {
+    return text.split(/\r?\n/u).filter((line) => /^HKEY_/u.test(line) && !/\\Local Settings\\/iu.test(line));
+}
+
+/** El traspaso de las consolas de administrador (HKLM), que solo pone el instalador. */
+async function adminTerminalRegistered() {
+    return execFile('reg.exe', ['query', `HKLM\\Software\\Classes\\CLSID\\${SERVER_CLSID}\\LocalServer32`], { windowsHide: true }).then(() => true, () => false);
+}
+
+/** Enciende toda la integración de la copia instalada, como desde Ajustes. */
+async function enableIntegration(executable) {
+    const run = (...args) => execFile(executable, ['integration', ...args], { windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+    for (const item of ['menus', 'any-file', 'admin-menu', 'search']) await run('set', item, 'on');
+    const associations = JSON.parse((await run('status', '--json')).stdout).extras.associations;
+    const groups = [...new Set(associations.map((entry) => entry.group))];
+    for (const group of groups) for (const verb of ['run', 'open', 'default']) await run('set', `assoc-group.${group}.${verb}`, 'on');
+    // En un Windows anterior a 22H2 no la hay.
+    const terminal = await run('set', 'default-terminal', 'on').then(() => true, () => false);
+    return { extensions: associations.length, groups: groups.length, terminal };
+}
+
 function psQuote(value) {
     return `'${String(value).replace(/'/gu, "''")}'`;
 }
@@ -134,7 +184,7 @@ function psQuote(value) {
 /**
  * @returns {Promise<{status: 'passed'|'failed'|'skipped', summary: string, durationMs: number, steps: object[], scenario?: object}>}
  */
-export async function runInstallerTest({ installer, releaseDir, out, smokeTimeoutMs = 45 * 60_000, video = false, quick = false }) {
+export async function runInstallerTest({ installer, releaseDir, out, smokeTimeoutMs = 45 * 60_000, video = false, quick = false, full = false }) {
     const startedAt = Date.now();
     const steps = [];
     const step = (name, ok, detail = '') => {
@@ -167,14 +217,19 @@ export async function runInstallerTest({ installer, releaseDir, out, smokeTimeou
 
     out = resolve(projectRoot, out);
     const workDir = join(out, 'installer-work');
+    const pagesDir = join(out, 'paginas');
     await rm(workDir, { recursive: true, force: true });
+    await rm(pagesDir, { recursive: true, force: true });
     await mkdir(workDir, { recursive: true });
     const pathBefore = await snapshotWindowsPathIntegration();
+    const profilesBefore = await snapshotPowerShellProfiles();
+    const tracesBefore = await registryTraces(join(process.env.ProgramFiles ?? 'C:\\Program Files', 'WTerminal'));
+    await snapshotDefaultTerminal();
 
     // Un único UAC: el ayudante elevado instala, espera y desinstala.
     const helper = join(projectRoot, 'windows', 'test-installer-elevated.ps1');
     const launcher = join(workDir, 'launch-elevated.ps1');
-    await writeFile(launcher, `\uFEFF$arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ${psQuote(`"${helper}"`)}, '-Installer', ${psQuote(`"${installer}"`)}, '-WorkDir', ${psQuote(`"${workDir}"`)})
+    await writeFile(launcher, `\uFEFF$arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ${psQuote(`"${helper}"`)}, '-Installer', ${psQuote(`"${installer}"`)}, '-WorkDir', ${psQuote(`"${workDir}"`)}${quick ? '' : `, '-PagesDir', ${psQuote(`"${pagesDir}"`)}`})
 Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $arguments
 `);
     process.stdout.write('  Windows pedirá permiso de administrador (UAC) una sola vez para instalar y desinstalar.\n');
@@ -209,10 +264,9 @@ Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Argume
             const same = sha256(await readFile(join(installDir, file))) === sha256(await readFile(join(releaseDir, file)));
             step(`${file} instalado = release`, same);
         }
-        // Con la suite de vídeo pedida, lo instalado también se graba: cada
-        // forma de distribución deja su propio vídeo. En el modo reducido basta
-        // la prueba corta, porque los archivos ya se compararon arriba.
-        const scenarios = quick
+        // Los archivos son los ya probados, comparados arriba: basta la prueba
+        // corta, con su vídeo. `full` repite el recorrido entero (a mano).
+        const scenarios = !full
             ? planSuites(['distribution']).map((item) => ({ ...item, id: `installed-${item.id}` }))
             : [{ id: 'installed-full', title: 'Recorrido E2E completo', env: video ? { E2E_CAPTURE_VIDEO: '1' } : {}, timeoutMs: smokeTimeoutMs }];
         for (const item of scenarios) {
@@ -227,6 +281,13 @@ Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Argume
             });
             step(`${item.title} sobre lo instalado`, scenario.status === 'passed', scenario.summary);
         }
+        // Windows 11 22H2 (compilación 22621) es el primero con traspaso.
+        const handoff = Number(release().split('.')[2]) >= 22_621;
+        step('Consolas de administrador en WTerminal, de fábrica', await adminTerminalRegistered() === handoff, handoff ? '' : 'este Windows no lo admite');
+        const integration = await enableIntegration(join(installDir, 'wterminal.exe'));
+        const traces = await registryTraces(installDir);
+        step('Integración con Windows encendida entera', integration.extensions > 100 && traces.length > integration.extensions,
+            `${integration.extensions} extensiones en ${integration.groups} grupos, ${traces.length} claves, terminal predeterminada: ${integration.terminal ? 'sí' : 'no la hay en este Windows'}`);
     } catch (error) {
         failure = error;
         step('Prueba sobre la aplicación instalada', false, error.message);
@@ -247,6 +308,22 @@ Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Argume
         const publicDesktop = join(process.env.PUBLIC ?? 'C:\\Users\\Public', 'Desktop', 'WTerminal.lnk');
         step('Sin accesos directos', !existsSync(startMenu) && !existsSync(publicDesktop));
     }
+    let pages = [];
+    if (!quick) {
+        // Con el límite de cada página (120 s) y lo que tarda en instalar.
+        await waitForFile(join(workDir, 'pages-done.json'), 15 * 60_000, join(workDir, 'elevated-error.json')).catch(() => null);
+        const seen = await readFile(join(pagesDir, 'pages.json'), 'utf8').then((text) => JSON.parse(text.replace(/^\uFEFF/u, '')), () => null);
+        step('Páginas del instalador y del desinstalador', seen !== null && seen.failures.length === 0,
+            seen ? seen.failures.join(' | ') || `${seen.installPages} y ${seen.uninstallPages} páginas` : `sin terminar: ${join(pagesDir, 'capture.log')}`);
+        pages = (await readdir(pagesDir).catch(() => [])).filter((name) => name.endsWith('.png')).sort()
+            .map((name) => ({ label: name.slice(0, -4), path: relative(projectRoot, join(pagesDir, name)) }));
+    }
+    const tracesAfter = await registryTraces(join(process.env.ProgramFiles ?? 'C:\\Program Files', 'WTerminal'));
+    const left = tracesAfter.filter((key) => !tracesBefore.includes(key));
+    step('Registro del usuario sin restos de la integración', left.length === 0,
+        left.length ? `${left.length} claves: ${left.slice(0, 6).join(' | ')}` : '');
+    step('Sin el traspaso de las consolas de administrador', !await adminTerminalRegistered());
+    await restoreDefaultTerminal().catch((error) => step('Terminal predeterminada como estaba', false, error.message));
     const pathAfter = await snapshotWindowsPathIntegration();
     if (!sameWindowsPathSnapshot(pathBefore, pathAfter)) {
         await restoreWindowsPathIntegration(pathBefore).catch(() => undefined);
@@ -254,11 +331,14 @@ Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Argume
     } else {
         step('PATH del usuario intacto', true);
     }
+    const profilesChanged = await restorePowerShellProfiles(profilesBefore);
+    step('Perfiles de PowerShell intactos', profilesChanged.length === 0,
+        profilesChanged.length ? `cambiaron ${profilesChanged.join(' y ')}; se han restaurado` : '');
 
     const failed = steps.filter((entry) => !entry.ok);
     const result = finish(failed.length === 0 && !failure ? 'passed' : 'failed',
-        failed.length === 0 ? `Instalado, verificado (${steps.length} comprobaciones), E2E ${quick ? 'corto' : 'completo'} y desinstalado sin restos` : `${failed.length} comprobaciones fallaron: ${failed.map((entry) => entry.name).join('; ')}`,
-        { scenario });
+        failed.length === 0 ? `Instalado, verificado (${steps.length} comprobaciones), E2E ${full ? 'completo' : 'corto'} y desinstalado sin restos` : `${failed.length} comprobaciones fallaron: ${failed.map((entry) => entry.name).join('; ')}`,
+        { scenario, pages });
     await writeFile(join(out, 'installer-test.json'), JSON.stringify(result, null, 2));
     return result;
 }

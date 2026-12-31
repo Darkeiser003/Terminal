@@ -82,4 +82,4 @@ entornos de arriba. Ver [Chat con los agentes](../inteligencia-artificial/chat-c
 
 ---
 
-[← El REPL de Elm no contesta y se queda al 100 % de CPU](el-repl-de-elm-no-contesta-y-se-queda-al-100-de-cpu.md)
+[← El REPL de Elm no contesta y se queda al 100 % de CPU](el-repl-de-elm-no-contesta-y-se-queda-al-100-de-cpu.md) · [Defender marca WTerminal como troyano →](defender-marca-wterminal-como-troyano.md)

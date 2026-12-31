@@ -5,7 +5,7 @@
 ## 5. Acceso rápido
 
 La sección **Acceso rápido** aparece encima de los resultados de la Biblioteca
-y de **Aquí**. La estrella conserva hasta 50 scripts, aunque estén en otra
+y de **Ruta actual**. La estrella conserva hasta 50 scripts, aunque estén en otra
 carpeta o el filtro de tipos actual no los incluya; los que ya no existen se
 retiran automáticamente. Así las herramientas de uso diario siguen a un clic
 sin convertir la Biblioteca en un segundo explorador.

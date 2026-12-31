@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Cambia la versión declarada de los paquetes.
 
-*JavaScript (Node) · 55 líneas*
+*JavaScript (Node) · 56 líneas*
 
 ## Funciones
 
@@ -12,3 +12,7 @@
 |---|---|---|
 | `json` | función | — |
 | `writeJson` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/write-source.mjs`](lib/write-source.mjs.md)

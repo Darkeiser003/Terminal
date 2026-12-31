@@ -43,6 +43,18 @@ try {
     };
     await signSshManifest(manifest, signature, config);
     await verifySshManifest(manifest, signature, config);
+    // Las dos firmas de una release no pueden salir de la misma clave.
+    const raw = Buffer.from((await readFile(publicKey, 'utf8')).split(' ')[1], 'base64').subarray(-32).toString('hex');
+    const trusted = process.env.LTERMINAL_UPDATE_PUBLIC_KEY;
+    try {
+        process.env.LTERMINAL_UPDATE_PUBLIC_KEY = raw;
+        await assert.rejects(() => signSshManifest(manifest, signature, config), /misma clave/u);
+        process.env.LTERMINAL_UPDATE_PUBLIC_KEY = 'ab'.repeat(32);
+        await signSshManifest(manifest, signature, config);
+    } finally {
+        if (trusted === undefined) delete process.env.LTERMINAL_UPDATE_PUBLIC_KEY;
+        else process.env.LTERMINAL_UPDATE_PUBLIC_KEY = trusted;
+    }
     await import('node:fs/promises').then(({ appendFile }) => appendFile(manifest, 'tampered\n'));
     await assert.rejects(() => verifySshManifest(manifest, signature, config));
     assert.match(await readFile(signature, 'utf8'), /BEGIN SSH SIGNATURE/);

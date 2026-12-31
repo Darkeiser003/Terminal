@@ -1,7 +1,7 @@
 import { access, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir, platform, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { spawn } from 'node:child_process';
 
 const DEFAULT_NAMESPACE = 'lterminal-release';
@@ -22,6 +22,7 @@ async function isFile(path) {
  *  se acababa usando el de Win32-OpenSSH, que no lee la clave Ed25519 en PEM
  *  (PKCS#8) con la que se firma («invalid format»); el de Git sí. */
 export function gitSshKeygenCandidates(pathValue = process.env.PATH ?? process.env.Path ?? '') {
+    const { basename, dirname, join } = win32;
     const candidates = [];
     for (const entry of pathValue.split(';').map((item) => item.trim().replace(/^"|"$/g, '')).filter(Boolean)) {
         const dir = entry.replace(/[\\/]+$/u, '');
@@ -131,8 +132,20 @@ export async function verifySshManifest(manifest, signature, configuration = und
     }
 }
 
+/** 28-12: `.sig` y `.sshsig` salían de la misma clave con dos nombres, y quien
+ *  la robara podía falsificar las dos. */
+async function assertIndependentKey(publicKey) {
+    const ed25519 = process.env.LTERMINAL_UPDATE_PUBLIC_KEY?.trim().toLowerCase();
+    if (!ed25519) return;
+    const ssh = Buffer.from((await readFile(publicKey, 'utf8')).trim().split(/\s+/)[1] ?? '', 'base64');
+    if (ssh.subarray(-32).toString('hex') === ed25519) {
+        throw new Error('Las firmas Ed25519 y OpenSSH usan la misma clave: genera otra solo para OpenSSH.');
+    }
+}
+
 export async function signSshManifest(manifest, signature, configuration = undefined) {
     const config = configuration || await resolveSshSigningConfiguration({ requirePrivate: true });
+    await assertIndependentKey(config.publicKey);
     const temporary = await mkdtemp(join(tmpdir(), 'lterminal-ssh-sign-'));
     try {
         const staged = join(temporary, basename(manifest));

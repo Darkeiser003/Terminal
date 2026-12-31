@@ -18,7 +18,6 @@ param(
     [switch]$Installer,
     [switch]$NoInstaller,
     [switch]$SingleFile,
-    [switch]$NoSingleFile,
     [switch]$SkipChecks,
     [switch]$AllowOfflineChecks,
     [string]$Version,
@@ -33,9 +32,15 @@ param(
     [switch]$QuickValidation,
     [switch]$VideoTest,
     [switch]$DownloadTests,
+    [switch]$DependencyCatalog,
     [switch]$DependencyAudit,
+    [switch]$InDepthTests,
     [switch]$InstallerTest,
+    [switch]$ExtraSuites,
+    [switch]$GitHubSuite,
+    [switch]$NoGitHubSuite,
     [switch]$NoFocusedTests,
+    [switch]$NoReport,
     # Download (de serie): los paquetes no llevan WebView2 y, si falta, se
     # descarga de Microsoft. Offline: como antes, con el instalador completo
     # dentro (215 MB), para imágenes recortadas sin Internet; no se publica.
@@ -46,6 +51,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Lanzada con `npm run` desde PowerShell 7 hereda sus módulos, y la 5.1 se queda
+# sin Get-FileHash.
+if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine') }
 
 # PowerShell permite que los argumentos no vinculados terminen silenciosamente
 # en `$args` cuando un script no declara parámetros posicionales. Rechazarlos
@@ -73,21 +81,29 @@ if ($ReleaseValidation.IsPresent) {
     $FullTests = [switch]::new($true)
     $VideoTest = [switch]::new($true)
     $DownloadTests = [switch]::new($true)
-    $DependencyAudit = [switch]::new($true)
+    $DependencyCatalog = [switch]::new($true)
     $InstallerTest = [switch]::new($true)
+    $ExtraSuites = [switch]::new($true)
+}
+# Los dos niveles de release ensayan también lo que hará GitHub.
+if ($GitHubSuite.IsPresent -and $NoGitHubSuite.IsPresent) {
+    throw '-GitHubSuite y -NoGitHubSuite no se pueden combinar.'
+}
+if (($ReleaseValidation.IsPresent -or $QuickValidation.IsPresent) -and -not $NoGitHubSuite.IsPresent) {
+    $GitHubSuite = [switch]::new($true)
 }
 # -QuickValidation prueba lo mismo sin repetirlo: un solo recorrido completo,
-# con vídeo y sobre la carpeta desempaquetada, y una prueba corta del portable y
+# con vídeo y sobre la carpeta desempaquetada, y una prueba corta del portable (si se pide) y
 # de lo instalado, que llevan los mismos archivos (tests/e2e/suites.mjs).
 if ($QuickValidation.IsPresent) {
     $FullTests = [switch]::new($true)
     $DownloadTests = [switch]::new($true)
-    $DependencyAudit = [switch]::new($true)
+    $DependencyCatalog = [switch]::new($true)
     $InstallerTest = [switch]::new($true)
 }
-$extraSuiteRequested = $VideoTest.IsPresent -or $DownloadTests.IsPresent -or $DependencyAudit.IsPresent -or $InstallerTest.IsPresent
+$extraSuiteRequested = $VideoTest.IsPresent -or $DownloadTests.IsPresent -or $DependencyCatalog.IsPresent -or $DependencyAudit.IsPresent -or $InDepthTests.IsPresent -or $InstallerTest.IsPresent -or $ExtraSuites.IsPresent
 if ($NoExtendedTests.IsPresent -and ($extraSuiteRequested -or $ReleaseValidation.IsPresent -or $QuickValidation.IsPresent)) {
-    throw '-NoExtendedTests no se puede combinar con -ReleaseValidation, -QuickValidation, -VideoTest, -DownloadTests, -DependencyAudit ni -InstallerTest.'
+    throw '-NoExtendedTests no se puede combinar con -ReleaseValidation, -QuickValidation, -VideoTest, -DownloadTests, -DependencyCatalog, -DependencyAudit, -InDepthTests, -InstallerTest ni -ExtraSuites.'
 }
 if ($InstallerTest.IsPresent -and $NoInstaller.IsPresent) {
     throw '-InstallerTest necesita el instalador: no se puede combinar con -NoInstaller.'
@@ -132,6 +148,14 @@ function Backup-VersionManifests {
     }
 }
 
+# El registro de la app vive en el temporal de la build, que se borra al salir:
+# se copia también cuando un fallo corta la build antes del resumen.
+function Save-AppLog {
+    $artifactsDir = $script:BuildArtifactsDir
+    if ($artifactsDir -and $logPath -and (Test-Path -LiteralPath $logPath -PathType Leaf)) {
+        Copy-Item -LiteralPath $logPath -Destination (Join-Path $artifactsDir 'wterminal-main.log') -Force -ErrorAction SilentlyContinue
+    }
+}
 function Restore-VersionManifests {
     if (-not $script:VersionManifestBackupDir) { return }
     if (-not (Test-Path -LiteralPath $script:VersionManifestBackupDir -PathType Container)) {
@@ -145,7 +169,16 @@ function Restore-VersionManifests {
             continue
         }
         try {
-            Copy-Item -LiteralPath $backup -Destination $path -Force -ErrorAction Stop
+            # Un antivirus o un indexador puede tenerlo abierto un instante.
+            for ($attempt = 1; ; $attempt++) {
+                try {
+                    Copy-Item -LiteralPath $backup -Destination $path -Force -ErrorAction Stop
+                    break
+                } catch [IO.IOException] {
+                    if ($attempt -ge 20) { throw }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
             $expectedHash = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
             $actualHash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
             if ($expectedHash -ne $actualHash) {
@@ -165,19 +198,10 @@ function Restore-VersionManifests {
 if ($Installer.IsPresent -and $NoInstaller.IsPresent) {
     throw '-Installer y -NoInstaller no se pueden combinar.'
 }
-if ($SingleFile.IsPresent -and $NoSingleFile.IsPresent) {
-    throw '-SingleFile y -NoSingleFile no se pueden combinar.'
-}
 # Una ejecución sin opciones debe generar una release publicable. El instalador
 # se puede desactivar explícitamente para iteraciones rápidas o portables.
 if (-not $NoInstaller.IsPresent) {
     $Installer = [switch]::new($true)
-}
-# La release completa publica también un portable de un solo archivo. Las
-# builds rápidas no lo generan salvo que se solicite explícitamente para no
-# convertir una iteración de desarrollo en un artefacto de distribución.
-if (-not $NoSingleFile.IsPresent -and ($SingleFile.IsPresent -or -not $Fast.IsPresent)) {
-    $SingleFile = [switch]::new($true)
 }
 
 if ($Help) {
@@ -195,22 +219,27 @@ if ($Help) {
     Write-Host '  -WebView2 Download     De serie: sin WebView2 dentro; si falta, se descarga de Microsoft.'
     Write-Host '  -WebView2 Offline      Mete el instalador completo de WebView2 (215 MB) en los paquetes, para equipos sin Internet. No se publica.'
     Write-Host '  -NoInstaller           Desactiva el instalador NSIS predeterminado.'
-    Write-Host '  -SingleFile            Genera también el portable de un solo .exe (sin extraer nada).'
-    Write-Host '  -NoSingleFile          Omite el portable de un solo .exe.'
+    Write-Host '  -SingleFile            Genera también el portable de un solo .exe. Solo si se pide: Defender lo bloquea recién descargado.'
     Write-Host '  -NoFocusedTests        Omite la suite de regresiones enfocadas que acompaña a la batería ampliada.'
     Write-Host '  -VideoTest             Añade el recorrido E2E completo grabando vídeo.'
     Write-Host '  -DownloadTests         Añade descargas reales (pip, npm, Deno, Bun, Go) a la carpeta de cachés (necesita red).'
-    Write-Host '  -DependencyAudit       Añade la auditoría completa del catálogo de dependencias (larga).'
-    Write-Host '  -InstallerTest         Instala el NSIS (un UAC), ejecuta el E2E sobre lo instalado y desinstala.'
-    Write-Host '  -ReleaseValidation     -FullTests + vídeo + descargas + auditoría + instalador: el nivel para dar una release por buena.'
-    Write-Host '  -QuickValidation       Lo mismo sin repetir: un solo recorrido completo con vídeo y prueba corta del portable y lo instalado.'
+    Write-Host '  -DependencyCatalog     Añade la prueba del catálogo de dependencias: cada acción se lee, se ve y no cambia al repetir la detección.'
+    Write-Host '  -DependencyAudit       Añade la auditoría larga del catálogo, tarjeta a tarjeta, dos veces y con vídeo (hora y media). Solo si se pide: no va en ningún nivel.'
+    Write-Host '  -InDepthTests          Añade la suite a-fondo (Ajustes paso a paso, cada casilla por separado, Dependencias por partes) y repite el recorrido completo sobre lo instalado. Solo si se pide.'
+    Write-Host '  -InstallerTest         Instala el NSIS (un UAC), ejecuta el E2E sobre lo instalado, desinstala y recorre a la vista las páginas del instalador y del desinstalador.'
+    Write-Host '  -NoReport             No genera el informe de la versión tras las suites (se hace solo cuando hay suites y, en verde y firmada, va a release\).'
+    Write-Host '  -ExtraSuites           Añade components, nuevas, intermitentes, entornos-opcionales y admin-actions (horas; admin-actions quita y vuelve a poner Ant y Maven).'
+    Write-Host '  -GitHubSuite           Antes de compilar, pasa los trabajos de Windows de GitHub en una copia limpia (npm run ci:github -- --no-linux). Va incluida en -ReleaseValidation y -QuickValidation.'
+    Write-Host '  -NoGitHubSuite         La quita de esos dos niveles.'
+    Write-Host '  -ReleaseValidation     -FullTests + vídeo + descargas + catálogo de dependencias + instalador + -ExtraSuites: el nivel para dar una release por buena.'
+    Write-Host '  -QuickValidation       Lo mismo sin repetir: un solo recorrido completo con vídeo y prueba corta de lo instalado (y del .exe único, con -SingleFile).'
     Write-Host '  -InstallE2eDriver     Compatibilidad: el E2E ya prepara tauri-driver automáticamente.'
     Write-Host '  -Version X.Y.Z        Sobrescribe la version del paquete.'
     Write-Host '  -NonInteractive        No espera entrada del usuario.'
     Write-Host '  -KeysDir <carpeta>     Carpeta con las claves de firma. Sin ella se pregunta (sin preguntar en -NonInteractive: release sin firmar).'
     Write-Host '  -Latest                Al terminar en verde, crea también la versión Latest en release-latest\ (WTerminal-Latest-…, con sus sumas y firmas).'
     Write-Host '                        Sin compilar: windows\make-latest.ps1 la hace de la última release (o de -From <carpeta>).'
-    Write-Host '  Sin opciones           Release completa: EXE + portable de un solo archivo + NSIS, checks estrictos, smoke, bateria ampliada y E2E.'
+    Write-Host '  Sin opciones           Release completa: EXE + ZIP portable + NSIS, checks estrictos, smoke, bateria ampliada y E2E.'
     Write-Host '                        En modo interactivo, la versión se pide al principio junto al resto de opciones.'
     Write-Host '                        Un fallo de E2E se informa al final sin impedir publicar la release.'
     exit 0
@@ -275,6 +304,9 @@ function Add-PostBuildIssue {
 # aleatorios y el log principal se borraba con el temporal de la build.
 $script:BuildTests = @()
 $script:BuildArtifactsDir = $null
+# Lo que dijeron las comprobaciones, para las cifras del informe.
+$script:CheckLog = ''
+$unpackedVideo = $false
 function Add-BuildTest {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
@@ -299,12 +331,15 @@ function Format-BuildSize ([long]$Bytes) {
 function Write-BuildSummary {
     $releaseFiles = @()
     if ($releaseOut -and (Test-Path -LiteralPath $releaseOut -PathType Container)) {
-        $releaseFiles = @(Get-ChildItem -LiteralPath $releaseOut -File -Force | Sort-Object Name)
+        # (21-12) El aviso de build en curso sigue ahí mientras se escribe el
+        # resumen y se borra justo después si todo sale verde: listarlo hacía
+        # creer que una build verde estaba marcada como no publicable.
+        $releaseFiles = @(Get-ChildItem -LiteralPath $releaseOut -File -Force |
+            Where-Object { -not ($script:InProgressNote -and $_.FullName -eq $script:InProgressNote) } |
+            Sort-Object Name)
     }
     $artifactsDir = $script:BuildArtifactsDir
-    if ($artifactsDir -and $logPath -and (Test-Path -LiteralPath $logPath -PathType Leaf)) {
-        Copy-Item -LiteralPath $logPath -Destination (Join-Path $artifactsDir 'wterminal-main.log') -Force -ErrorAction SilentlyContinue
-    }
+    Save-AppLog
     $evidence = @()
     $evidenceRoots = @($artifactsDir, $script:SuiteOutDir) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
     foreach ($root in $evidenceRoots) {
@@ -544,6 +579,7 @@ if ($interactiveBuild) {
     $Clean = Read-BuildChoice 'Limpiar dependencias y target antes de compilar' $Clean
     $Fast = Read-BuildChoice 'Usar perfil rápido de desarrollo' $Fast
     $Installer = [switch]::new((Read-BuildChoice 'Generar también instalador NSIS offline' $Installer.IsPresent))
+    $SingleFile = [switch]::new((Read-BuildChoice 'Generar también el portable de un solo .exe (Defender lo bloquea recién descargado)' $SingleFile.IsPresent))
     $SkipChecks = Read-BuildChoice 'Saltar comprobaciones locales' $SkipChecks
     $AllowOfflineChecks = Read-BuildChoice 'Convertir comprobaciones externas en avisos' $AllowOfflineChecks
     if (-not $FullTests.IsPresent -and -not $StrictTests.IsPresent) {
@@ -554,18 +590,22 @@ if ($interactiveBuild) {
         }
     }
     if (-not $NoExtendedTests.IsPresent) {
-        if (Read-BuildChoice 'Validación completa de release: vídeo, descargas reales, auditoría del catálogo e instalador (pide UAC)' $ReleaseValidation.IsPresent) {
+        if (Read-BuildChoice 'Validación completa de release: vídeo, descargas reales, catálogo de dependencias, instalador y las suites extra (pide UAC, horas)' $ReleaseValidation.IsPresent) {
             $ReleaseValidation = [switch]::new($true)
             $FullTests = [switch]::new($true)
             $VideoTest = [switch]::new($true)
             $DownloadTests = [switch]::new($true)
-            $DependencyAudit = [switch]::new($true)
+            $DependencyCatalog = [switch]::new($true)
             $InstallerTest = [switch]::new($true)
+            $ExtraSuites = [switch]::new($true)
             if (-not $Installer.IsPresent) {
                 $Installer = [switch]::new($true)
                 Write-Host '  La validación completa prueba el instalador: se generará también.' -ForegroundColor DarkGray
             }
         }
+    }
+    if (-not $NoGitHubSuite.IsPresent) {
+        $GitHubSuite = [switch]::new((Read-BuildChoice 'Ensayar antes lo que hará GitHub al subir el commit' ($GitHubSuite.IsPresent -or $ReleaseValidation.IsPresent)))
     }
     $CrossLinux = Read-BuildChoice 'Ejecutar también la build Linux mediante WSL' $CrossLinux
     $NoRun = [switch](-not (Read-BuildChoice 'Lanzar la aplicación al terminar' (-not $NoRun)))
@@ -801,6 +841,27 @@ function Test-Command ($Name) {
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
 }
 
+function Get-WTerminalProgramRoots {
+    # 21-12: fuera de una pestaña de WTerminal no hay WTERMINAL_PROGRAMS, y un
+    # programa instalado con la carpeta propia (winget --location) que no
+    # registra su carpeta (OpenVPN) no se encontraba. Se leen las mismas
+    # preferencias que usa config::toolchain_store.
+    $roots = @()
+    if ($env:WTERMINAL_PROGRAMS) { $roots += $env:WTERMINAL_PROGRAMS }
+    $settingsFile = Join-Path $env:APPDATA 'WTerminal\settings.json'
+    if (Test-Path -LiteralPath $settingsFile -PathType Leaf) {
+        try {
+            $settings = Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($pair in ("$($settings.toolchainStoreCategoryDirs)" -split '[;\r\n]')) {
+                if ($pair -match '^\s*programs\s*=\s*(.+?)\s*$') { $roots += $Matches[1] }
+            }
+            if ($settings.toolchainStoreDir) { $roots += (Join-Path "$($settings.toolchainStoreDir)" 'programas') }
+        } catch { }
+    }
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'WTerminal\entornos\programas') }
+    @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
+}
+
 function Resolve-ProbeExecutable {
     param([Parameter(Mandatory = $true)][hashtable]$Probe)
 
@@ -819,9 +880,9 @@ function Resolve-ProbeExecutable {
         'PostgreSQL' { @('C:\Program Files\PostgreSQL\*\bin\psql.exe', 'C:\Program Files (x86)\PostgreSQL\*\bin\psql.exe') }
         'Julia' { @((Join-Path $env:LOCALAPPDATA 'Programs\Julia-*\bin\julia.exe'), 'C:\Julia*\bin\julia.exe', 'C:\Program Files\Julia*\bin\julia.exe') }
         'R' { @('C:\Program Files\R\R-*\bin\x64\R.exe', 'C:\Program Files\R\R-*\bin\R.exe', 'C:\Program Files (x86)\R\R-*\bin\R.exe') }
-        'OpenVPN' { @('C:\Program Files\OpenVPN\bin\openvpn.exe', 'C:\Program Files (x86)\OpenVPN\bin\openvpn.exe') }
+        'OpenVPN' { @("$((Get-ItemProperty 'HKLM:\SOFTWARE\OpenVPN' -ErrorAction SilentlyContinue).'(default)')\bin\openvpn.exe", 'C:\Program Files\OpenVPN\bin\openvpn.exe', 'C:\Program Files (x86)\OpenVPN\bin\openvpn.exe') }
         'QEMU' { @('C:\Program Files\qemu\qemu-system-x86_64.exe', 'C:\Program Files\QEMU\qemu-system-x86_64.exe') }
-        'VirtualBox' { @('C:\Program Files\Oracle\VirtualBox\VBoxManage.exe', 'C:\Program Files (x86)\Oracle\VirtualBox\VBoxManage.exe') }
+        'VirtualBox' { @("$((Get-ItemProperty 'HKLM:\SOFTWARE\Oracle\VirtualBox' -ErrorAction SilentlyContinue).InstallDir)\VBoxManage.exe", 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe', 'C:\Program Files (x86)\Oracle\VirtualBox\VBoxManage.exe') }
         'NSudo' { @('C:\WSCore\Components\Hooks\NSudo\NSudoLC.exe') }
         default { @() }
     }
@@ -829,6 +890,33 @@ function Resolve-ProbeExecutable {
         $candidate = Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue |
             Select-Object -First 1
         if ($candidate) { return [string]$candidate.FullName }
+    }
+    # 21-12: con la carpeta propia (winget --location), MariaDB, PostgreSQL, R,
+    # OpenVPN y QEMU no están en Program Files ni en el PATH, y la build los
+    # daba por no instalados (build del 21-12, 02:59) aunque la interfaz los
+    # encontraba. Igual que probe-windows-tools.ps1 desde el 06-12: la carpeta
+    # que registró su instalador y, si no registró ninguna, las de programas.
+    $prefix = switch ($Probe.Name) {
+        'MariaDB' { 'MariaDB ' } 'PostgreSQL' { 'PostgreSQL ' } 'R' { 'R for Windows' }
+        'OpenVPN' { 'OpenVPN' } 'QEMU' { 'QEMU' } 'MySQL' { 'MySQL Server ' } default { $null }
+    }
+    if (-not $prefix) { return $null }
+    $exeName = [IO.Path]::GetFileName([string]$Probe.Exe)
+    if (-not [IO.Path]::GetExtension($exeName)) { $exeName += '.exe' }
+    $roots = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+        Where-Object { "$($_.DisplayName)".StartsWith($prefix) } | ForEach-Object {
+            if ($_.InstallLocation) { "$($_.InstallLocation)".Trim('"') }
+            if ($_.DisplayIcon) { Split-Path ("$($_.DisplayIcon)" -split ',')[0].Trim('"') }
+        })
+    foreach ($programRoot in (Get-WTerminalProgramRoots)) {
+        $roots += @(Get-ChildItem -LiteralPath $programRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    }
+    foreach ($root in ($roots | Where-Object { $_ })) {
+        foreach ($candidate in @((Join-Path $root "bin\$exeName"), (Join-Path $root $exeName))) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
     }
     return $null
 }
@@ -1238,6 +1326,11 @@ foreach ($name in $spaceChecks.Keys) {
         Write-Ok "$freeGb GB libres en ${name}: ($use)"
     }
 }
+# La prueba del instalador se omite si WTerminal está instalado, y una omitida
+# deja la release sin poder publicarse: se dice ahora, no al cabo de horas (27-12).
+if ($InstallerTest.IsPresent -and (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'WTerminal\wterminal.exe'))) {
+    Write-Warn 'WTerminal está instalado: la prueba del instalador se omitirá y la build acabará marcada como no publicable. Desinstálalo antes, o pásala después sin recompilar (niveles-de-validacion-windows.md, 10.2).'
+}
 if ($targetPath -ne (Join-Path $ProjectRoot 'src-tauri\target')) {
     Write-Ok "src-tauri\target apunta a $targetPath"
 }
@@ -1275,6 +1368,23 @@ function Refresh-EnvironmentPath {
         }
     }
     $env:Path = $pathEntries -join ';'
+
+    # 21-12: las variables NUEVAS del usuario y de la máquina también entran,
+    # igual que hace la app al acabar una instalación (NEW_VARIABLES_PS). El
+    # instalador de Swift crea MIMALLOC_DISABLE_REDIRECT=1 en el usuario y, sin
+    # ella, `swift` y su `clang` se cierran dentro de mimalloc (0xC0000142 /
+    # 0xC0000409): la batería ampliada los daba por rotos con Swift bien
+    # instalado porque la build heredó un entorno anterior a la instalación.
+    # Nunca se cambia una variable que el proceso ya tenga.
+    foreach ($scope in 'Machine', 'User') {
+        $variables = [System.Environment]::GetEnvironmentVariables($scope)
+        foreach ($name in $variables.Keys) {
+            if ($name -ieq 'Path' -or $name -ieq 'PSModulePath') { continue }
+            if ($null -eq [System.Environment]::GetEnvironmentVariable($name, 'Process')) {
+                [System.Environment]::SetEnvironmentVariable($name, [string]$variables[$name], 'Process')
+            }
+        }
+    }
 }
 
 # Incluir los directorios habituales de Node y Rust sin eliminar las rutas que
@@ -1872,7 +1982,8 @@ if (-not $SkipChecks) {
     if ([string]::IsNullOrWhiteSpace($env:CARGO_PROFILE_DEV_DEBUG)) { $env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only' }
     if ([string]::IsNullOrWhiteSpace($env:CARGO_INCREMENTAL)) { $env:CARGO_INCREMENTAL = '0' }
     try {
-        $code = Invoke-Native 'npm' @('run', 'check') -CaptureOutput
+        # Lo mismo que «npm run check», con lo que no depende de nada a la vez.
+        $code = Invoke-Native 'node' @('scripts/run-checks.mjs', 'check') -CaptureOutput
     } finally {
         $env:CARGO_PROFILE_DEV_DEBUG = $previousDevDebug
         $env:CARGO_INCREMENTAL = $previousIncremental
@@ -1882,6 +1993,7 @@ if (-not $SkipChecks) {
         throw "Las comprobaciones fallaron (codigo $code). Usa -SkipChecks para saltarlas."
     }
     Write-Ok 'Todo verde'
+    $script:CheckLog = $script:LastNativeOutput
     Add-BuildTest 'Comprobaciones (npm run check: tipos, formato, clippy y pruebas de unidad)' 'OK'
 } else {
     Write-Step 'Ejecutando la auditoría mínima de workflows de GitHub'
@@ -1891,6 +2003,14 @@ if (-not $SkipChecks) {
     }
     Write-Warn 'Comprobaciones saltadas por peticion (-SkipChecks)'
     Add-BuildTest 'Comprobaciones (npm run check)' 'OMITIDAS' '-SkipChecks; solo la auditoría de workflows'
+}
+
+if ($GitHubSuite.IsPresent) {
+    Write-Step 'Ensayando lo que hará GitHub al subir el commit'
+    $code = Invoke-Native 'node' @('scripts/github-suite.mjs', '--no-linux') -CaptureOutput
+    $script:CheckLog += "`n$($script:LastNativeOutput)"
+    if ($code -ne 0) { throw "La suite GitHub falló (código $code): GitHub rechazaría este commit. -NoGitHubSuite la salta." }
+    Add-BuildTest 'Suite GitHub (trabajos de Windows en una copia limpia)' 'OK'
 }
 
 # ---------------------------------------------------------------------------
@@ -2137,7 +2257,8 @@ if ($Installer) {
 # Los marcadores son claves de preferencias/eventos estables del contrato
 # runtime; las herramientas opcionales se detectan en ejecución y nunca
 # condicionan la compilación.
-$frontendBundles = Get-ChildItem (Join-Path $ProjectRoot 'dist\assets') -Filter 'index-*.js' -File
+# Todos los .js: cada panel va en el suyo desde que se cargan al abrirlos.
+$frontendBundles = Get-ChildItem (Join-Path $ProjectRoot 'dist\assets') -Filter '*.js' -File
 $frontendText = ($frontendBundles | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
 foreach ($marker in @('shortcutPaneLeft', 'shortcutOpenSystemExplorer', 'environment-controls')) {
     if ($frontendText -notmatch [regex]::Escape($marker)) {
@@ -2390,7 +2511,7 @@ try {
     }
     if (-not $ready) {
         Show-SmokeDiagnostics $logPath $smokeToken
-        throw "La ventana siguio viva, pero frontend/xterm/PTY no confirmaron el arranque en 45 s. Revisa $logPath."
+        throw "La ventana siguio viva, pero frontend/xterm/PTY no confirmaron el arranque en 45 s. Revisa $(Join-Path (Get-BuildArtifactsDir) 'wterminal-main.log')."
     }
     Write-Ok 'Smoke mínimo completado: frontend, terminal y PTY confirmaron el arranque'
     Add-BuildTest 'Smoke mínimo (ventana, frontend, terminal y PTY)' 'OK'
@@ -2588,7 +2709,9 @@ if ($runExtendedTests) {
         }
         Write-Ok "$($probe.Name) respondió correctamente"
     }
-    Write-Host "    Resumen de herramientas: $($probes.Count - $missingProbes.Count)/$($probes.Count) disponibles." -ForegroundColor Cyan
+    $probeSummary = "Resumen de herramientas: $($probes.Count - $missingProbes.Count - $failedProbes.Count)/$($probes.Count) respondieron."
+    Write-Host "    $probeSummary" -ForegroundColor Cyan
+    $script:CheckLog += "`n$probeSummary"
     if ($missingProbes.Count -gt 0) {
         Write-Warn "Faltan $($missingProbes.Count) sondas: $($missingProbes -join ', ')"
     }
@@ -2632,6 +2755,7 @@ if ($runExtendedTests) {
         # anota y se relanza cuando han corrido los dos (antes, un solo fallo
         # dejaba el portable sin probar).
         $unpackedE2eFailure = $null
+        $unpackedVideo = $QuickValidation.IsPresent -or $VideoTest.IsPresent
         try {
             # El smoke activa CDP mediante la API de WebView2 al lanzar la app.
             # Probar la propia release evita una segunda compilación y asegura
@@ -2640,9 +2764,9 @@ if ($runExtendedTests) {
             New-Item -ItemType Directory -Force -Path $e2eUnpackedDir | Out-Null
             $env:LTERMINAL_SMOKE_REPORT = Join-Path $e2eUnpackedDir 'e2e-report.json'
             $env:E2E_CAPTURE_DIR = Join-Path $e2eUnpackedDir 'capturas'
-            # Con -QuickValidation este es el único recorrido completo: el
-            # vídeo de la suite «video» se graba aquí en vez de repetirlo.
-            if ($QuickValidation.IsPresent) { $env:E2E_CAPTURE_VIDEO = '1' }
+            # El vídeo de la suite «video» se graba aquí: es el mismo recorrido
+            # sobre el mismo ejecutable, y hacerlo dos veces no probaba más.
+            if ($unpackedVideo) { $env:E2E_CAPTURE_VIDEO = '1' }
             $e2eUnpackedStartedAt = [DateTime]::UtcNow
             $env:TAURI_NATIVE_DRIVER = $nativeE2eDriver
             # El binario lanzado por tauri-driver debe escribir en el mismo
@@ -2652,7 +2776,7 @@ if ($runExtendedTests) {
             $e2eReportPath = $env:LTERMINAL_SMOKE_REPORT
             Write-Host "    Informe E2E: $e2eReportPath" -ForegroundColor DarkGray
             $e2eCode = Invoke-Native 'npm' @('run', 'e2e')
-            if ($e2eCode -ne 0) { throw "E2E falló (código $e2eCode). Revisa el informe y el log en $logPath." }
+            if ($e2eCode -ne 0) { throw "E2E falló (código $e2eCode). Revisa el informe y el log en $(Join-Path $script:BuildArtifactsDir 'wterminal-main.log')." }
             Assert-E2eReport $e2eReportPath
             $reportCode = Invoke-Native 'node' @('scripts/verify-e2e-report.mjs', $e2eReportPath) -CaptureOutput
             # El verificador escribe «Informe E2E verificado» cuando todo va
@@ -2665,7 +2789,7 @@ if ($runExtendedTests) {
                 throw "El informe E2E está incompleto (código $reportCode): $e2eReportPath"
             }
             Write-Ok 'E2E confirmó todas las fases: ventana, terminal, paneles, comandos, preferencias y redimensionado'
-            Add-BuildTest "E2E completo del desempaquetado$(if ($QuickValidation.IsPresent) { ' (con vídeo)' })" 'OK' ('{0:N0} s' -f ([DateTime]::UtcNow - $e2eUnpackedStartedAt).TotalSeconds)
+            Add-BuildTest "E2E completo del desempaquetado$(if ($unpackedVideo) { ' (con vídeo)' })" 'OK' ('{0:N0} s' -f ([DateTime]::UtcNow - $e2eUnpackedStartedAt).TotalSeconds)
         } catch {
             Add-BuildTest 'E2E completo del desempaquetado' 'FALLO' $_.Exception.Message
             $unpackedE2eFailure = $_.Exception.Message
@@ -2743,7 +2867,7 @@ if ($runExtendedTests) {
                     } else {
                         Write-Host "    Informe E2E portable: $singleE2eReportPath" -ForegroundColor DarkGray
                         $singleE2eCode = Invoke-Native 'npm' @('run', 'e2e')
-                        if ($singleE2eCode -ne 0) { throw "E2E del portable falló (código $singleE2eCode). Revisa el informe y el log en $logPath." }
+                        if ($singleE2eCode -ne 0) { throw "E2E del portable falló (código $singleE2eCode). Revisa el informe y el log en $(Join-Path $script:BuildArtifactsDir 'wterminal-main.log')." }
                         Assert-E2eReport $singleE2eReportPath
                         $singleReportCode = Invoke-Native 'node' @('scripts/verify-e2e-report.mjs', $singleE2eReportPath) -CaptureOutput
                         $singleReportOutputFailed = $script:LastNativeOutput -match '(?im)(?:^\s*Error:|^\s*El E2E no\b|\binforme E2E (?:incompleto|no es|no valid[oó]|fall[oó])\b)'
@@ -2798,7 +2922,7 @@ if ($CrossLinux) {
 }
 
 if ($runExtendedTests) {
-    Write-Ok 'Validación completa de Windows: batería de herramientas y E2E ejecutados'
+    if ($script:PostBuildIssues.Count -eq 0) { Write-Ok 'Validación completa de Windows: batería de herramientas y E2E ejecutados' }
 } else {
     Write-Warn 'Validación parcial de Windows: solo se ejecutó el smoke mínimo; no se probaron pestañas, menús ni redimensionado.'
 }
@@ -3067,6 +3191,23 @@ if ($runExtendedTests -and -not [string]::IsNullOrWhiteSpace($e2eReportPath)) {
     }
 }
 
+# Que Windows deje abrir lo que se va a publicar, recién descargado.
+if (-not $Fast) {
+    Write-Step 'Abriendo cada paquete como recién descargado de Internet, con Defender'
+    $downloadedName = 'Paquetes recién descargados, con Defender'
+    & (Join-Path $PSScriptRoot 'test-downloaded-packages.ps1') -Package @($publishedArtifacts | ForEach-Object { Join-Path $releaseOut $_ })
+    $downloadedCode = $LASTEXITCODE
+    if ($downloadedCode -eq 0) {
+        Add-BuildTest $downloadedName 'OK' "$($publishedArtifacts.Count) paquetes"
+        $script:CheckLog += "`nResumen de paquetes: $($publishedArtifacts.Count)/$($publishedArtifacts.Count) se abren recién descargados."
+    } elseif ($downloadedCode -eq 2 -and -not $StrictTests.IsPresent) {
+        Add-BuildTest $downloadedName 'OMITIDO' 'Defender no estaba en condiciones de opinar'
+    } else {
+        Add-BuildTest $downloadedName 'FALLO' "código $downloadedCode"
+        Add-PostBuildIssue "$downloadedName (código $downloadedCode): Windows no dejaría abrir algún paquete, o no se pudo comprobar."
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 10. Suites E2E estandarizadas (tests/e2e/suites.mjs)
 # ---------------------------------------------------------------------------
@@ -3078,10 +3219,18 @@ if ($runExtendedTests -and -not [string]::IsNullOrWhiteSpace($e2eReportPath)) {
 # deja un resumen comparable en artifacts/release-validation.
 $suiteNames = @()
 if ($runExtendedTests -and -not $NoFocusedTests.IsPresent) { $suiteNames += 'focused' }
-if ($VideoTest.IsPresent) { $suiteNames += 'video' }
+if ($VideoTest.IsPresent -and -not $unpackedVideo) { $suiteNames += 'video' }
 if ($DownloadTests.IsPresent) { $suiteNames += 'downloads' }
+if ($DependencyCatalog.IsPresent) { $suiteNames += 'dependency-catalog' }
+# Solo si se pide: recorre el catálogo tarjeta a tarjeta, dos veces y con vídeo.
 if ($DependencyAudit.IsPresent) { $suiteNames += 'dependency-audit' }
+if ($InDepthTests.IsPresent) { $suiteNames += 'a-fondo' }
 if ($InstallerTest.IsPresent) { $suiteNames += 'installer' }
+# 21-12: las suites que antes no corría ningún nivel (tests/e2e/suites.mjs,
+# EXTRA_RELEASE_SUITES). admin-actions la última: quita y vuelve a poner Ant y
+# Maven. destructiva y real-install siguen fuera: cambian el equipo para
+# siempre, reinician o preparan la máquina.
+if ($ExtraSuites.IsPresent) { $suiteNames += @('components', 'nuevas', 'intermitentes', 'entornos-opcionales', 'admin-actions') }
 $script:SuiteSummaryPath = $null
 $script:SuiteOutDir = $null
 if ($suiteNames.Count -gt 0) {
@@ -3090,6 +3239,10 @@ if ($suiteNames.Count -gt 0) {
     $script:SuiteOutDir = $suiteOut
     $suiteArgs = @('scripts/run-e2e-suite.mjs', '--binary', (Join-Path $distDir 'wterminal.exe'), '--suite', ($suiteNames -join ','), '--out', $suiteOut)
     if ($QuickValidation.IsPresent) { $suiteArgs += '--quick' }
+    if ($VideoTest.IsPresent) { $suiteArgs += '--installer-video' }
+    if ($InDepthTests.IsPresent) { $suiteArgs += '--installer-full' }
+    # Las que solo usan su ventana, de dos en dos (`together` en suites.mjs).
+    $suiteArgs += @('--windows', '2')
     if ($InstallerTest.IsPresent) {
         if ($installerReleasePath -and (Test-Path -LiteralPath $installerReleasePath -PathType Leaf)) {
             $suiteArgs += @('--installer', $installerReleasePath, '--release-dir', $distDir)
@@ -3138,6 +3291,61 @@ if ($suiteNames.Count -gt 0) {
     }
 }
 
+# La integración con el Explorador, sobre este mismo código: el informe la lee
+# de artifacts\windows-integration y sin esto llevaba la última hecha a mano.
+if ($ExtraSuites.IsPresent) {
+    $shellTestName = 'WTerminal en el Explorador de Windows (menús, «Abrir con» y doble clic)'
+    Write-Step $shellTestName
+    $shellTestCode = Invoke-Native 'npm' @('run', 'test:windows-shell')
+    if ($shellTestCode -eq 0) {
+        Add-BuildTest $shellTestName 'OK'
+    } else {
+        Add-BuildTest $shellTestName 'FALLO' "código $shellTestCode"
+        Add-PostBuildIssue "$shellTestName (código $shellTestCode)"
+    }
+}
+
+# 11. Informe de la versión (23-12, Romen: «que las suites completas, con todo
+# incluido, o release, generen el informe»): scripts/build-report.mjs con la
+# carpeta de esta pasada y los recorridos de la carpeta y del portable. Lo
+# rellenado a mano sale de documentacion/versiones/<versión>.json; lo que
+# falte se completa con npm run report:fill -- --label <etiqueta>. Con la
+# build en verde y firmada, el informe va además a release\ y se vuelve a
+# firmar SHA256SUMS con él (26-12, Romen: «se debería copiar automáticamente a
+# la carpeta de releases»). Un fallo aquí no cambia el veredicto: solo avisa.
+$script:ReportDir = $null
+if ($script:SuiteOutDir -and -not $Fast -and -not $NoReport.IsPresent -and (Test-Path -LiteralPath $script:SuiteOutDir -PathType Container)) {
+    Write-Step 'Informe de la versión'
+    [IO.File]::WriteAllText((Join-Path $script:SuiteOutDir 'comprobaciones.log'), $script:CheckLog)
+    $reportLabel = (Split-Path $script:SuiteOutDir -Leaf) -replace '^WTerminal-', ''
+    $reportArgs = @('scripts/build-report.mjs', '--label', $reportLabel, '--validation-dir', $script:SuiteOutDir)
+    foreach ($compileReport in @($e2eReportPath, $singleE2eReportPath)) {
+        if (-not [string]::IsNullOrWhiteSpace($compileReport) -and (Test-Path -LiteralPath $compileReport -PathType Leaf)) { $reportArgs += @('--compile-report', $compileReport) }
+    }
+    $reportCode = Invoke-Native 'node' $reportArgs
+    # Lo que solo sabe una persona se pregunta aquí, con alguien delante. Sin
+    # nadie, el informe sale marcado y se rellena con report:fill.
+    $reportContent = Join-Path $ProjectRoot "documentacion\versiones\$version.json"
+    if ($reportCode -eq 0 -and $canPromptVersion -and (Select-String -LiteralPath $reportContent -Pattern 'RELLENAR:' -SimpleMatch -Quiet)) {
+        [void](Invoke-Native 'node' @('scripts/report-fill.mjs', '--label', $reportLabel))
+    }
+    if ($reportCode -eq 0) {
+        $script:ReportDir = Join-Path $ProjectRoot "artifacts\release-report\$reportLabel"
+        Write-Ok "Informe de la versión: $script:ReportDir (rellenar: npm run report:fill -- --label $reportLabel)"
+        # --release escribe siempre en release\ del proyecto: no vale con LTERMINAL_RELEASE_DIR.
+        if ($script:PostBuildIssues.Count -gt 0 -or -not $script:SigningKeysDirResolved -or $releaseOut -ne (Join-Path $ProjectRoot 'release')) {
+            Write-Warn 'El informe no se copia a release\: solo con la build en verde, firmada y en la carpeta de siempre.'
+        } elseif ((Invoke-Native 'node' @('scripts/build-report.mjs', '--label', $reportLabel, '--release', '--keys-dir', $script:SigningKeysDirResolved)) -eq 0) {
+            Sync-PublishedFiles $releaseOut
+            Write-Ok 'Informe copiado a release\ y SHA256SUMS firmado con él'
+        } else {
+            Write-Warn "El informe no está en release\ (el motivo, arriba). Con todo rellenado: npm run report:build -- --label $reportLabel --release"
+        }
+    } else {
+        Write-Warn "No se pudo generar el informe de la versión (código $reportCode). Se puede repetir: npm run report:build -- --label $reportLabel --validation-dir $($script:SuiteOutDir)"
+    }
+}
+
 if (-not $NoRun) {
     Write-Step 'Lanzando la version compilada'
     Start-Process -FilePath (Join-Path $distDir 'wterminal.exe') -WorkingDirectory $distDir
@@ -3147,6 +3355,7 @@ Write-BuildSummary
 Write-Host ''
 Write-Host "Listo. WTerminal $version compilado y verificado." -ForegroundColor Green
 if ($script:SuiteSummaryPath) { Write-Host "  Validación E2E: $script:SuiteSummaryPath" }
+if ($script:ReportDir) { Write-Host "  Informe de la versión: $script:ReportDir" }
 if ($script:PostBuildIssues.Count -gt 0) {
     Write-Host ''
     Write-Host 'La build terminó y publicó sus artefactos, pero quedaron validaciones pendientes:' -ForegroundColor Yellow
@@ -3189,6 +3398,7 @@ if ($Latest -and -not $Fast) {
     try {
         Restore-VersionManifests
     } finally {
+        Save-AppLog
         if ($script:BuildTempDir -and (Test-Path -LiteralPath $script:BuildTempDir -PathType Container)) {
             try {
                 Remove-Item -LiteralPath $script:BuildTempDir -Recurse -Force -ErrorAction Stop

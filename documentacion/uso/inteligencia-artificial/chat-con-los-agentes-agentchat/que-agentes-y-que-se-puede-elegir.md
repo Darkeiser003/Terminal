@@ -9,7 +9,7 @@
 En el desplegable salen arriba los instalados que admiten una pregunta suelta.
 Al final, separadas bajo «Solo en su pestaña (se abre aparte)», las que algo
 puede dejar entrar en el chat, con el motivo al pasar el ratón: un ajuste de
-WTerminal (Amp con «Dejar editar», Grok con «Omitir permisos») o su propia
+WTerminal (Amp con «Dejar editar», Grok con «Acceso completo») o su propia
 configuración (Continue sin `~/.continue/config.yaml`, `needs-config`). Elegir
 una la abre en una pestaña y el chat sigue con el agente que tenía (14-11,
 Romen: el renglón «En su pestaña:» de antes no se entendía). Las que nunca
@@ -36,7 +36,7 @@ quedaba vacía hasta cerrarlo y abrirlo).
 | Crush | `crush run --quiet` | `-m` (14-11: `crush run` ya lo tiene) | `--reasoning-effort` |
 | llm, mods, AIChat | tal cual | `-m` | no tiene |
 | ShellGPT | tal cual | `--model` | no tiene |
-| Grok CLI | `grok -p …` (node directo, sin cmd), solo con «Omitir permisos» (apartado 9) | `-m` (sugiere grok-code-fast-1 y grok-4-latest) | no tiene |
+| Grok CLI | `grok -p …` (node directo, sin cmd), solo con «Acceso completo» (apartado 9) | `-m` (sugiere grok-code-fast-1 y grok-4-latest) | no tiene |
 | Continue CLI | `cn --silent --readonly -p …` (node directo, sin cmd) | `--model` | no tiene |
 | opencode | `opencode run --agent plan …` (la pregunta detrás, con el `.exe` del paquete directamente, sin cmd) | `-m proveedor/modelo` | no tiene |
 | Amp | `amp -x`, pregunta por la entrada estándar; solo con «Dejar editar» (apartado 9) | no tiene (`-m` es su modo de agente) | no tiene |
@@ -54,7 +54,7 @@ quedaba vacía hasta cerrarlo y abrirlo).
   - mods y AIChat: su YAML;
   - llm: `llm models default`.
 
-  Si no lo dice en ningún sitio, la opción es «El que decida <agente>» (su valor
+  Si no lo dice en ningún sitio, la opción es «El de <agente>» (su valor
   de fábrica o el de tu cuenta). Los demás modelos salen de lo que trae el
   propio agente instalado, así que la lista es la de esa versión (14-11, Romen:
   «solo Claude muestra la lista de modelos»):
@@ -97,7 +97,7 @@ quedaba vacía hasta cerrarlo y abrirlo).
 ### 2.5 Lo particular de cada agente
 
 - **Fuera del chat, en su pestaña:**
-  - Grok, mientras «Omitir permisos» no esté habilitado, y Amp, mientras no
+  - Grok, mientras «Acceso completo» no esté habilitado, y Amp, mientras no
     esté «Dejar editar» (apartado 9);
   - aider: la primera vez abre un asistente que pregunta (en el chat se
     quedaría colgado) y deja sus archivos de historial en la carpeta; su modo

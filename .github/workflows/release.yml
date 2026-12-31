@@ -11,6 +11,9 @@ on:
         required: true
         type: string
 
+# Las claves públicas y la identidad no son secretas: van en variables del
+# repositorio (Settings > Variables). Si siguen como secretos, también valen.
+# Las privadas, solo en secretos del entorno «release».
 permissions: {}
 
 concurrency:
@@ -20,7 +23,7 @@ concurrency:
 jobs:
   linux:
     name: AppImage Linux
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -28,13 +31,13 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.12.0
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
-          toolchain: stable
+          toolchain: 1.101.0
       - name: Dependencias de AppImage
         run: |
           sudo apt-get update
@@ -44,12 +47,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           LTERMINAL_REQUIRE_SIGNING: '0'
-          LTERMINAL_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}
-          LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}
-          LTERMINAL_SSH_UPDATE_IDENTITY: ${{ secrets.LTERMINAL_SSH_SIGNING_IDENTITY }}
+          LTERMINAL_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}
+          LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_SSH_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}
+          LTERMINAL_SSH_UPDATE_IDENTITY: ${{ vars.LTERMINAL_SSH_SIGNING_IDENTITY || secrets.LTERMINAL_SSH_SIGNING_IDENTITY }}
         run: npm run dist:linux -- --version "${RELEASE_TAG#v}" --no-run --no-extended-tests --no-install
       - name: Guardar artefactos Linux para publicación conjunta
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lterminal-linux-release
           path: release/*.AppImage
@@ -57,7 +60,7 @@ jobs:
 
   windows:
     name: ZIP portable e instalador NSIS Windows
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: read
     steps:
@@ -65,40 +68,42 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.12.0
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
-          toolchain: stable
+          toolchain: 1.101.0
       - run: npm ci
       - name: Compilar ZIP e instalador
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           LTERMINAL_REQUIRE_SIGNING: '0'
-          LTERMINAL_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}
-          LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}
-          LTERMINAL_SSH_UPDATE_IDENTITY: ${{ secrets.LTERMINAL_SSH_SIGNING_IDENTITY }}
+          LTERMINAL_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}
+          LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_SSH_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}
+          LTERMINAL_SSH_UPDATE_IDENTITY: ${{ vars.LTERMINAL_SSH_SIGNING_IDENTITY || secrets.LTERMINAL_SSH_SIGNING_IDENTITY }}
         run: ./windows/build.ps1 -Version ($env:RELEASE_TAG -replace '^v', '') -NoRun -NonInteractive -FullTests
       - name: Guardar artefactos Windows para publicación conjunta
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lterminal-windows-release
           path: |
             release/*.zip
             release/*-x64-setup.exe
-            release/*-Portable.exe
           if-no-files-found: error
 
   publish:
     name: Firmar manifiesto y publicar release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [linux, windows]
+    environment: release
     permissions:
       actions: read
+      attestations: write
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,10 +120,10 @@ jobs:
       - name: Crear, firmar y verificar un manifiesto común
         env:
           LTERMINAL_SIGNING_PRIVATE_KEY: ${{ secrets.LTERMINAL_SIGNING_PRIVATE_KEY }}
-          LTERMINAL_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}
+          LTERMINAL_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}
           LTERMINAL_SSH_SIGNING_PRIVATE_KEY: ${{ secrets.LTERMINAL_SSH_SIGNING_PRIVATE_KEY }}
-          LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}
-          LTERMINAL_SSH_SIGNING_IDENTITY: ${{ secrets.LTERMINAL_SSH_SIGNING_IDENTITY }}
+          LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_SSH_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}
+          LTERMINAL_SSH_SIGNING_IDENTITY: ${{ vars.LTERMINAL_SSH_SIGNING_IDENTITY || secrets.LTERMINAL_SSH_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
           test -n "$LTERMINAL_SSH_SIGNING_PRIVATE_KEY" || { echo 'Falta el secreto de firma SSH de releases.' >&2; exit 1; }
@@ -136,6 +141,12 @@ jobs:
           node scripts/sign-release-manifest.mjs --manifest release/SHA256SUMS.txt --signature release/SHA256SUMS.txt.sig --verify
           node scripts/sign-release-ssh.mjs --manifest release/SHA256SUMS.txt --signature release/SHA256SUMS.txt.sshsig
           node scripts/sign-release-ssh.mjs --manifest release/SHA256SUMS.txt --signature release/SHA256SUMS.txt.sshsig --verify
+      # Cualquiera puede comprobar de qué commit salió cada archivo:
+      # gh attestation verify <archivo> --repo Darkeiser003/Terminal
+      - name: Certificar la procedencia de cada archivo
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
       - name: Publicar artefactos
         env:
           GH_TOKEN: ${{ github.token }}

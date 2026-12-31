@@ -2,7 +2,7 @@
 
 [Documentación](../../../../../README.md) › [Referencia del código](../../../README.md) › `src-tauri/src/app/external_open.rs`
 
-**Qué es** (del [mapa del código](../../../../../arquitectura/mapa-del-codigo/README.md)): Quién atiende el contrato (11-12). **Cliente** (`dispatch`, en `run` antes de la ventana): manda la petición a la WTerminal abierta y sale, o abre la ventana con ella; `--admin` sin elevar pide el UAC aquí. **Ventana** (`start_server`, `handle`): abre la pestaña con su entorno, carpeta, nombre y orden a la vista (la regla de scripts del panel), otra ventana si se pide o lo dice `externalOpenTarget`, otra ventana elevada con UAC para `admin`, y las consolas traspasadas (`adopt`); evento `external-open` y la ventana al frente. **Arranque** (`apply_startup_request`).
+**Qué es** (del [mapa del código](../../../../../arquitectura/mapa-del-codigo/README.md)): Quién atiende el contrato (11-12). **Cliente** (`dispatch`, en `run` antes de la ventana): manda la petición a la WTerminal abierta y sale, o abre la ventana con ella; `--admin` sin elevar pide el UAC aquí. **Ventana** (`start_server`, `handle`): abre la pestaña con su entorno, carpeta, nombre y orden a la vista (la de `run_rule.rs`), otra ventana si se pide o lo dice `externalOpenTarget`, otra ventana elevada con UAC para `admin`, y las consolas traspasadas (`adopt`); evento `external-open` y la ventana al frente. **Arranque** (`apply_startup_request`).
 
 **Lo que dice el propio archivo:**
 
@@ -22,7 +22,7 @@
 > - **La primera pestaña** de una ventana abierta con una petición
 >   ([`apply_startup_request`]).
 
-*Rust · 935 líneas*
+*Rust · 949 líneas*
 
 ## Lo que expone
 
@@ -39,7 +39,7 @@
 | `startup_environment` | función | El entorno de la primera pestaña, si se puede saber ya (inventario rápido): así no nace con otra shell que luego se cambia. |
 | `Dispatch` | enumeración | Qué hace `run` después de leer la orden. |
 | `send_to_running` | función | Manda una petición a la WTerminal abierta (la elevada si `elevated`). |
-| `dispatch` | función | Atiende una orden del contrato antes de abrir ninguna ventana. |
+| `dispatch_in_turn` | función | Como [`dispatch`], pero si va a abrir la ventana espera su turno. Si otra estaba abriéndose, se vuelve a mirar: ya puede atender la petición en una pestaña suya. |
 
 ## Eventos
 
@@ -49,11 +49,11 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`associationEditor`, `externalControl`, `externalOpenTarget`, `scriptRunCommands`
+`associationEditor`, `externalControl`, `externalOpenTarget`
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/app/panel_commands.rs`](panel_commands.rs.md), [`src-tauri/src/app/state.rs`](state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/config/programs.rs`](../config/programs.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/platform/handoff_banner.rs`](../platform/handoff_banner.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/windows_integration.rs`](../platform/windows_integration.rs.md), [`src-tauri/src/scripts/mod.rs`](../scripts/mod.rs.md), [`src-tauri/src/scripts/scan.rs`](../scripts/scan.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md), [`src-tauri/src/terminal/handoff.rs`](../terminal/handoff.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
+**Usa:** [`src-tauri/src/app/panel_commands.rs`](panel_commands.rs.md), [`src-tauri/src/app/state.rs`](state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/config/programs.rs`](../config/programs.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/windows_integration.rs`](../platform/windows_integration.rs.md), [`src-tauri/src/scripts/runners.rs`](../scripts/runners.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md), [`src-tauri/src/terminal/handoff.rs`](../terminal/handoff.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 
 **Lo usan:** [`src-tauri/src/terminal/handoff.rs`](../terminal/handoff.rs.md)
 

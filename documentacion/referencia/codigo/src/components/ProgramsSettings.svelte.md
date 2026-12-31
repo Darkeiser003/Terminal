@@ -16,7 +16,7 @@
 > desplegables enseñan el valor de verdad en vez de «lo que trae el
 > programa», salvo cuando no se sabe cuál es.
 
-*Svelte 5 · 357 líneas*
+*Svelte 5 · 374 líneas*
 
 ## Ajustes que lee
 

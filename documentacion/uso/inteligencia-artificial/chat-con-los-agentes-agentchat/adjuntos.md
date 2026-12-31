@@ -4,7 +4,7 @@
 
 ## 4. Adjuntos
 
-Con el clip (abajo, junto a «contexto») se añaden hasta 5 archivos de texto por
+Con el clip (abajo, junto a «contexto de la última salida en consola») se añaden hasta 5 archivos (`agentChatMaxAttachments`) de texto por
 pregunta. Cada uno va en su propio bloque, con su nombre.
 
 - Un archivo de más de 100 KB se manda cortado (se avisa: «solo el principio»).

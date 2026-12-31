@@ -8,4 +8,4 @@
 
 > Consulta y aplicación de actualizaciones de la aplicación.
 
-*Rust · 7 líneas*
+*Rust · 8 líneas*

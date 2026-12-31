@@ -37,7 +37,7 @@
 
 **Usa:** [`src-tauri/src/projects/github.rs`](../projects/github.rs.md)
 
-**Lo usan:** [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/updater/commands.rs`](../updater/commands.rs.md), [`src-tauri/src/updater/self_update.rs`](../updater/self_update.rs.md)
+**Lo usan:** [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/projects/release_watch.rs`](../projects/release_watch.rs.md), [`src-tauri/src/updater/commands.rs`](../updater/commands.rs.md), [`src-tauri/src/updater/self_update.rs`](../updater/self_update.rs.md)
 
 ## Lo que garantizan sus pruebas
 

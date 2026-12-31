@@ -46,6 +46,9 @@ y repintan la línea, y cada repintado llega como una lectura aparte.
   esperaba entonces solo 1,5 s al siguiente trozo y, con el equipo cargado, la
   orden llegaba en 10-11 entregas (build 91, 3 de 6 con Clink; prueba
   `lo_leido_antes_de_pedir_la_retencion_no_se_la_lleva`).
+  Un salto de línea solo cuenta como el Intro si ya ha salido el final de la
+  orden (`echo_finished`): al cambiar de tamaño, Clink redibuja el prompt y lo
+  escrito con sus propios saltos. Si la shell no repite la orden, se suelta a 1 s.
 - **Pestaña recién abierta** (un `.ps1` de la Biblioteca lanzado desde cmd
   abre una de PowerShell): la orden espera en `pending_commands` al marcador
   del inicializador y, con la opción encendida, no se escribe justo ahí, sino

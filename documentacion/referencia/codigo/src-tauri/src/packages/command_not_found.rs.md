@@ -14,7 +14,7 @@
 >
 > Port de `electron/main/commandNotFound.js`.
 
-*Rust · 340 líneas*
+*Rust · 403 líneas*
 
 ## Lo que expone
 
@@ -23,16 +23,19 @@
 | `detect_missing_command` | función | El nombre de la herramienta que falta, o `None` si el fragmento de salida no contiene ninguno de los patrones conocidos de "no encontrado". |
 | `ToolSuggestion` | estructura | — |
 | `SuggestionContext` | estructura | Contexto de la pestaña donde falló el comando: decide si la instalación tiene que ocurrir en el host o dentro de una distro WSL. |
-| `resolve_tool_suggestion` | función | Resuelve el nombre de herramienta detectado a una sugerencia concreta para el SO actual, o `None` si no es una herramienta reconocida. |
+| `resolve_tool_suggestion` | función | Resuelve el nombre de herramienta detectado a una sugerencia concreta para el SO actual, o `None` si no es una herramienta reconocida. Lo que no está en [`KNOWN_TOOLS`] se busca en el catálogo de instalación. |
 
 ## Relaciones
 
-**Lo usan:** [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
+**Usa:** [`src-tauri/src/packages/actions.rs`](actions.rs.md), [`src-tauri/src/scripts/runners.rs`](../scripts/runners.rs.md)
+
+**Lo usan:** [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/scripts/runners/tests.rs`](../scripts/runners/tests.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-12 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+14 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- Lo que ejecuta archivos se instala igual en las dos tablas
 - Se reconoce el error de cmd en los dos idiomas
 - Cmd entrecomilla con dobles y tambien se reconoce
 - Se reconoce el error de powershell
@@ -42,6 +45,7 @@
 - Una herramienta desconocida no da sugerencia
 - Cada plataforma propone su propia accion
 - Una herramienta sin instalacion se reconoce pero no propone nada
+- Lo que no esta en la lista sale del catalogo
 - Dentro de wsl la instalacion va a la distro
 - En wsl lo que no instala la distro cae al host
 - El nombre de la distro se reduce a un id seguro

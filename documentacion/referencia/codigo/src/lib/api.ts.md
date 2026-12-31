@@ -14,7 +14,7 @@
 > La mayoría de llamadas llevan un `tabId`: cada pestaña tiene su propio pty en
 > el backend, y hay que decirle a cuál se refiere cada una.
 
-*TypeScript · 1012 líneas*
+*TypeScript · 1139 líneas*
 
 ## Función → comando IPC → archivo de Rust
 
@@ -48,8 +48,9 @@
 | `cdToScript` | `scripts_cd` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `checkForUpdate` | `update_check` | [`src-tauri/src/updater/commands.rs`](../../src-tauri/src/updater/commands.rs.md) | [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `checkForUpdateOnStartup` | `update_check_on_startup` | [`src-tauri/src/updater/commands.rs`](../../src-tauri/src/updater/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
-| `checkInstallAction` | `install_check` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md) |
+| `checkInstallAction` | `install_check` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `checkPackageUpdatesOnStartup` | `package_updates_check` | [`src-tauri/src/updater/commands.rs`](../../src-tauri/src/updater/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
+| `checkProjectUpdatesOnStartup` | `projects_updates_check` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
 | `chooseProjectsFolder` | `projects_choose_folder` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
 | `clearToolchainCaches` | `toolchain_store_clear_caches` | [`src-tauri/src/config/toolchain_store.rs`](../../src-tauri/src/config/toolchain_store.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `clipEntry` | `explorer_clip` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
@@ -58,14 +59,17 @@
 | `confirmStoreAdopt` | `store_adopt_confirm` | [`src-tauri/src/config/store_adopt.rs`](../../src-tauri/src/config/store_adopt.rs.md) | [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `createEntry` | `explorer_create` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
 | `createTab` | `tabs_create` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
+| `cutInstallQueue` | `install_queue_cut` | [`src-tauri/src/packages/install_queue.rs`](../../src-tauri/src/packages/install_queue.rs.md) | [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md) |
 | `defaultTerminalStatus` | `windows_default_terminal_status` | [`src-tauri/src/platform/default_terminal.rs`](../../src-tauri/src/platform/default_terminal.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `detectImportableProject` | `projects_detect` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
 | `disableWindowsSudo` | `windows_sudo_disable` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `dismissImportableProject` | `projects_dismiss_suggestion` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
+| `downloadProjectUpdate` | `projects_updates_download` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
 | `downloadRelease` | `projects_download_release` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `enableWindowsSudo` | `windows_sudo_enable` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `exportAgentChat` | `agent_chat_export` | [`src-tauri/src/environments/agent_chat_history.rs`](../../src-tauri/src/environments/agent_chat_history.rs.md) | [`src/components/AgentChats.svelte`](../components/AgentChats.svelte.md) |
 | `exportProfile` | `profile_export` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `exportSkin` | `skins_export` | [`src-tauri/src/config/skins.rs`](../../src-tauri/src/config/skins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `exportStoreList` | `store_export` | [`src-tauri/src/config/store_adopt.rs`](../../src-tauri/src/config/store_adopt.rs.md) | [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `folderSize` | `explorer_size` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
 | `followTab` | `explorer_follow` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
@@ -76,11 +80,11 @@
 | `getPathIntegration` | `path_integration_status` | [`src-tauri/src/platform/path_integration.rs`](../../src-tauri/src/platform/path_integration.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `getPreferences` | `settings_get` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `getProjectsState` | `projects_state_get` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
-| `getShellAssistStatus` | `shell_assist_status` | — | [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `getShellAssistStatus` | `shell_assist_status` | [`src-tauri/src/terminal/shell_assist.rs`](../../src-tauri/src/terminal/shell_assist.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `getStoreAdoptCandidates` | `store_adopt_candidates` | [`src-tauri/src/config/store_adopt.rs`](../../src-tauri/src/config/store_adopt.rs.md) | [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `getToolchainExternalSizes` | `toolchain_store_external_sizes` | [`src-tauri/src/config/toolchain_store.rs`](../../src-tauri/src/config/toolchain_store.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `getToolchainStore` | `toolchain_store_status` | [`src-tauri/src/config/toolchain_store.rs`](../../src-tauri/src/config/toolchain_store.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
-| `getWindowsIntegration` | `windows_integration_status` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
+| `getWindowsIntegration` | `windows_integration_status` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `gitDownloadedStatus` | `git_downloaded_status` | [`src-tauri/src/projects/git_local.rs`](../../src-tauri/src/projects/git_local.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
 | `githubAdminAction` | `github_admin_action` | [`src-tauri/src/projects/gh_admin.rs`](../../src-tauri/src/projects/gh_admin.rs.md) | [`src/components/GithubAdmin.svelte`](../components/GithubAdmin.svelte.md) |
 | `githubAdminList` | `github_admin_list` | [`src-tauri/src/projects/gh_admin.rs`](../../src-tauri/src/projects/gh_admin.rs.md) | [`src/components/GithubAdmin.svelte`](../components/GithubAdmin.svelte.md) |
@@ -128,17 +132,20 @@
 | `gitLocalBranch` | `git_local_branch` | [`src-tauri/src/projects/git_local.rs`](../../src-tauri/src/projects/git_local.rs.md) | [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md) |
 | `gitLocalCommit` | `git_local_commit` | [`src-tauri/src/projects/git_local.rs`](../../src-tauri/src/projects/git_local.rs.md) | [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md) |
 | `gitLocalStatus` | `git_local_status` | [`src-tauri/src/projects/git_local.rs`](../../src-tauri/src/projects/git_local.rs.md) | [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md) |
-| `importProfile` | `profile_import` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `importProfile` | `profile_import` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md) |
 | `importProject` | `projects_import` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
 | `importStoreList` | `store_import` | [`src-tauri/src/config/store_adopt.rs`](../../src-tauri/src/config/store_adopt.rs.md) | [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
+| `inspectProfile` | `profile_inspect` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md) |
 | `installPlugin` | `plugins_install` | [`src-tauri/src/config/plugins.rs`](../../src-tauri/src/config/plugins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `installSkin` | `skins_install` | [`src-tauri/src/config/skins.rs`](../../src-tauri/src/config/skins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `installUpdate` | `update_install` | [`src-tauri/src/updater/commands.rs`](../../src-tauri/src/updater/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `keepInstallQueueOpen` | `install_queue_keep_open` | [`src-tauri/src/packages/install_queue.rs`](../../src-tauri/src/packages/install_queue.rs.md) | [`src/components/InstallQueueStatus.svelte`](../components/InstallQueueStatus.svelte.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `listDirectory` | `explorer_list` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
 | `listDownloadedProjects` | `projects_downloaded` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
 | `listEnvironments` | `env_list` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `listInstallActions` | `install_list` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | — |
 | `listLToolsActions` | `ltools_actions_list` | [`src-tauri/src/packages/ltools.rs`](../../src-tauri/src/packages/ltools.rs.md) | [`src/components/CommandPalette.svelte`](../components/CommandPalette.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
-| `listPlugins` | `plugins_list` | [`src-tauri/src/config/plugins.rs`](../../src-tauri/src/config/plugins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `listPlugins` | `plugins_list` | [`src-tauri/src/config/plugins.rs`](../../src-tauri/src/config/plugins.rs.md) | — |
 | `listProgramSettings` | `programs_list` | [`src-tauri/src/config/programs.rs`](../../src-tauri/src/config/programs.rs.md) | [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md) |
 | `listScripts` | `scripts_list` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `listScriptsHere` | `scripts_list_here` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
@@ -146,6 +153,7 @@
 | `loadInstallCatalog` | `install_catalog` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md) |
 | `lookupProject` | `projects_lookup` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `markTabReady` | `tabs_ready` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
+| `openDefaultAppsSettings` | `windows_default_apps_settings` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `openDefaultTerminalSettings` | `windows_default_terminal_settings` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `openDirectory` | `explorer_open_directory` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md), [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
 | `openDirectoryWith` | `explorer_open_directory_with` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
@@ -153,36 +161,49 @@
 | `openInGithub` | `projects_open_github` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `openScript` | `scripts_open` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `openTerminalLink` | `terminal_open_link` | [`src-tauri/src/terminal/links.rs`](../../src-tauri/src/terminal/links.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
+| `packageUpdateSources` | `package_update_sources` | [`src-tauri/src/updater/commands.rs`](../../src-tauri/src/updater/commands.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `parseInternalCommand` | `internal_command_parse` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
 | `pasteEntry` | `explorer_paste` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
 | `pickTarget` | `scripts_pick_target` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | — |
 | `pinProject` | `projects_pin` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
 | `pinScript` | `scripts_pin` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `printBanner` | `pty_print_banner` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
+| `profileMissingPrograms` | `profile_missing_programs` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md) |
+| `profilePending` | `profile_pending` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md) |
+| `profilePendingClear` | `profile_pending_clear` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md) |
+| `profilePendingKeep` | `profile_pending_keep` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
 | `profileStatus` | `profile_status` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/SettingsResetDialog.svelte`](../components/SettingsResetDialog.svelte.md) |
 | `readBannerImage` | `banner_image_read` | [`src-tauri/src/terminal/banner_image.rs`](../../src-tauri/src/terminal/banner_image.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `refreshEnvironments` | `env_refresh` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `refreshInstallActions` | `install_refresh` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md) |
 | `regenerableClean` | `regenerable_clean` | [`src-tauri/src/config/regenerable.rs`](../../src-tauri/src/config/regenerable.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `regenerableSizes` | `regenerable_sizes` | [`src-tauri/src/config/regenerable.rs`](../../src-tauri/src/config/regenerable.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `releaseInstallQueue` | `install_queue_release` | [`src-tauri/src/packages/install_queue.rs`](../../src-tauri/src/packages/install_queue.rs.md) | [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md) |
+| `rememberTabs` | `tabs_remember` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
 | `removePlugin` | `plugins_remove` | [`src-tauri/src/config/plugins.rs`](../../src-tauri/src/config/plugins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `removeSkin` | `skins_remove` | [`src-tauri/src/config/skins.rs`](../../src-tauri/src/config/skins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `renameEntry` | `explorer_rename` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
 | `reportFrontendError` | `log_frontend_error` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
-| `requestWindowAttention` | `window_request_attention` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
+| `requestWindowAttention` | `window_request_attention` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md) |
 | `resetPreferences` | `settings_reset` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
+| `resetWindowsIntegration` | `windows_integration_reset` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `resize` | `pty_resize` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
 | `restartAsAdmin` | `app_restart_as_admin` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `restartUnelevated` | `app_restart_unelevated` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
+| `restoringTabs` | `tabs_restoring` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `revealWindow` | `frontend_reveal` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
-| `runInstallAction` | `install_run` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
+| `runInstallAction` | `install_run` | [`src-tauri/src/packages/commands.rs`](../../src-tauri/src/packages/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/MissingToolDialog.svelte`](../components/MissingToolDialog.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `runLToolsAction` | `ltools_action_run` | [`src-tauri/src/packages/ltools.rs`](../../src-tauri/src/packages/ltools.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `runProject` | `projects_run` | [`src-tauri/src/projects/commands.rs`](../../src-tauri/src/projects/commands.rs.md) | [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md) |
+| `runQueuedInstall` | `install_queue_run` | [`src-tauri/src/packages/install_queue.rs`](../../src-tauri/src/packages/install_queue.rs.md) | [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md) |
 | `runScript` | `scripts_run` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md) |
 | `runStoreAdopt` | `store_adopt_run` | [`src-tauri/src/config/store_adopt.rs`](../../src-tauri/src/config/store_adopt.rs.md) | [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `savePreferences` | `settings_save` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `saveProfileNow` | `profile_save_now` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/SettingsResetDialog.svelte`](../components/SettingsResetDialog.svelte.md) |
+| `saveSkin` | `skins_save` | [`src-tauri/src/config/skins.rs`](../../src-tauri/src/config/skins.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `saveTerminalOutput` | `terminal_save_output` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
-| `sendInput` | `pty_input` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md) |
+| `screenReaderActive` | `screen_reader_active` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
+| `sendInput` | `pty_input` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md) |
 | `setDefaultTerminal` | `windows_default_terminal_set` | [`src-tauri/src/platform/default_terminal.rs`](../../src-tauri/src/platform/default_terminal.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `setDefaultTerminalAdmin` | `windows_default_terminal_set_admin` | [`src-tauri/src/platform/default_terminal.rs`](../../src-tauri/src/platform/default_terminal.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `setDesktopIntegration` | `desktop_integration_set` | [`src-tauri/src/platform/desktop_entry.rs`](../../src-tauri/src/platform/desktop_entry.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
@@ -190,15 +211,17 @@
 | `setPluginEnabled` | `plugins_set_enabled` | [`src-tauri/src/config/plugins.rs`](../../src-tauri/src/config/plugins.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
 | `setProgramSetting` | `programs_set` | [`src-tauri/src/config/programs.rs`](../../src-tauri/src/config/programs.rs.md) | [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md) |
 | `setRunAsAdminFlag` | `windows_run_as_admin_set` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
-| `setWindowsIntegration` | `windows_integration_set` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md) |
-| `setWindowsIntegrationItem` | `windows_integration_item_set` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
+| `setWindowsIntegrationItem` | `windows_integration_item_set` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
 | `switchEnvironment` | `env_switch` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
-| `systemDriveFreeBytes` | `system_drive_free_bytes` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md) |
+| `systemDriveFreeBytes` | `system_drive_free_bytes` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/lib/low-disk.ts`](low-disk.ts.md) |
+| `tabRunning` | `tabs_running` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/lib/appState.svelte.ts`](appState.svelte.ts.md) |
 | `trashEntry` | `explorer_trash` | [`src-tauri/src/app/panel_commands.rs`](../../src-tauri/src/app/panel_commands.rs.md) | [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md) |
 | `undoProgramSetting` | `programs_undo` | [`src-tauri/src/config/programs.rs`](../../src-tauri/src/config/programs.rs.md) | [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md) |
 | `undoStoreAdopt` | `store_adopt_undo` | [`src-tauri/src/config/store_adopt.rs`](../../src-tauri/src/config/store_adopt.rs.md) | [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md) |
 | `updateProfile` | `profile_update` | [`src-tauri/src/app/commands.rs`](../../src-tauri/src/app/commands.rs.md) | [`src/App.svelte`](../App.svelte.md) |
+| `windowsChoicesApply` | `windows_choices_apply` | [`src-tauri/src/platform/first_run.rs`](../../src-tauri/src/platform/first_run.rs.md) | [`src/components/FirstSteps.svelte`](../components/FirstSteps.svelte.md) |
 | `windowsSudoStatus` | `windows_sudo_status` | [`src-tauri/src/platform/windows_integration.rs`](../../src-tauri/src/platform/windows_integration.rs.md) | [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md) |
+| `wslVirtualizationCheck` | `wsl_virtualization_check` | [`src-tauri/src/environments/wsl.rs`](../../src-tauri/src/environments/wsl.rs.md) | [`src/App.svelte`](../App.svelte.md) |
 
 ## Lo que expone
 
@@ -206,8 +229,14 @@
 |---|---|---|
 | `recordPerformance` | constante | Registra una métrica sin volver a instrumentar la propia llamada de log. |
 | `pendingIpcCalls` | función | — |
+| `setMessageLanguage` | función | El idioma de los mensajes que redacta Rust. Hay español e inglés: los demás idiomas leen el inglés, como en Entorno y dependencias. |
+| `shownMessage` | constante | Un texto de la app en un campo que también trae contenido de otros (el título y el estado de las filas de GitHub): lo pide quien sabe que es nuestro. |
 | `listTabs` | constante | — |
 | `createTab` | constante | — |
+| `rememberTabs` | constante | Las pestañas que hay, para recuperarlas al volver a abrir. |
+| `restoringTabs` | constante | Las de la última vez que faltan por abrir; solo la primera llamada. |
+| `tabRunning` | constante | Empieza o termina una orden: al cerrar la ventana se pregunta. |
+| `screenReaderActive` | constante | Windows dice que hay un lector de pantalla en marcha. |
 | `closeTab` | constante | — |
 | `activateTab` | constante | — |
 | `markTabReady` | constante | Avisa al backend de que ya existe un xterm para esta pestaña, para que entregue la salida que el pty produjo antes de que estuviera listo. |
@@ -222,7 +251,13 @@
 | `saveProfileNow` | constante | Guarda un perfil en su carpeta, sin diálogo (`<App>-Perfil-<fecha>`). |
 | `updateProfile` | constante | Guarda los ajustes actuales en un perfil que ya existe en su carpeta (21-11). |
 | `exportProfile` | función | — |
-| `importProfile` | función | — |
+| `pickProfile` | función | Elige un perfil para importarlo (el diálogo abre en su carpeta). |
+| `inspectProfile` | constante | Qué trae un perfil, sin restaurar nada (20-12). |
+| `importProfile` | constante | Restaura las partes elegidas de un perfil (todas las que trae si no se dicen). |
+| `profilePending` | constante | Los programas de un perfil importado por su script (`--import-profile`), pendientes de ofrecer: `[ruta del perfil, programas]`, o null. |
+| `profilePendingClear` | constante | Olvida los programas pendientes (al cerrar su lista). |
+| `profilePendingKeep` | constante | Lo que le queda a la cola del instalador, para seguir si se cierra a medias. |
+| `profileMissingPrograms` | constante | Qué falta aquí de los programas de un perfil (otra vez, tras la comprobación de Dependencias). |
 | `saveTerminalOutput` | constante | Devuelve la ruta elegida, o null si se cancela el diálogo. La ruta la decide el backend con el diálogo nativo: por IPC solo viaja el texto. |
 | `systemDriveFreeBytes` | constante | — |
 | `requestWindowAttention` | constante | Hace parpadear la ventana en la barra de tareas si no tiene el foco. |
@@ -230,15 +265,20 @@
 | `setPluginEnabled` | constante | — |
 | `installPlugin` | función | — |
 | `removePlugin` | constante | — |
+| `installSkin` | función | Instala el archivo elegido y devuelve su id con la lista nueva, o null si se cancela. |
+| `saveSkin` | constante | Guarda el tema del editor; `replace`, si ya estaba guardado. |
+| `removeSkin` | constante | — |
+| `exportSkin` | constante | — |
 | `getWindowsIntegration` | constante | — |
-| `setWindowsIntegration` | constante | — |
+| `resetWindowsIntegration` | constante | Los menús, las extensiones y la terminal predeterminada, como de fábrica. |
 | `getDesktopIntegration` | constante | «Abrir con LTerminal» en el gestor de archivos de Linux (17-11). |
 | `setDesktopIntegration` | constante | — |
 | `pickBannerImage` | función | Elige una imagen para el banner; `null` si se cancela. |
 | `readBannerImage` | constante | Imagen propia del banner como URL `data:` (validada por el backend). |
 | `setRunAsAdminFlag` | constante | Pone o quita la marca de compatibilidad RUNASADMIN de este ejecutable. |
-| `setWindowsIntegrationItem` | constante | Un elemento de la integración con Windows (11-12): `admin-menu`, `search` o `assoc.<ext>.<run\|open\|default>`. Lo mismo que `wterminal integration set`. |
+| `setWindowsIntegrationItem` | constante | Un elemento de la integración con Windows (11-12): `menus`, `any-file`, `admin-menu`, `search` o `assoc.<ext>.<run\|open\|default>`. Lo mismo que `wterminal integration set`. |
 | `openDefaultTerminalSettings` | constante | Abre el ajuste de Windows de la terminal predeterminada. |
+| `openDefaultAppsSettings` | constante | Abre la página de WTerminal en Aplicaciones predeterminadas de Windows: ahí se elige para cada extensión. |
 | `defaultTerminalStatus` | constante | WTerminal como terminal predeterminada de Windows (15-12): el estado. |
 | `setDefaultTerminal` | constante | Lo enciende o apaga para este usuario (vuelve lo que había). |
 | `setDefaultTerminalAdmin` | constante | También las consolas de administrador (HKLM): pide el UAC sin elevar. |
@@ -253,7 +293,8 @@
 | `getToolchainExternalSizes` | constante | Espacio de ubicaciones conocidas fuera de la carpeta propia. Puede tardar decenas de segundos la primera vez; el backend lo reutiliza unos minutos y `refresh` fuerza otra medición. |
 | `getShellAssistStatus` | constante | Qué herramienta da sugerencias y colores a cada shell y si está instalada. `refresh` hace el inventario detallado de WSL (segundos); sin él solo se usa lo que ya esté en caché. |
 | `openTerminalLink` | constante | Abre un enlace pulsado con Ctrl+clic en la salida de la terminal. El backend vuelve a validarlo (solo http, https y file) y decide qué hacer: navegador, carpeta o mostrar el archivo en su carpeta. |
-| `aiKeyOffer` | constante | Una IA acabó al abrirse: si su última salida pide la clave de API y esta IA se usa con una, qué variable es (nunca devuelve la clave). |
+| `wslVirtualizationCheck` | constante | Al abrir una pestaña de WSL: ¿algo impide virtualizar? (21-12). |
+| `aiKeyOffer` | constante | — |
 | `aiKeySave` | constante | Guarda la clave cifrada para este usuario (DPAPI). `invokeLogged` no registra los argumentos: la clave no llega al log. |
 | `aiKeyClear` | constante | Borra la clave guardada de esa IA. |
 | `aiKeyList` | constante | Las variables con clave de IA guardada (nunca las claves), para Ajustes. |
@@ -382,12 +423,25 @@
 | `checkInstallAction` | constante | Comprueba una herramienta concreta cuando el usuario la abre. |
 | `refreshInstallActions` | constante | Vuelve a detectar todo (WSL, daemon de Docker, adb y binarios del PATH) de forma explícita y devuelve la lista al día. |
 | `runInstallAction` | constante | Escribe la acción en la terminal. No la ejecuta por detrás: el comando se ve entero en la pestaña, y el usuario puede cancelarlo con Ctrl+C. |
+| `runQueuedInstall` | constante | Lanza un elemento de la cola de instalaciones en su pestaña (`tabId`) o, sin ella, en una nueva y reservada. |
+| `cutInstallQueue` | constante | La cola acabó: en su pestaña ya se puede escribir. |
+| `releaseInstallQueue` | constante | — |
+| `onInstallQueueClose` | constante | Se pidió cerrar la ventana con la cola en marcha: el usuario decide. |
+| `onRunningCommandsClose` | constante | Lo mismo, con órdenes en marcha en alguna pestaña (`closeWarning`). |
+| `closeWindow` | constante | — |
+| `keepInstallQueueOpen` | constante | No se cierra: la próxima vez se vuelve a preguntar. |
 | `ADMIN_NEEDED_EVENT` | constante | Evento de ventana: una acción necesita administrador (`InstallRunResult.needsAdmin`). |
+| `INSTALL_STARTED_EVENT` | constante | Evento de ventana: se escribió una acción de instalación en una pestaña. |
+| `INSTALL_FINISHED_EVENT` | constante | Evento de ventana: terminó en su pestaña una acción lanzada desde la app (`detail: { tabId, actionId, exitCode }`), se vuelva a detectar o no (20-12). La usa la cola de instalaciones para lanzar la siguiente. |
+| `INSTALL_REDETECTED_EVENT` | constante | Evento de ventana: terminó una instalación y se volvió a detectar. |
 | `listLToolsActions` | constante | Lee el catálogo ltools-actions-v1 del CLI instalado, sin instalar ni ejecutar nada. Si no existe, devuelve `available: false`. |
 | `runLToolsAction` | constante | Revalida el catálogo y escribe la acción elegida en una shell visible. |
 | `checkForUpdate` | constante | Consulta la última release del repositorio de la app y la compara con la versión que está corriendo. Un fallo de red no es un error: vuelve con el motivo dentro y sin ofrecer nada. |
 | `checkForUpdateOnStartup` | constante | Comprobación automática tras montar la interfaz; las copias de desarrollo vuelven de inmediato y no consultan la red. |
-| `checkPackageUpdatesOnStartup` | constante | Busca actualizaciones de aplicaciones con el gestor nativo, sin instalarlas. |
+| `checkProjectUpdatesOnStartup` | constante | Releases nuevas de los proyectos descargados y commits nuevos de los clonados, sin descargar nada (21-12). |
+| `downloadProjectUpdate` | constante | Baja los adjuntos emparejados de la release nueva de un proyecto vigilado. |
+| `checkPackageUpdatesOnStartup` | constante | Busca actualizaciones de programas en todos los orígenes, sin instalarlas. |
+| `packageUpdateSources` | constante | Los orígenes de programas de este equipo (sin preguntarles nada), para elegir en Ajustes de cuáles avisa el aviso de actualizaciones (23-12). |
 | `installUpdate` | constante | Descarga la versión nueva DONDE la app está instalada, la aplica y reinicia. Si va bien no devuelve nada: el proceso muere durante la llamada. |
 | `onUpdateProgress` | constante | — |
 | `getPreferences` | constante | — |
@@ -407,7 +461,8 @@
 | `onEnvironmentChanged` | constante | El entorno de una pestaña ha cambiado de verdad, con la etiqueta real que devuelve el backend. |
 | `onAgentControl` | constante | Una IA pide algo con `wterminal --ctl` (14-11). |
 | `onExternalOpen` | constante | Otro programa abrió una pestaña por la tubería de control (11-12). |
-| `agentControlReply` | constante | Lo que se le contesta: hecho, o el motivo. |
+| `windowsChoicesApply` | constante | Lo marcado en la guía del primer arranque de una copia sin instalar. |
+| `agentControlReply` | constante | — |
 | `onEnvironmentsUpdated` | constante | — |
 | `onCommandNotFound` | constante | La shell activa respondió "comando no encontrado" para una herramienta conocida (docker, git, node, python...). |
 | `onCurrentDirectoryChanged` | constante | La shell ha cambiado de carpeta; el explorador puede volver a seguir la pestaña activa sin tener que esperar a que el usuario pulse «Seguir». |
@@ -439,6 +494,6 @@
 
 ## Relaciones
 
-**Usa:** [`src/lib/agent-chat-history.ts`](agent-chat-history.ts.md), [`src/lib/types.ts`](types.ts.md)
+**Usa:** [`src/lib/agent-chat-history.ts`](agent-chat-history.ts.md), [`src/lib/localization.ts`](localization.ts.md), [`src/lib/types.ts`](types.ts.md)
 
-**Lo usan:** [`src/App.svelte`](../App.svelte.md), [`src/components/AgentChat.svelte`](../components/AgentChat.svelte.md), [`src/components/AgentChats.svelte`](../components/AgentChats.svelte.md), [`src/components/CommandPalette.svelte`](../components/CommandPalette.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md), [`src/components/FirstSteps.svelte`](../components/FirstSteps.svelte.md), [`src/components/GithubAdmin.svelte`](../components/GithubAdmin.svelte.md), [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md), [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md), [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/SettingsResetDialog.svelte`](../components/SettingsResetDialog.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md), [`src/lib/performance.ts`](performance.ts.md)
+**Lo usan:** [`src/App.svelte`](../App.svelte.md), [`src/components/AgentChat.svelte`](../components/AgentChat.svelte.md), [`src/components/AgentChats.svelte`](../components/AgentChats.svelte.md), [`src/components/CommandPalette.svelte`](../components/CommandPalette.svelte.md), [`src/components/DependenciesPanel.svelte`](../components/DependenciesPanel.svelte.md), [`src/components/ExplorerSidebar.svelte`](../components/ExplorerSidebar.svelte.md), [`src/components/FirstSteps.svelte`](../components/FirstSteps.svelte.md), [`src/components/GithubAdmin.svelte`](../components/GithubAdmin.svelte.md), [`src/components/GithubRepoManager.svelte`](../components/GithubRepoManager.svelte.md), [`src/components/InstallQueueStatus.svelte`](../components/InstallQueueStatus.svelte.md), [`src/components/MissingToolDialog.svelte`](../components/MissingToolDialog.svelte.md), [`src/components/ProfileImport.svelte`](../components/ProfileImport.svelte.md), [`src/components/ProgramsSettings.svelte`](../components/ProgramsSettings.svelte.md), [`src/components/ProjectsPanel.svelte`](../components/ProjectsPanel.svelte.md), [`src/components/ScriptsPanel.svelte`](../components/ScriptsPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/components/SettingsResetDialog.svelte`](../components/SettingsResetDialog.svelte.md), [`src/components/StorePanel.svelte`](../components/StorePanel.svelte.md), [`src/components/TerminalPane.svelte`](../components/TerminalPane.svelte.md), [`src/components/WindowsIntegrationSettings.svelte`](../components/WindowsIntegrationSettings.svelte.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md), [`src/lib/install-queue.svelte.ts`](install-queue.svelte.ts.md), [`src/lib/low-disk.ts`](low-disk.ts.md), [`src/lib/performance.ts`](performance.ts.md)

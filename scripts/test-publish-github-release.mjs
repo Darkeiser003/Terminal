@@ -148,11 +148,10 @@ try {
     assert.match((await run('--dir', dir, '--tag', 'v9.9.9', '--dry-run')).output, /no publicable/u);
     await rm(join(dir, 'NO-PUBLICAR.txt'));
 
-    // Solo Windows, si se pide.
+    // Solo Windows, si se pide; el .exe único no es obligatorio.
     const windows = join(root, 'solo-windows');
     await release(windows, {
         'WTerminal-9.9.9-x64-setup.exe': 'instalador',
-        'WTerminal-9.9.9-Portable.exe': 'portable',
         'WTerminal-Unpacked-9.9.9.zip': 'zip',
         'WTerminal-9.9.9-informe-windows-x64.zip': FILLED,
     });

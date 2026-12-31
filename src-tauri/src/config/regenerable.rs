@@ -226,6 +226,25 @@ mod tests {
         assert!(due(Some(100), 100 + day, 0), "0 cuenta como 1 día");
     }
 
+    /// Cada casilla de la limpieza automática limpia lo suyo y nada más.
+    #[test]
+    fn cada_casilla_de_la_limpieza_automatica_es_la_de_su_parte() {
+        let parts = [
+            ("regenerableCleanCaches", Regenerable::Caches),
+            ("regenerableCleanDownloads", Regenerable::Downloads),
+            ("regenerableCleanDetection", Regenerable::Detection),
+            ("regenerableCleanLogs", Regenerable::Logs),
+        ];
+        for (chosen, kind) in parts {
+            let settings: serde_json::Map<String, serde_json::Value> = parts
+                .iter()
+                .map(|(key, _)| (key.to_string(), (*key == chosen).into()))
+                .collect();
+            let preferences = crate::preferences::sanitize_preferences(&settings.into());
+            assert_eq!(auto_kinds(&preferences), vec![kind], "{chosen}");
+        }
+    }
+
     #[test]
     fn la_deteccion_y_el_registro_son_archivos_concretos() {
         let user_data = PathBuf::from("datos");

@@ -1241,8 +1241,9 @@ pub fn parse_gh_api_include(output: &str) -> Option<(u16, RateLimit, Value)> {
             "x-ratelimit-remaining" => rate_limit.remaining = value.parse().ok(),
             "x-ratelimit-reset" => {
                 rate_limit.reset_at = value.parse::<i64>().ok().and_then(|seconds| {
-                    chrono::DateTime::from_timestamp(seconds, 0)
-                        .map(|time| time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+                    jiff::Timestamp::from_second(seconds)
+                        .ok()
+                        .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
                 });
             }
             _ => {}
@@ -1446,8 +1447,9 @@ impl GithubClient {
         let rate_limit = RateLimit {
             remaining: header("x-ratelimit-remaining"),
             reset_at: header("x-ratelimit-reset").and_then(|seconds| {
-                chrono::DateTime::from_timestamp(seconds, 0)
-                    .map(|time| time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+                jiff::Timestamp::from_second(seconds)
+                    .ok()
+                    .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
             }),
             via_session: false,
         };
@@ -1622,7 +1624,8 @@ mod tests {
         let (status, rate, body) = parse_gh_api_include(output).unwrap();
         assert_eq!(status, 200);
         assert_eq!(rate.remaining, Some(4987));
-        assert!(rate.via_session && rate.reset_at.is_some());
+        assert!(rate.via_session);
+        assert_eq!(rate.reset_at.as_deref(), Some("2023-11-14T22:13:20.000Z"));
         assert_eq!(body["login"], "octocat");
     }
 
@@ -1749,7 +1752,8 @@ mod tests {
         let windows = normalize_catalog(&raw, "win32");
         assert!(windows.owners.is_empty());
         assert_eq!(windows.fixed_profiles, vec!["Darkeiser003"]);
-        assert_eq!(windows.repositories, vec!["Darkeiser003/Tools"]);
+        // 20-12: solo el perfil anclado, sin Tools.
+        assert!(windows.repositories.is_empty());
         assert_eq!(windows.developers, vec!["Darkeiser003"]);
         assert!(windows.project_leads.is_empty());
         assert_eq!(
@@ -1761,11 +1765,7 @@ mod tests {
             let otro = normalize_catalog(&raw, plataforma);
             assert!(otro.owners.is_empty(), "{plataforma}");
             assert_eq!(otro.fixed_profiles, vec!["Darkeiser003"], "{plataforma}");
-            assert_eq!(
-                otro.repositories,
-                vec!["Darkeiser003/Tools"],
-                "{plataforma}"
-            );
+            assert!(otro.repositories.is_empty(), "{plataforma}");
             assert_eq!(otro.developers, vec!["Darkeiser003"], "{plataforma}");
             assert!(otro.project_leads.is_empty(), "{plataforma}");
             assert_eq!(

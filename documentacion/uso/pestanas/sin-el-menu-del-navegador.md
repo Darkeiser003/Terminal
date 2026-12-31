@@ -5,7 +5,7 @@
 ## 9. Sin el menú del navegador
 
 Donde la app no pone un menú suyo (la barra de pestañas vacía, la cabecera,
-los márgenes de los paneles), el clic derecho ya no saca el menú del navegador
+los márgenes de los paneles), el clic derecho no saca el menú del navegador
 interno («Atrás», «Actualizar», «Guardar como», «Imprimir»): no sirve en una
 aplicación de escritorio y «Atrás» o «Actualizar» podían recargar la
 interfaz. Se deja solo donde ayuda: en un campo de texto (cortar, copiar,
@@ -16,4 +16,4 @@ antes y no pasan por ahí.
 
 ---
 
-[← El menú contextual de la terminal](el-menu-contextual-de-la-terminal.md)
+[← El menú contextual de la terminal](el-menu-contextual-de-la-terminal.md) · [Pegar, cerrar y recuperar pestañas →](pegar-cerrar-y-recuperar.md)

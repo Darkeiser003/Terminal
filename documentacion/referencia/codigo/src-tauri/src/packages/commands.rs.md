@@ -18,7 +18,7 @@
 > tecleado el usuario, que lo ve entero antes de que pase nada y puede
 > cancelarlo con Ctrl+C.
 
-*Rust · 4667 líneas*
+*Rust · 5237 líneas*
 
 ## Comandos IPC
 
@@ -27,23 +27,34 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | Comando | Parámetros | Lo llama `api.ts` | Desde | Qué hace |
 |---|---|---|---|---|
 | `install_catalog` | `—` | `loadInstallCatalog` | [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md) | Catálogo navegable sin sondas. Se puede pintar inmediatamente; los estados desconocidos se resuelven cuando se abre una herramienta concreta. |
-| `install_check` | `action_id: String` | `checkInstallAction` | [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md) | Comprueba solamente la herramienta que acaba de abrirse. Las acciones de una misma familia se devuelven juntas para que instalar/actualizar/ desinstalar cambien de estado de forma coherente, sin escanear el resto. |
+| `install_check` | `action_id: String` | `checkInstallAction` | [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md), [`src/lib/appState.svelte.ts`](../../../src/lib/appState.svelte.ts.md) | Comprueba solamente la herramienta que acaba de abrirse. Las acciones de una misma familia se devuelven juntas para que instalar/actualizar/ desinstalar cambien de estado de forma coherente, sin escanear el resto. |
 | `install_detection_stage` | `—` | — | — | La fase de la detección en curso, como clave de traducción. |
 | `install_list` | `—` | `listInstallActions` | — | `install:list`: compatibilidad histórica para el frontend. Devuelve solo la estructura del catálogo; las sondas viven en `install_check`. |
 | `install_refresh` | `—` | `refreshInstallActions` | [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md) | `install:refresh`: vuelve a detectarlo todo y devuelve la lista al día. |
-| `install_run` | `tab_id: String, action_id: String` | `runInstallAction` | [`src/App.svelte`](../../../src/App.svelte.md), [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md), [`src/components/StorePanel.svelte`](../../../src/components/StorePanel.svelte.md) | `install:run` |
+| `install_run` | `tab_id: String, action_id: String` | `runInstallAction` | [`src/App.svelte`](../../../src/App.svelte.md), [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md), [`src/components/MissingToolDialog.svelte`](../../../src/components/MissingToolDialog.svelte.md), [`src/components/StorePanel.svelte`](../../../src/components/StorePanel.svelte.md) | `install:run` |
 
 ## Lo que expone
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
+| `check_actions` | función | Deja fuera lo que no tiene sentido en este sistema y rellena `installed`. |
+| `is_install_action` | función | Las acciones sin verbo son las instalaciones base del catálogo. Algunas entradas históricas declaran explícitamente «Instalar» o «Install», por lo que se aceptan ambas formas al decidir si se puede ofrecer una instalación aunque falte su runtime previo. |
 | `powershell_batchable` | función | Solo se agrupan sondas cuyo único `exit` es `exit 0` o `exit 1` en su nivel superior: dentro del bloque común se convierten en `return`. Un `exit` dentro de un `ForEach-Object { }` solo saldría de ese bloque, así que las sondas con llaves anidadas que contengan `exit` se quedan fuera. |
+| `invalidate_detection_caches` | función | — |
 | `search_actions` | función | Las acciones del catálogo cuyo id, nombre o grupo casan con todas las palabras de `query` (sin tildes ni mayúsculas): id y nombre, hasta `limit`. Para `wterminal --ctl acciones <texto>` (14-11): la lista que enseñó el panel si la hay; si no, el catálogo sin sondear (no ejecuta nada). |
-| `probed_install_ids` | función | Ids de todas las acciones «Instalar» con sonda propia del catálogo de este sistema, sin filtrar ni sondear (barato: no ejecuta nada ni entra en WSL). `store_adopt` las compara con la lista completa guardada: una que falta en ella es una que su sonda dio por instalada, porque el filtro la quita (`DetectionState::Installed => return None`). Con el contexto de catálogo faltan las acciones de WSL: nunca se exportan, y nada sale como instalado sin estarlo. |
+| `structural_catalog` | función | Ids de todas las acciones «Instalar» con sonda propia del catálogo de este sistema, sin filtrar ni sondear (barato: no ejecuta nada ni entra en WSL). `store_adopt` las compara con la lista completa guardada: una que falta en ella es una que su sonda dio por instalada, porque el filtro la quita (`DetectionState::Installed => return None`). Con el contexto de catálogo faltan las acciones de WSL: nunca se exportan, y nada sale como instalado sin estarlo. El catálogo con su texto y sus órdenes, sin mirar qué hay instalado. |
+| `probed_install_ids` | función | — |
+| `uninstallers` | función | Las acciones de desinstalar del catálogo, sin sondear nada: las que usa el desinstalador (`first_run`), sin la app abierta. |
+| `run_to_end` | función | Hace una acción fuera de una pestaña, sin ventana, y espera. Devuelve su código de salida (1 si no arranca) y deja en el registro lo que dijo. |
 | `InstallList` | estructura | — |
+| `current_install_actions` | función | Lo que enseñó el panel, con los ajustes de ahora. Hasta el 27-12, cambiar de idioma o quitar un origen de «Actualizar todo» no se notaba hasta repetir la detección: se seguían enseñando y ejecutando las guardadas. |
 | `prefetch_install_catalog` | función | Construye el catálogo una sola vez desde el hilo de precarga del arranque. La función es pública solo para coordinar los módulos internos de Tauri; no se expone como comando al frontend. |
 | `shell_tab` | función | La pestaña donde escribir la acción: la actual si es una shell de verdad, y si no, otra que ya lo sea o una nueva. |
+| `queue_tab` | función | La pestaña de la cola de instalaciones, nueva. PowerShell antes que cmd: sus marcas dicen si la orden falló. |
 | `InstallRunResult` | estructura | — |
+| `InstallRunResult::failed` | función | — |
+| `launch` | función | Escribe la acción en la pestaña, con sus requisitos delante y elevada si le hace falta. `unattended` es para la cola: no pregunta ni espera un Intro. |
+| `requirement_provider` | función | La acción de instalar del catálogo que deja `requirement` en el sistema: la que lo detecta (`composer`, `winget:Paquete\|ruby`…) o, para los que se detectan con una sonda propia (el SDK de .NET, GHCup), la que lo nombra en su comando de versión. |
 
 ## Eventos
 
@@ -53,19 +64,21 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`lowPowerMode`
+`lowPowerMode`, `packageUpdateAllSkip`, `updateReinstall`
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/environments/ai.rs`](../environments/ai.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/packages/actions.rs`](actions.rs.md), [`src-tauri/src/packages/program_paths.rs`](program_paths.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md), [`src-tauri/src/terminal/session_files.rs`](../terminal/session_files.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
+**Usa:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/config/toolchain_store.rs`](../config/toolchain_store.rs.md), [`src-tauri/src/environments/ai.rs`](../environments/ai.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/environments/wsl.rs`](../environments/wsl.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/packages/actions.rs`](actions.rs.md), [`src-tauri/src/packages/program_paths.rs`](program_paths.rs.md), [`src-tauri/src/packages/system_profile.rs`](system_profile.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md), [`src-tauri/src/terminal/session_files.rs`](../terminal/session_files.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/agent_control.rs`](../app/agent_control.rs.md), [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/store_adopt.rs`](../config/store_adopt.rs.md), [`src-tauri/src/packages/actions.rs`](actions.rs.md), [`src-tauri/src/packages/ltools.rs`](ltools.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md)
+**Lo usan:** [`src-tauri/src/app/agent_control.rs`](../app/agent_control.rs.md), [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/store_adopt.rs`](../config/store_adopt.rs.md), [`src-tauri/src/packages/actions.rs`](actions.rs.md), [`src-tauri/src/packages/ltools.rs`](ltools.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-65 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+71 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- Capacidad de windows sin elevar sale del registro de servicio
 - El catalogo guardado por otra build no se usa
+- Las acciones se reescriben sin perder lo detectado
 - La cabecera de un framework lleva su nombre
 - La cabecera de una instalacion ensena solo la orden que instala
 - Buscar acciones casa todas las palabras sin tildes
@@ -93,6 +106,7 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 - Un paquete confirmado por winget no vuelve a ofrecer instalarse
 - Choco reconoce el formato de salida del inventario local
 - Una capacidad de modulo se sondea y no se confunde con el binario
+- Luarocks y composer dicen que falta y no que no se sabe
 - Un timeout no se presenta como instalacion pendiente
 - Detecta un paquete chocolatey portable sin shim global
 - La lista rapida no ejecuta sondas de capacidades
@@ -102,8 +116,11 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 - El estado que ya traia el catalogo no lo pisa el filtro
 - En powershell el script se ejecuta en la sesion sin perder sus variables
 - Las acciones de administrador se reconocen por su orden
+- Actualizar todo usa los ajustes de ahora y no la lista guardada
 - Cada requisito de windows tiene quien lo instale
 - Los requisitos habituales se instalan con su accion
+- Sin origenes de nuget dotnet tool usa nuget org
+- Un modulo sin su interprete pide el interprete
 - Una instalacion lleva delante su requisito y comprueba que ya esta
 - A las gemas nativas les falta el devkit y se instala antes
 - Sin gsudo se instala y se eleva con el

@@ -39,8 +39,8 @@ const entries = await readdir(releaseDirectory, { withFileTypes: true });
 const assets = [];
 // Todo lo que se publica: los nombres que busca el actualizador de la app
 // (`updater/self_update.rs`, `asset_for_package`). El portable de un solo
-// archivo faltaba aquí y en `release.yml`: sin su hash en el manifiesto, quien
-// lo usaba no podía actualizarse.
+// archivo solo existe si la build lo pidió (`-SingleFile`): si está, entra con
+// su hash, porque sin él quien lo usa no podría actualizarse.
 const expectedAssetNames = [
     /^LTerminal-[A-Za-z0-9.+-]+-[A-Za-z0-9_-]+\.AppImage$/,
     /^LTerminal_[A-Za-z0-9.+~-]+_[A-Za-z0-9_]+\.deb$/,
@@ -78,7 +78,6 @@ const required = {
     windows: [
         ['un ZIP desempaquetado de Windows', ({ name }) => name.startsWith('WTerminal-Unpacked-') && name.endsWith('.zip')],
         ['un instalador NSIS de Windows', ({ name }) => name.endsWith('-x64-setup.exe')],
-        ['un portable de un solo archivo de Windows', ({ name }) => name.endsWith('-Portable.exe')],
     ],
     linux: [
         ['un AppImage de Linux', ({ name }) => name.endsWith('.AppImage')],

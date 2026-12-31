@@ -98,6 +98,11 @@ export interface CustomTheme {
     palette: ThemePalette;
     /** 16 colores ANSI, o vacío para usar los de la terminal. */
     ansi: string[];
+    /** Cursor, información del sistema y estados (27-12); en los temas de
+     *  antes no está y no los cambian. */
+    colors?: Partial<Record<'fastfetchColor' | 'terminalCursorColor' | 'uiDangerColor' | 'uiWarningColor' | 'uiSuccessColor' | 'uiFavoriteColor' | 'uiOnlineColor', string>>;
+    parts?: Preferences['themeParts'];
+    shells?: Preferences['themeShells'];
 }
 
 export interface FontFamily {
@@ -119,8 +124,8 @@ export interface Preferences {
     exclusiveAccordionGroups: boolean;
     autoOpenFirstGroup: boolean;
     showSystemBanner: boolean;
-    /** El banner en las consolas traspasadas a WTerminal (terminal
-     *  predeterminada de Windows): lo imprime la shell al arrancar. */
+    /** El banner en las consolas que Windows pasa a WTerminal (terminal
+     *  predeterminada): se escribe antes de que empiece la shell. */
     handoffBanner: boolean;
     clearReprintBanner: boolean;
     bannerHiddenItems: string;
@@ -133,7 +138,6 @@ export interface Preferences {
     showDependenciesPanel: boolean;
     showProjectsPanel: boolean;
     showScriptsPanel: boolean;
-    showQuickActions: boolean;
     /** Integración experimental de LTools; desactivada de fábrica. */
     ltoolsEnabled: boolean;
     showExplorerPanel: boolean;
@@ -186,6 +190,7 @@ export interface Preferences {
     shortcutTerminalFontDown: string;
     shortcutTerminalFontReset: string;
     shortcutToggleAgentChat: string;
+    shortcutReopenTab: string;
     /** Ir a la pestaña N: el atajo de la 1; con 2…9 y 0, las siguientes (22-11). */
     shortcutGoToTab: string;
     themeId: string;
@@ -212,7 +217,18 @@ export interface Preferences {
     uiOnlineColor: string;
     /** El tema recolorea toda la interfaz y no solo el acento. */
     themeRecolorAll: boolean;
+    /** Alto contraste por encima del tema que sea; no cambia lo guardado
+     *  (20-12, `theme.ts` › `highContrastPreferences`). */
+    themeHighContrast: boolean;
+    /** El tema instalable en uso; vacío, ninguno. */
+    skinId: string;
+    /** Su estilo: vacío, el original; `user`, los colores del usuario. */
+    skinStyle: string;
     customThemes: CustomTheme[];
+    /** Los colores de cada pieza (`PART_COLORS`); lo que no esté usa los generales. */
+    themeParts: Record<string, PartStyle>;
+    /** Los de la terminal en las pestañas de cada clase de shell. */
+    themeShells: Record<string, SkinShell>;
     /** 16 colores ANSI (negro… blanco brillante); vacío = los de xterm. */
     terminalAnsiColors: string[];
     /** Fuente instalada escrita a mano, delante de la familia elegida. */
@@ -246,6 +262,15 @@ export interface Preferences {
     commandDoneNotice: boolean;
     commandDoneSeconds: number;
     commandDoneSecondsLowPower: number;
+    /** Segundos que se ve el aviso de otra pestaña (0: hasta cerrarlo). */
+    commandDoneNoticeSeconds: number;
+    /** Segundos que dura la marca de «terminado» en la pestaña. */
+    busyDoneMarkSeconds: number;
+    /** Órdenes que recuerda el buscador del historial (0: ninguna). */
+    commandHistoryMax: number;
+    /** Chats de IA abiertos a la vez y archivos por pregunta. */
+    agentChatMaxOpen: number;
+    agentChatMaxAttachments: number;
     /** Avisar en la pestaña que se ve cuando termina otra. */
     commandDoneOtherTab: boolean;
     /** Ver juntas las pestañas en marcha al entrar en una. */
@@ -291,9 +316,9 @@ export interface Preferences {
     agentChatHelpMaxMessages: number;
     regenerableAutoCleanDays: number;
     /** Los agentes del chat pueden editar la carpeta de la pestaña (deja
-     *  elegir «Aceptar ediciones» y «Auto»). */
+     *  elegir «Aceptar ediciones» y «Aprobar automáticamente»). */
     agentChatCanEdit: boolean;
-    /** Deja elegir «Omitir permisos» en el chat (pide también
+    /** Deja elegir «Acceso completo» en el chat (pide también
      *  `agentChatCanEdit`). */
     agentChatAllowBypass: boolean;
     /** Con cada pregunta del chat va, oculta, la guía corta de WTerminal para
@@ -310,6 +335,19 @@ export interface Preferences {
     offerShellAssist: boolean;
     terminalScrollSensitivity: number;
     copyOnSelect: boolean;
+    /** Las opciones del menú del clic derecho que no salen, por comas (20-12). */
+    terminalMenuHidden: string;
+    /** Qué hace el clic derecho en la terminal (20-12). */
+    terminalRightClick: 'menu' | 'paste' | 'copyPaste';
+    pasteWarning: boolean;
+    pasteWarningHeld: boolean;
+    closeWarning: boolean;
+    restoreTabs: boolean;
+    screenReader: 'auto' | 'on' | 'off';
+    terminalContrast: 'off' | 'aa' | 'aaa';
+    systemContrast: boolean;
+    /** La letra de la interfaz: la de la terminal o la del sistema (20-12). */
+    uiFontFamily: 'terminal' | 'system';
     uiDensity: 'compact' | 'comfortable';
     /** Tamaño de la interfaz en %, de 80 a 200. No escala la terminal. */
     uiScale: number;
@@ -333,21 +371,39 @@ export interface Preferences {
     lowPowerSuggest: boolean;
     /** Ofrecer instalar la herramienta que pide una orden que no existe. */
     suggestMissingTools: boolean;
+    /** Repetir la detección al terminar una instalación de la app (20-12). */
+    autoDetectAfterInstall: boolean;
+    /** Al abrir una pestaña de WSL, avisar si algo impide virtualizar (21-12). */
+    checkWslVirtualization: boolean;
     /** Sugerir guardar un perfil portable si no hay ninguno en su carpeta. */
     offerPortableProfile: boolean;
     /** Al cambiar ajustes con un perfil ya guardado, ofrecer guardarlos (21-11). */
     offerProfileUpdate: boolean;
     /** Perfil automático con los ajustes de cada momento (16-12). */
     profileAutoSave: boolean;
+    /** Qué guarda un perfil (20-12): `settings,plugins,programs,projects,library`. */
+    profileParts: string;
+    /** De los ajustes, qué claves guarda; vacío = todas. */
+    profileSettingsKeys: string;
     githubSessionMode: 'always' | 'onExhausted' | 'never';
     /** Buscar versión nueva de WTerminal al arrancar. */
     checkUpdatesOnStartup: boolean;
     /** Pedir al gestor de paquetes las actualizaciones de programas al arrancar. */
     checkPackageUpdatesOnStartup: boolean;
+    /** Orígenes de los que no avisa el aviso de actualizaciones (ids
+     *  separados por comas: `choco,pip`), ni se les pregunta (23-12). */
+    packageUpdateMutedSources: string;
+    /** Orígenes que «Actualizar todo» se salta (23-12). */
+    packageUpdateAllSkip: string;
+    updateReinstall: boolean;
+    /** Horas que calla «Ahora no» en los avisos de programas y proyectos. */
+    packageUpdateReminderHours: number;
+    /** Con menos GB libres, «Actualizar todo» pide confirmación (0: nunca). */
+    lowDiskWarnGb: number;
+    checkProjectUpdatesOnStartup: boolean;
     /** Si falta WebView2 (Windows). */
     webview2Missing: 'ask' | 'download' | 'never';
     defaultEnvironmentId: string;
-    terminalAdminByDefault: boolean;
     toolchainStoreEnabled: boolean;
     /** Categorías de la carpeta propia además de las cachés. */
     toolchainStoreDownloads: boolean;
@@ -392,10 +448,115 @@ export interface TranslationCatalog {
     strings: Record<string, string>;
 }
 
+/** Un tema instalable (`src-tauri/src/config/skins.rs`). */
+export interface Skin {
+    schemaVersion: number;
+    id: string;
+    name: string;
+    version: string;
+    author: string;
+    description: string;
+    colors: Record<string, string>;
+    ansi: string[];
+    /** Recolores con nombre, opcionales. Lo que no digan sale del tema. */
+    styles: SkinStyle[];
+    layout: {
+        toolbar: 'top' | 'bottom' | 'left' | 'right';
+        tabs: 'top' | 'bottom' | 'left' | 'right';
+        explorer: 'left' | 'right';
+        chat: 'left' | 'right';
+        buttons: 'auto' | 'icon' | 'both';
+    };
+    /** Qué botón va en cada sitio de su barra; las que no se nombran, como siempre. */
+    bars: Partial<Record<string, BarOrder>>;
+    menus: Record<string, { label: string; icon?: string; items: string[] }>;
+    /** Cómo se ve cada pieza: zona, botón o `menu:<id>` (`theme-parts.json`). */
+    parts: Record<string, PartStyle>;
+    /** Colores de la terminal según la shell; lo que no digan, como en todas. */
+    shells: Record<string, SkinShell>;
+    css: string;
+}
+
+export interface SkinShell {
+    colors: Record<string, string>;
+    ansi?: string[];
+}
+
+export interface SkinStyle {
+    id: string;
+    name: string;
+    colors: Record<string, string>;
+    ansi?: string[];
+}
+
+export interface BarOrder {
+    start: string[];
+    center: string[];
+    end: string[];
+}
+
+export interface PartStyle {
+    content?: 'icon' | 'text' | 'both';
+    icon?: string;
+    label?: string;
+    hidden?: boolean;
+    size?: number;
+    width?: number;
+    font?: string;
+    fontSize?: number;
+    iconSize?: number;
+    bold?: boolean;
+    italic?: boolean;
+    uppercase?: boolean;
+    textAlign?: 'left' | 'center' | 'right';
+    paddingX?: number;
+    paddingY?: number;
+    marginLeft?: number;
+    marginRight?: number;
+    marginTop?: number;
+    marginBottom?: number;
+    gap?: number;
+    radius?: number;
+    borderWidth?: number;
+    radiusTopLeft?: number;
+    radiusTopRight?: number;
+    radiusBottomLeft?: number;
+    radiusBottomRight?: number;
+    borderTop?: number;
+    borderBottom?: number;
+    borderLeft?: number;
+    borderRight?: number;
+    borderStyle?: 'solid' | 'dashed' | 'dotted' | 'double';
+    iconSide?: 'left' | 'right' | 'top' | 'bottom';
+    letterSpacing?: number;
+    shadow?: number;
+    /** En tanto por ciento. */
+    opacity?: number;
+    thickness?: number;
+    gradient?: string;
+    iconColor?: string;
+    shadowColor?: string;
+    hoverBorderColor?: string;
+    activeBorderColor?: string;
+    color?: string;
+    background?: string;
+    borderColor?: string;
+    hoverColor?: string;
+    hoverBackground?: string;
+    activeColor?: string;
+    activeBackground?: string;
+}
+
+export interface SkinEntry extends Skin {
+    /** De ejemplo: viene con la aplicación y no se puede retirar. */
+    builtin: boolean;
+}
+
 export interface PreferencesPayload {
     preferences: Preferences;
     defaults: Preferences;
     themes: ThemePreset[];
+    skins: SkinEntry[];
     fonts: FontFamily[];
     languages: LanguageOption[];
     catalog: TranslationCatalog;
@@ -405,6 +566,34 @@ export interface ProfileTransferResult {
     ok: boolean;
     error?: string;
     preferences?: PreferencesPayload;
+    /** Lo que no se pudo guardar o restaurar entero, sin que falle todo (20-12). */
+    warnings?: string[];
+    /** Las partes que se guardaron o se restauraron. */
+    parts?: string[];
+    /** Al importar: los programas del perfil y cuáles faltan aquí. */
+    programs?: ProfileProgramsOutcome;
+    projects?: { ownersAdded: number; reposAdded: number; toClone: string[] };
+    library?: { written: number; unchanged: number; renamed: string[]; rejected: string[] };
+}
+
+/** Los programas de un perfil al importarlo. `missing` es `null` mientras
+ *  la comprobación de Dependencias no haya terminado. */
+export interface ProfileProgramsOutcome {
+    ids: string[];
+    missing: { id: string; label: string }[] | null;
+    unknown: string[];
+}
+
+/** Qué trae un perfil antes de importarlo (`profile_inspect`, 20-12). */
+export interface ProfileSummary {
+    schemaVersion: number;
+    parts: string[];
+    settings: number;
+    plugins: number;
+    programs: number;
+    pinned: number;
+    repositories: number;
+    library: number;
 }
 
 /** Un perfil portable de su carpeta (`profile_status`). */
@@ -455,8 +644,6 @@ export interface WindowsIntegrationStatus {
     appPathRegistered: boolean;
     nsudoAvailable: boolean;
     nsudoPath?: string;
-    modernDefaultTerminalSupported: boolean;
-    note: string;
     /** WTerminal se ejecuta como administrador. */
     elevated: boolean;
     /** Cómo se abre NSudo sin ser administrador. */
@@ -469,18 +656,31 @@ export interface WindowsIntegrationStatus {
     extras: ShellExtrasStatus;
 }
 
-/** Una extensión de script y sus verbos (`platform/windows_shell_extras.rs`). */
+/** Quién abre una extensión con doble clic, según Windows. */
+export type AssociationOpener = 'wterminal' | 'ask' | 'console' | 'other';
+
+/** Una extensión y lo que tiene puesto (`platform/script_associations.rs`). */
 export interface ScriptAssociation {
     ext: string;
-    /** «Ejecutar en WTerminal» en el menú del archivo. */
+    /** El lenguaje o la herramienta. */
+    name: string;
+    /** El grupo de la tabla de tipos de archivo, o `custom`. */
+    group: string;
+    /** El programa que falta en este equipo para ejecutarla. */
+    missing?: string | null;
+    /** «Ejecutar en WTerminal» en su menú, y WTerminal en «Abrir con». */
     run: boolean;
     /** «Abrir con WTerminal» en el menú del archivo. */
     open: boolean;
-    /** El doble clic lo ejecuta en WTerminal. */
+    /** WTerminal se propone para el doble clic. */
     defaultRun: boolean;
-    progId?: string | null;
-    /** Falso si una elección de «Abrir con › Siempre» impide cambiar el doble clic. */
+    /** Si eso se puede cambiar aquí. */
     defaultAvailable: boolean;
+    /** `.bat` y `.cmd`: su doble clic es la terminal predeterminada. */
+    console: boolean;
+    opener: AssociationOpener;
+    /** El nombre de esa otra aplicación. */
+    openerName?: string | null;
 }
 
 export type DefaultTerminalChoice =
@@ -520,11 +720,11 @@ export interface DefaultTerminalHandoff {
     windowsTerminal: boolean;
     /** El servidor registrado es de otra copia de WTerminal que existe. */
     otherCopy?: string | null;
-    /** Shells con el paso del banner. */
-    bannerShells: string[];
 }
 
 export interface ShellExtrasStatus {
+    /** «Abrir con WTerminal» en el menú de cualquier archivo. */
+    anyFile: boolean;
     adminMenu: boolean;
     search: boolean;
     associations: ScriptAssociation[];
@@ -580,6 +780,17 @@ export interface ShellAssistStatus {
 }
 
 /** Respuesta de `ai_key_offer` (`environments::ai_keys::AiKeyOffer`). */
+/** Lo que impide virtualizar a WSL, visto al abrir su pestaña (21-12,
+ *  `wsl_virtualization_check`). */
+export interface WslVirtualizationNotice {
+    /** `noHardwareSupport`: la plataforma de VM está activada (o la distro es
+     *  WSL2) pero el equipo no expone virtualización por hardware.
+     *  `platformDisabled`: la distro es WSL2 y la plataforma está desactivada. */
+    issue: 'noHardwareSupport' | 'platformDisabled';
+    distro: string;
+    wslVersion: number | null;
+}
+
 export interface AiKeyOffer {
     /** La variable de entorno que lee la CLI (`GROK_API_KEY`…). */
     envVar: string;
@@ -753,7 +964,7 @@ export interface ToolchainStoreStatus {
 }
 
 export interface InternalCommand {
-    action: 'config' | 'reload' | 'repl' | 'shell' | 'alias' | 'help' | 'banner' | 'quickActions' | 'ltools' | 'panel' | 'theme' | 'font' | 'language' | 'terminal' | 'set' | 'chat' | 'chatPin' | 'panes' | 'uiScale' | 'keys' | 'defaultTerminal' | 'openDirectory' | 'darkeiser003' | 'christianlg97';
+    action: 'config' | 'reload' | 'repl' | 'shell' | 'alias' | 'help' | 'banner' | 'quickActions' | 'ltools' | 'panel' | 'style' | 'theme' | 'font' | 'language' | 'terminal' | 'set' | 'chat' | 'chatPin' | 'panes' | 'uiScale' | 'keys' | 'defaultTerminal' | 'openDirectory' | 'darkeiser003' | 'christianlg97';
     argument?: string;
 }
 
@@ -761,12 +972,17 @@ export interface AppInfo {
     /** Hilos de CPU y memoria total (GB), para sugerir el modo de bajo consumo. */
     cpuThreads?: number;
     memoryGb?: number | null;
+    /** Gestores de archivos de este equipo, para `fileManagerId`. */
+    fileManagers?: InstalledManager[];
     /** NSudo está instalado y esta copia no puede abrirlo: se ofrece gsudo. */
     nsudoNeedsGsudo?: boolean;
     /** Corren las pruebas E2E: no salen los avisos que ofrecen instalar. */
     e2eTesting?: boolean;
     /** La E2E del primer arranque: la guía sale sola como en uno real. */
     e2eFirstSteps?: boolean;
+    /** Copia sin instalar que aún no ha preguntado qué hacer con Windows: lo que
+     *  la guía ofrece marcado. */
+    windowsChoices?: { path: boolean; defaultTerminal: boolean } | null;
     /** Solo en E2E: cada guardado de preferencias espera esto antes de
      *  mandarse (un guardado en vuelo al reabrir Ajustes). */
     e2eSettingsSaveDelayMs?: number;
@@ -796,27 +1012,22 @@ export interface AppInfo {
  *  archivo sin extensión con shebang `#!/bin/bash` es `shell`. */
 export type ScriptType =
     | 'powershell' | 'batch' | 'shell' | 'fish' | 'python' | 'node'
-    | 'vbscript' | 'ruby' | 'php' | 'perl' | 'lua' | 'rscript' | 'sql'
-    | 'autohotkey' | 'registry' | 'linuxpackage'
-    | 'program' | 'html' | 'image' | 'audio' | 'video' | 'other';
-
-/** El grupo con el que el panel filtra. Varios tipos comparten categoría: Ruby,
- *  PHP, Perl, Lua y R caben todos en "otros scripts". */
-export type FileCategory =
-    | 'batch' | 'powershell' | 'shell' | 'fish' | 'python' | 'node'
-    | 'vbscript' | 'other-script' | 'autohotkey' | 'registry' | 'linux-package'
-    | 'program' | 'html' | 'image' | 'audio' | 'video' | 'database';
+    | 'vbscript' | 'ruby' | 'php' | 'perl' | 'lua' | 'rscript' | 'groovy'
+    | 'java' | 'runner' | 'program' | 'database' | 'registry' | 'linuxpackage'
+    | 'html' | 'image' | 'audio' | 'video';
 
 export interface ScriptEntry {
     name: string;
     ext: string;
     type: ScriptType;
-    category: FileCategory;
+    /** La casilla de «Tipos de archivo» a la que pertenece (`FileType.id`). */
+    category: string;
     interpreter?: string;
-    /** Se lanza (un script); si no, solo se abre con el visor del sistema. */
+    /** Se lanza en la terminal. */
     runnable: boolean;
+    /** Se abre con la aplicación del sistema; hay archivos que hacen las dos
+     *  cosas. */
     openable: boolean;
-    instruction: string;
     path: string;
     /** Subcarpeta relativa a la raíz escaneada, para agrupar por carpetas en
      *  vez de volcar una lista plana enorme. */
@@ -826,10 +1037,20 @@ export interface ScriptEntry {
     hint?: string;
 }
 
-export interface FilterOption {
+/** Una casilla de «Tipos de archivo». Salen todas del backend, de la misma
+ *  tabla que la integración con Windows y `wterminal run`. */
+export interface FileType {
     id: string;
     label: string;
+    extensions: string[];
+    /** Marcada de fábrica. */
     default: boolean;
+}
+
+export interface FileGroup {
+    id: string;
+    label: string;
+    types: FileType[];
 }
 
 /** Por qué se paró un escaneo antes de terminar. */
@@ -848,7 +1069,7 @@ export interface ScriptsPanel {
     mode: 'library' | 'here';
     dir: string;
     scripts: ScriptEntry[];
-    filters: FilterOption[];
+    filters: FileGroup[];
     /** Solo en modo «Aquí»: hasta dónde se ha bajado. */
     depth?: number;
     minDepth: number;
@@ -1304,6 +1525,8 @@ export interface InstallAction {
     /** Para qué sirve el programa; separado de requisitos y origen. */
     description: string | null;
     verb: string | null;
+    /** Clave del verbo en el catálogo (`verb.install`): vale en cualquier idioma. */
+    verbKey: string | null;
     /** Cierre específico para acciones que no son una instalación. */
     done: string | null;
     hint: string | null;
@@ -1339,6 +1562,9 @@ export interface InstallRunResult {
     needsAdmin?: boolean;
     /** Se lanzó con gsudo o con el sudo de Windows: Windows pide permiso (UAC). */
     elevated?: boolean;
+    /** De la cola (`install_queue.rs`): ya estaba, o hasta reiniciar no se puede. */
+    already?: boolean;
+    needsRestart?: boolean;
 }
 
 /** Acción declarativa publicada por LTools. `args` es argv, nunca una cadena
@@ -1396,9 +1622,55 @@ export interface UpdateStatus {
 }
 
 /** Actualizaciones detectadas por el gestor nativo; solo informa, no instala. */
+/** Lo pendiente en un origen de programas (WinGet, Chocolatey, AUR…). */
+export interface PackageUpdateSource {
+    id: string;
+    label: string;
+    count: number;
+    /** Acción de «Actualizaciones» que lo actualiza (desde el 23-12 todos
+     *  la tienen, pip incluido). */
+    actionId?: string;
+}
+
+/** Un origen de programas de este equipo, para elegir de cuáles avisar. */
+export interface PackageUpdateSourceInfo {
+    id: string;
+    label: string;
+}
+
 export interface PackageUpdateStatus {
     available: boolean;
+    /** Firma de los orígenes pendientes (`winget,choco`): «Ahora no» la
+     *  recuerda y el aviso vuelve si cambia. */
     manager?: string;
+    sources?: PackageUpdateSource[];
+    /** «Actualizar todo (todos los orígenes)». */
+    allActionId?: string;
+}
+
+/** Release nueva de un proyecto cuya release ya está descargada (21-12). */
+export interface ProjectReleaseUpdate {
+    fullName: string;
+    currentTag: string;
+    latestTag: string;
+    htmlUrl: string;
+    /** Los adjuntos que corresponden a lo ya descargado; vacío si no se pudo
+     *  emparejar ninguno. */
+    assets: string[];
+}
+
+/** Repositorio clonado con commits nuevos en su rama remota. */
+export interface ProjectCloneUpdate {
+    fullName: string;
+    branch: string;
+}
+
+export interface ProjectUpdates {
+    available: boolean;
+    releases: ProjectReleaseUpdate[];
+    clones: ProjectCloneUpdate[];
+    /** Lo pendiente en una línea: «Ahora no» la recuerda 24 h. */
+    signature: string;
 }
 
 export interface UpdateProgress {
@@ -1434,13 +1706,42 @@ export interface ExitEvent {
     code: number | null;
 }
 
-export interface TabIdEvent {
+export interface ClearEvent {
     tabId: string;
+    newSession: boolean;
 }
 
 export interface TabClosedEvent {
     tabId: string;
     activeTabId: string | null;
+    /** Con qué volver a abrirla; nada si no se puede repetir. */
+    closed: SavedTab | null;
+}
+
+/** Lo que se recuerda de una pestaña (`terminal/saved_tabs.rs`). */
+export interface SavedTab {
+    envId: string | null;
+    cwd: string | null;
+    name: string | null;
+    color: string | null;
+}
+
+/** Sin `id`, una recuperada que espera a que se detecte su entorno. */
+export interface ShownTab extends Partial<SavedTab> {
+    id: string | null;
+    split: boolean;
+    active: boolean;
+}
+
+/** Las pestañas de la última vez, con la que ya abrió el arranque. */
+export interface RestoringTabs {
+    tabs: SavedTab[];
+    panes: number[];
+    active: number;
+    openedId: string;
+    opened: number;
+    /** Lleva la shell de fábrica hasta que se detecte su entorno. */
+    standIn: boolean;
 }
 
 /** La shell dijo que no conoce un comando de una herramienta que la app sabe
@@ -1479,6 +1780,8 @@ export interface ProgramSetting {
     value: string;
     defaultValue: string;
     options: { value: string; label: string }[];
+    /** Mínimo y máximo de un número. */
+    range?: [number, number];
 }
 
 export interface ProgramSection {

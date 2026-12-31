@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Funciones compartidas del formato de firma SSH.
 
-*JavaScript (Node) · 156 líneas*
+*JavaScript (Node) · 169 líneas*
 
 ## Funciones
 
@@ -18,4 +18,4 @@
 
 ## Relaciones
 
-**Lo usan:** [`scripts/sign-release-ssh.mjs`](../sign-release-ssh.mjs.md), [`scripts/test-dev-test.mjs`](../test-dev-test.mjs.md), [`scripts/test-release-ssh-signature.mjs`](../test-release-ssh-signature.mjs.md)
+**Lo usan:** [`scripts/sign-release-ssh.mjs`](../sign-release-ssh.mjs.md), [`scripts/test-build-report.mjs`](../test-build-report.mjs.md), [`scripts/test-dev-test.mjs`](../test-dev-test.mjs.md), [`scripts/test-release-ssh-signature.mjs`](../test-release-ssh-signature.mjs.md)

@@ -11,6 +11,7 @@
     // pulsar, en vez de quedarse esperando un resultado que no va a llegar.
 
     import * as api from '../lib/api';
+    import { confirmLowDisk } from '../lib/low-disk';
     import { isDiagnosticAction, isInstallAction, mergeConfirmedCheck } from '../lib/dependency-check';
     import { tick } from 'svelte';
     import { app } from '../lib/appState.svelte';
@@ -19,8 +20,6 @@
     import type { InstallAction, UpdateStatus } from '../lib/types';
     import Panel from './Panel.svelte';
 
-    /** Por debajo de esto, «Actualizar todo» pide confirmación antes de empezar. */
-    const LOW_DISK_BYTES = 5 * 1024 ** 3;
 
     let actions = $state<InstallAction[]>([]);
     // Conserva el tamaño del catálogo estructural antes de que las sondas
@@ -50,6 +49,16 @@
             void api.installDetectionStage().then((stage) => { detectionStage = stage; }).catch(() => {});
         }, 1000);
         return () => window.clearInterval(timer);
+    });
+    // Terminó una instalación lanzada desde la app y se repitió su detección
+    // (20-12): el panel pone al día esa herramienta sin «Repetir detección».
+    $effect(() => {
+        const onRedetected = (event: Event) => {
+            const actionId = (event as CustomEvent<{ actionId: string }>).detail?.actionId;
+            if (actionId && refreshedAt > 0) void checkIds([actionId], true);
+        };
+        window.addEventListener(api.INSTALL_REDETECTED_EVENT, onRedetected);
+        return () => window.removeEventListener(api.INSTALL_REDETECTED_EVENT, onRedetected);
     });
     const stageLabels: Record<string, string> = {
         'deps.stage.wsl': 'WSL: distribuciones y sus herramientas',
@@ -146,6 +155,14 @@
         { id: 'platforms', keys: ['group.containers', 'group.android', 'group.network', 'group.virt'] }
     ] as const;
 
+    /** Dentro de una tarjeta cada explicación sale una vez, en la primera
+     *  acción que la lleva. Las distribuciones por instalar son programas
+     *  distintos: cada una conserva la suya. */
+    function saysItFirst(actions: InstallAction[], action: InstallAction): boolean {
+        return action.id.startsWith('wsl-distro-')
+            || actions.find((other) => other.description === action.description) === action;
+    }
+
     function sectionCopy(id: string): { title: string; description: string } {
         switch (id) {
             case 'updates':
@@ -203,13 +220,18 @@
      *  "desinstalar") y lo que falta, abajo. A igualdad de estado, alfabético,
      *  que es lo único previsible cuando hay veinte entradas. `installed` lo
      *  marca el backend al filtrar, sin comprobaciones extra. */
+    /** «Actualizar todo» va el primero de su lista, justo detrás de actualizar
+     *  WTerminal: por orden alfabético caía entre los demás orígenes. */
+    const isUpdateAll = (entry: Entry) => entry.actions[0]?.id === 'upgrade-everything';
+
     function byStateThenName(a: Entry, b: Entry): number {
+        if (isUpdateAll(a) !== isUpdateAll(b)) return isUpdateAll(a) ? -1 : 1;
         if (a.installed !== b.installed) return a.installed ? -1 : 1;
         return compareLocalized(a.name, b.name, app.catalog.language);
     }
 
     function translateGroupTitle(rawGroup: string, groupKey?: string | null): string {
-        if (groupKey === 'group.containers') return app.t('group.docker', 'Docker');
+        if (groupKey === 'group.containers') return app.t('group.docker', 'Docker · contenedores e imágenes');
         if (groupKey) return app.t(groupKey, rawGroup);
         if (rawGroup === 'Actualizaciones') return app.t('group.updates', 'Actualizaciones');
         if (rawGroup === 'Shells') return app.t('group.shells', 'Shells');
@@ -222,7 +244,7 @@
         // El nombre visible debe seguir siendo Docker, aunque el backend
         // agrupe también sus acciones de Kubernetes e imágenes bajo el mismo
         // grupo estable.
-        if (rawGroup === 'Contenedores y Kubernetes') return app.t('group.docker', 'Docker');
+        if (rawGroup === 'Contenedores y Kubernetes') return app.t('group.docker', 'Docker · contenedores e imágenes');
         if (rawGroup === 'Android · ADB') return app.t('group.androidShort', 'Android · ADB');
         return rawGroup;
     }
@@ -299,6 +321,16 @@
                     entry.installed = true;
                 }
             }
+            // En WSL cada acción trae la descripción de su herramienta: si es la
+            // misma en todas, va una vez, en la cabecera.
+            for (const { children } of entries) {
+                for (const child of children) {
+                    const [first, ...rest] = child.actions;
+                    if (rest.every((action) => action.description === first.description)) {
+                        child.description = first.description;
+                    }
+                }
+            }
             // La clave viaja con el grupo para poder reconocer «Actualizaciones»
             // sin comparar contra su nombre traducido.
             const needle = query.trim();
@@ -347,7 +379,7 @@
             if (group.entries.length > 0) return true;
             if (group.key !== 'group.updates' || statusFilter === 'missing') return false;
             const needle = query.trim();
-            return !needle || includesLocalized(app.t('deps.updateApp', 'Actualizar la terminal'), needle, app.catalog.language);
+            return !needle || includesLocalized(app.t('deps.updateApp', 'Actualizar {app}').replace('{app}', app.appInfo?.name ?? 'la terminal'), needle, app.catalog.language);
         });
     });
 
@@ -505,22 +537,19 @@
             actions = [];
             confirmedSectionIds = [];
         }
+        // Nunca enseñar el catálogo estructural como si fuera el estado
+        // confirmado: si la precarga inicial agotó su espera, la segunda
+        // llamada completa la pasada. Va dentro de la petición compartida para
+        // que reabrir el panel espere esa pasada en vez de lanzar otra.
         const request = refreshInFlight ?? (force
             ? api.refreshInstallActions()
-            : api.loadInstallCatalog());
+            : api.loadInstallCatalog().then((list) => list.complete === false ? api.refreshInstallActions() : list));
         refreshInFlight = request;
         detecting = true;
         loading = true;
         let ok = true;
         try {
-            let list = await request;
-            // Nunca enseñar el catálogo estructural como si fuera el estado
-            // confirmado. Esto solo ocurre si la precarga inicial agotó su
-            // espera; la segunda llamada completa la pasada antes de pintar
-            // cualquier sección.
-            if (!force && list.complete === false) {
-                list = await api.refreshInstallActions();
-            }
+            const list = await request;
             refreshedAt = Date.now();
             if (serial !== loadSerial) return false;
             // La respuesta de apertura es solo el catálogo estructural. No
@@ -690,7 +719,7 @@
                     const installIds = new Set(
                         ids.filter((id) => {
                             const action = actions.find((candidate) => candidate.id === id);
-                            return action && (!action.verb || action.verb === 'Instalar' || action.verb === 'Install');
+                            return action && isInstallAction(action);
                         }),
                     );
                     const diagnosticIds = new Set(
@@ -840,28 +869,13 @@
         }
     }
 
-    /** Las que actualizan de golpe todo un origen (o todos): las que pueden
-     *  llenar el disco. */
-    const BULK_UPDATE_IDS = new Set(['winget-upgrade', 'upgrade-everything', 'msstore-upgrade', 'choco-upgrade-all', 'lang-upgrade']);
-
-    /** «Actualizar todo» llegó a dejar C: con 0,03 GB y programas rotos. Si no
-     *  se puede medir el disco, no se molesta con un aviso. */
-    async function confirmLowDisk(action: InstallAction): Promise<boolean> {
-        if (!BULK_UPDATE_IDS.has(action.id)) return true;
-        const free = await api.systemDriveFreeBytes().catch(() => null);
-        if (free === null || free >= LOW_DISK_BYTES) return true;
-        return window.confirm(app
-            .t('deps.lowDiskConfirm', 'Solo quedan {free} GB libres en el disco del sistema. Actualizar todo puede llenarlo y dejar programas a medias. ¿Quieres continuar?')
-            .replace('{free}', (free / 1024 ** 3).toFixed(1)));
-    }
-
     async function run(action: InstallAction): Promise<void> {
         const tabId = app.activeTabId;
         if (!tabId || running) return;
         running = action.id;
         error = '';
         try {
-            if (!(await confirmLowDisk(action))) return;
+            if (!(await confirmLowDisk(action.id, (key, fallback) => app.t(key, fallback), app.preferences?.lowDiskWarnGb))) return;
             const result = await api.runInstallAction(tabId, action.id);
             if (!result.ok) {
                 error = result.error ?? app.t('deps.actionFailed', 'No se pudo preparar la acción.');
@@ -958,7 +972,7 @@
 
 <Panel
     id="deps"
-    title={app.t('deps.header', 'Entornos y dependencias')}
+    title={app.t('toolbar.deps', 'Entorno y dependencias')}
     subtitle={error ||
         (loading && actions.length === 0
             ? app.t('deps.loading', 'Detectando…')
@@ -1141,7 +1155,7 @@
                                              «Actualizar paquetes» o «Instalar paru» son de la distro
                                              entera, no de una herramienta, y sin esto no salían. -->
                                         {#each entry.actions as action (action.id)}
-                                            {@render item(action, true, undefined, undefined, !entry.description)}
+                                            {@render item(action, true, undefined, undefined, !entry.description && saysItFirst(entry.actions, action))}
                                         {/each}
                                         {#each entry.children as child (child.actions[0]?.id ?? child.name)}
                                             {@const childKey = accordionKey('subgroup', group, child)}
@@ -1167,7 +1181,7 @@
                                                     <span class="count">{child.actions.length}</span>
                                                 </summary>
                                                 {#each child.actions as action (action.id)}
-                                                    {@render item(action, true, undefined, undefined, !child.description)}
+                                                    {@render item(action, true, undefined, undefined, !child.description && saysItFirst(child.actions, action))}
                                                 {/each}
                                             </details>
                                         {/each}
@@ -1197,7 +1211,7 @@
                                         <span class="count">{entry.actions.length}</span>
                                     </summary>
                                     {#each entry.actions as action (action.id)}
-                                        {@render item(action, true, undefined, undefined, !entry.description)}
+                                        {@render item(action, true, undefined, undefined, !entry.description && saysItFirst(entry.actions, action))}
                                     {/each}
                                 </details>
                             {/if}
@@ -1275,8 +1289,7 @@
             {:else}
                 {app
                     .t('deps.upToDate', 'Estás en la última versión ({version}).')
-                    .replace('{version}', self.currentVersion)
-                    .replace('{app}', app.appInfo?.name ?? 'la terminal')}
+                    .replace('{version}', self.currentVersion)}
             {/if}
         </div>
         </div>
@@ -1368,14 +1381,14 @@
         padding: 18px;
         color: var(--muted);
         text-align: center;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         border-bottom: 1px solid var(--border);
     }
 
     .detection-progress {
         padding: 6px 9px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.25;
         border-bottom: 1px solid var(--border);
     }
@@ -1392,7 +1405,7 @@
     .detection-status {
         min-width: 0;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.25;
         overflow-wrap: anywhere;
     }
@@ -1433,7 +1446,7 @@
     .description {
         margin-top: 3px;
         color: var(--text);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.35;
         overflow-wrap: anywhere;
     }
@@ -1517,7 +1530,7 @@
         flex: 0 0 auto;
         margin-top: 1px;
         color: var(--muted);
-        font-size: 16px;
+        font-size: calc(16px * var(--letters, 1));
         line-height: 0.9;
         transform: rotate(0deg);
         transition: color 0.15s ease, transform 0.15s ease;
@@ -1549,7 +1562,7 @@
 
     .section-header h3 {
         color: var(--accent);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         font-weight: 700;
         line-height: 1.35;
     }
@@ -1557,7 +1570,7 @@
     .section-header p {
         margin-top: 2px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.35;
         overflow-wrap: anywhere;
     }
@@ -1569,7 +1582,7 @@
         border: 1px solid var(--border);
         border-radius: 8px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.2;
         text-align: center;
     }
@@ -1583,7 +1596,7 @@
         background: var(--surface-alt);
         color: var(--accent);
         cursor: pointer;
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         font-weight: 600;
         list-style: none;
         line-height: 1.25;
@@ -1595,7 +1608,7 @@
         content: '›';
         flex: 0 0 auto;
         color: var(--muted);
-        font-size: 16px;
+        font-size: calc(16px * var(--letters, 1));
         line-height: 0.75;
         transform: rotate(0deg);
         transition: color 0.15s ease, transform 0.15s ease;
@@ -1623,7 +1636,7 @@
     .group-heading small {
         min-width: 0;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 400;
         line-height: 1.25;
         overflow-wrap: anywhere;
@@ -1661,7 +1674,7 @@
         min-width: 0;
         color: var(--text);
         cursor: pointer;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 600;
         list-style: none;
         transition: background 0.15s ease;
@@ -1683,7 +1696,7 @@
     .subgroup-heading small {
         min-width: 0;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 400;
         line-height: 1.25;
         overflow-wrap: anywhere;
@@ -1722,7 +1735,7 @@
 
     .subgroup-child .subgroup-title {
         padding: 7px 9px;
-        font-size: 10.5px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     /* Una herramienta con una sola acción: tarjeta con borde e identidad propia */
@@ -1792,8 +1805,8 @@
         padding: 2px 7px;
         border-radius: 8px;
         background: var(--surface-hover);
-        color: var(--muted);
-        font-size: 10px;
+        color: var(--text);
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .item {
@@ -1826,7 +1839,7 @@
         flex: 1 1 auto;
         min-width: 0;
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         font-weight: 600;
         line-height: 1.4;
         overflow-wrap: anywhere;
@@ -1835,7 +1848,7 @@
     .hint {
         overflow-wrap: anywhere;
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.45;
         margin-top: 2px;
     }
@@ -1850,7 +1863,7 @@
         background: var(--accent-soft);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.2;
         font-weight: 500;
         white-space: nowrap;
@@ -1871,6 +1884,6 @@
     .empty {
         padding: 8px;
         color: var(--muted);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 </style>

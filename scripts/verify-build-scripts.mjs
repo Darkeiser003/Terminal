@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { patchGtkHook } from './patch-appimage-gtk-hook.mjs';
+import { reportChecks } from './lib/check-count.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const sampleGtkHook = '#!/usr/bin/env bash\nexport GDK_BACKEND=x11 # generated upstream hook\n';
@@ -15,9 +16,11 @@ const files = {
     tauriConfig: await readFile(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'),
     cargoManifest: await readFile(resolve(root, 'src-tauri/Cargo.toml'), 'utf8'),
     windows: await readFile(resolve(root, 'windows/build.ps1'), 'utf8'),
+    windowsStages: await readFile(resolve(root, 'windows/build-stages.ps1'), 'utf8'),
     windowsAdminE2e: await readFile(resolve(root, 'windows/e2e-elevated.ps1'), 'utf8'),
     e2eSuiteRunner: await readFile(resolve(root, 'scripts/run-e2e-suite.mjs'), 'utf8'),
     installerTest: await readFile(resolve(root, 'scripts/test-installer.mjs'), 'utf8'),
+    installerElevated: await readFile(resolve(root, 'windows/test-installer-elevated.ps1'), 'utf8'),
     configPaths: await readFile(resolve(root, 'src-tauri/src/config/paths.rs'), 'utf8'),
     windowsBat: await readFile(resolve(root, 'windows/build.bat'), 'utf8'),
     winget: await readFile(resolve(root, 'scripts/verify-winget-catalog.mjs'), 'utf8'),
@@ -122,7 +125,10 @@ const wineRustBlock = wineRustStart >= 0 && wineRustEnd > wineRustStart
 
 const checks = [
     ['La build de Windows termina con un resumen de release, pruebas, informes, vídeos, capturas y logs guardados en artifacts/builds', files.windows.includes('function Write-BuildSummary') && /\nWrite-BuildSummary\n/u.test(files.windows) && files.windows.includes("artifacts\\builds\\WTerminal-") && files.windows.includes("$env:E2E_CAPTURE_DIR = Join-Path $e2eUnpackedDir 'capturas'") && files.windows.includes("$env:E2E_CAPTURE_DIR = Join-Path $e2ePortableDir 'capturas'") && files.windows.includes("Copy-Item -LiteralPath $logPath -Destination (Join-Path $artifactsDir 'wterminal-main.log')")],
-    ['Con -VideoTest cada forma de distribución graba su vídeo (desempaquetado, portable e instalador)', files.windows.includes("if ($VideoTest.IsPresent) { $env:E2E_CAPTURE_VIDEO = '1' }") && files.e2eSuiteRunner.includes("video: options.suites.includes('video')") && files.installerTest.includes("env: video ? { E2E_CAPTURE_VIDEO: '1' } : {}")],
+    ['La build de publicación repite la integración con el Explorador antes de hacer el informe', /if \(\$ExtraSuites\.IsPresent\) \{[\s\S]{0,300}'test:windows-shell'[\s\S]*# 11\. Informe de la versión/u.test(files.windows)],
+    ['Si la build falla antes del resumen, el log de la app se guarda antes de borrar su temporal', /\} finally \{\r?\n\s+Save-AppLog\r?\n\s+if \(\$script:BuildTempDir/u.test(files.windows)],
+    ['Con -VideoTest cada forma de distribución graba su vídeo (desempaquetado, portable e instalador)', files.windows.includes("if ($VideoTest.IsPresent) { $env:E2E_CAPTURE_VIDEO = '1' }") && files.windows.includes('$unpackedVideo = $QuickValidation.IsPresent -or $VideoTest.IsPresent') && files.windows.includes("$suiteArgs += '--installer-video'") && files.e2eSuiteRunner.includes("video: options.installerVideo || options.suites.includes('video')") && files.installerTest.includes("env: video ? { E2E_CAPTURE_VIDEO: '1' } : {}")],
+    ['La suite del instalador recorre a la vista sus páginas con el mismo UAC, salvo en la corta', files.installerTest.includes("quick ? '' : `, '-PagesDir'") && files.installerTest.includes("'pages-done.json'") && files.installerElevated.includes('capture-installer-pages.ps1') && files.installerElevated.includes('-OutDir $PagesDir -Elevated')],
     ['Los builds frontend admiten npm y pnpm, incluido npm exec', files.packageManager.includes('npm_config_user_agent') && files.packageManager.includes("return 'pnpm'") && files.packageManager.includes("args[0] === 'exec'") && files.prebuild.includes("from './package-manager.mjs'") && files.buildFrontend.includes("from './package-manager.mjs'")],
     ['Windows fija el userconfig de npm para no heredar allow-scripts ambiguo', files.windows.includes("$npmUserConfig = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.npmrc'") && files.windows.includes("$npmConfigArgs + @('ci')") && files.windows.includes("$npmConfigArgs + @('install')") && files.windows.includes('campo') && files.windows.includes('allowScripts del package.json')],
     ['El JavaScript usa un único estándar moderno (ES2023) en Windows y Linux, sin objetivos de navegador antiguos', files.viteConfig.includes("target: 'es2023'") && !/safari\d|chrome\d/u.test(files.viteConfig.replace(/\/\/.*$/gmu, '')) && files.viteConfig.includes('WebKitGTK 2.40') && (() => { const match = files.cargoLock.match(/name = "wry"\r?\nversion = "0\.(\d+)\./u); return Boolean(match) && Number(match[1]) >= 50; })()],
@@ -141,6 +147,19 @@ const checks = [
     ['PATH añade y retira WTerminal con alcance de usuario en Windows y Linux y se prueba en E2E', files.pathIntegration.includes('HKEY_CURRENT_USER') && files.pathIntegration.includes('join(".local/bin/wterminal")') && files.pathIntegration.includes('update_shell_files') && files.settingsPanel.includes('settings-path-integration') && files.appApi.includes('path_integration_set') && files.smoke.includes('E2E_PATH_INTEGRATION_ONLY') && files.smoke.includes("recordEvent('path-integration-toggle'") && files.e2eReport.includes("focusedScenario === 'path-integration'") && files.smoke.includes('restauración de la integración de WTerminal en PATH')],
     ['Los builders Linux, Windows cruzado y Windows nativo aceptan LTERMINAL_RELEASE_DIR', files.linux.includes('LTERMINAL_RELEASE_DIR') && files.linuxWindows.includes('LTERMINAL_RELEASE_DIR') && files.windows.includes('$env:LTERMINAL_RELEASE_DIR')],
     ['Una build Linux limpia propaga --clean al target Windows cruzado', files.linux.includes('[ "$CLEAN" -eq 1 ] && cross_args+=(--clean)')],
+    ['La build Windows genera el informe de la versión tras sus suites (-NoReport lo salta), en verde y firmada lo lleva a release\\ y el menú lo genera aparte',
+        files.windows.includes('[switch]$NoReport,')
+        && files.windows.includes("@('scripts/build-report.mjs', '--label', $reportLabel, '--validation-dir', $script:SuiteOutDir)")
+        && files.windows.includes("$reportArgs += @('--compile-report', $compileReport)")
+        && files.windows.includes('No se pudo generar el informe de la versión')
+        && files.windows.includes("if ($script:PostBuildIssues.Count -gt 0 -or -not $script:SigningKeysDirResolved -or $releaseOut -ne (Join-Path $ProjectRoot 'release')) {")
+        && files.windows.includes("@('scripts/build-report.mjs', '--label', $reportLabel, '--release', '--keys-dir', $script:SigningKeysDirResolved)")
+        && files.windowsStages.includes('} elseif ($exitCode -eq 0 -and ($keys = Resolve-KeysDir)) {')
+        && files.windowsStages.includes('--label $Label --release --keys-dir $keys')
+        && files.menuPs1.includes("'9' { Show-ReportMenu }")
+        && files.menuPs1.includes("$arguments += @('--validation-dir', $source.Path)")
+        && files.menuPs1.includes("@('scripts/report-fill.mjs', '--label', $label)")
+        && files.menuPs1.includes("'--release', '--keys-dir', $keys[1]")],
     ['Los menús usan la versión del proyecto sin volver a abrir el cuestionario del builder', files.menuSh.includes('--non-interactive') && files.menuPs1.includes('-NonInteractive')],
     ['Los menús de build verifican dependencias antes de ejecutarlas', files.menuSh.includes('¿Permitir instalar automáticamente dependencias') && files.menuPs1.includes('¿Continuar?')],
     ['Los menús bloquean la limpieza si falla la vista previa', files.menuSh.includes('RUN_ACTION_STATUS=$status') && files.menuSh.includes('preview_status="$RUN_ACTION_STATUS"') && files.menuSh.includes('La vista previa falló; se cancela la limpieza') && files.menuPs1.includes('$script:LastMenuActionStatus = $exitCode') && files.menuPs1.includes('$script:LastMenuActionStatus = 1') && files.menuPs1.includes('if ($script:LastMenuActionStatus -ne 0)')],
@@ -152,10 +171,10 @@ const checks = [
     ['Los builds Windows nativo y cruzado preparan ConPTY antes de comprobar/compilar', files.windows.includes("Invoke-Native 'node' @('scripts/prepare-conpty.mjs')") && files.linuxWindows.includes('node "$PROJECT_ROOT/scripts/prepare-conpty.mjs"') && files.windows.indexOf("Invoke-Native 'node' @('scripts/prepare-conpty.mjs')") < files.windows.indexOf("Write-Step 'Instalando dependencias del frontend") && files.linuxWindows.indexOf('node "$PROJECT_ROOT/scripts/prepare-conpty.mjs"') < files.linuxWindows.indexOf('cargo check --manifest-path')],
     ['La compilación Windows falla pronto y claramente si faltan los recursos ConPTY preparados', files.cargoBuild.includes('Falta {}. Ejecuta `node scripts/prepare-conpty.mjs`') && files.cargoBuild.includes('std::fs::copy(&from, &to).unwrap_or_else')],
     ['Linux ejecuta la batería estática', files.linux.includes('npm run check')],
-    ['El build comprueba los registros de instalación', files.package.includes('check:install-sources') && files.linux.includes('npm run check') && files.windows.includes("'check'")],
+    ['El build comprueba los registros de instalación', files.package.includes('check:install-sources') && files.linux.includes('npm run check') && files.windows.includes("run-checks.mjs', 'check'")],
     ['Un timeout Git queda como aviso y no congela la release', files.links.includes('warning: lastError.startsWith(\'timeout\')') && files.links.includes('GIT_LINK_CHECK_TIMEOUT_MS ?? 15000')],
     ['El verificador de enlaces respeta la plataforma y los fixtures', files.links.includes('LTERMINAL_LINK_CHECK_PLATFORM') && files.links.includes('fuente AUR exclusiva de Linux') && files.links.includes('link-check:')],
-    ['Windows ejecuta la batería estática', files.windows.includes("@('run', 'check')")],
+    ['Windows ejecuta la batería estática', files.windows.includes("@('scripts/run-checks.mjs', 'check')")],
     ['PowerShell 5.1 recibe el script Windows como UTF-8 con BOM', files.windows.charCodeAt(0) === 0xFEFF],
     ['Windows fija UTF-8 para la salida de procesos nativos', files.windows.includes('[Console]::OutputEncoding = $utf8NoBom') && files.windows.includes('$OutputEncoding = $utf8NoBom')],
     ['Windows muestra tiempos por paso y tiempo total de build', files.windows.includes('$script:BuildStartedAt') && files.windows.includes('Tiempo del paso anterior') && files.windows.includes('Tiempo total')],
@@ -174,7 +193,7 @@ const checks = [
     ['Windows compila las pruebas con depuración ligera y sin caché incremental', files.windows.includes("$env:CARGO_PROFILE_DEV_DEBUG = 'line-tables-only'") && files.windows.includes("$env:CARGO_INCREMENTAL = '0'") && files.windows.includes('$env:CARGO_PROFILE_DEV_DEBUG = $previousDevDebug')],
     ['Windows instala 7-Zip y ffmpeg al principio si faltan', files.windows.includes('function Find-SevenZip') && files.windows.includes('7zip.7zip') && files.windows.includes('function Find-Ffmpeg') && files.windows.includes('Gyan.FFmpeg.Essentials')],
     ['El instalador NSIS lleva imágenes, idiomas y ganchos, y el desinstalador limpia el perfil salvo en actualizaciones', files.installerConfig.includes('"installerHooks": "windows/installer/hooks.nsh"') && files.installerConfig.includes('"sidebarImage"') && files.installerConfig.includes('"displayLanguageSelector": true') && files.installerHooks.includes('--wterminal-uninstall-cleanup') && files.installerHooks.includes('$UpdateMode <> 1') && files.installerHooks.includes('$DeleteAppDataCheckboxState = 1') && files.platformMod.includes('pub const UNINSTALL_CLEANUP_ARG: &str = "--wterminal-uninstall-cleanup"')],
-    ['El desinstalador solo quita del entorno las herramientas de la carpeta propia si se borra', files.installerHooks.includes('${If} $DeleteStoreCheckboxState = 1') && files.installerHooks.includes('--wterminal-uninstall-cleanup --wterminal-delete-store') && files.platformMod.includes('pub const UNINSTALL_DELETE_STORE_ARG: &str = "--wterminal-delete-store"') && files.platformMod.includes('first_run::store_deletions()')],
+    ['El desinstalador solo quita del entorno las herramientas de la carpeta propia si se borra', files.installerHooks.includes('--wterminal-uninstall-cleanup --wterminal-delete-store "$WtStoreChosen"') && files.platformMod.includes('pub const UNINSTALL_DELETE_STORE_ARG: &str = "--wterminal-delete-store"') && files.platformMod.includes('first_run::store_deletions(&chosen)')],
     ['El menú avisa si la release de release\\ es anterior al código', files.menuPs1.includes('function Show-ReleaseFreshness') && files.menuPs1.includes('release\\SHA256SUMS.txt') && files.menuPs1.includes('Recompila antes de probarla o publicarla')],
     ['Windows solo elige rust-lld con bibliotecas MSVC/SDK y lo exporta a Cargo', files.windows.includes("@('kernel32.lib', 'msvcrt.lib')") && files.windows.includes('(Get-RustLldPath) -and (Test-MSVCImportLibraries)') && files.windows.includes('$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $rustLld')],
     ['WinGet evita falsos fallos por consultas concurrentes y reintenta tras actualizar la fuente', files.winget.includes('LTERMINAL_WINGET_CONCURRENCY') && files.winget.includes('?? 1') && files.winget.includes("source', 'update")],
@@ -203,7 +222,8 @@ const checks = [
     ['Linux contempla repositorio y helper AUR para WebKitWebDriver', files.linux.includes('webkit2gtk-driver') && files.linux.includes('paru') && files.linux.includes('yay')],
     ['Windows ejecuta las suites estandarizadas: regresiones con la batería y validación de release completa', files.windows.includes('[switch]$ReleaseValidation')
         && files.windows.includes("if ($runExtendedTests -and -not $NoFocusedTests.IsPresent) { $suiteNames += 'focused' }")
-        && ['video', 'downloads', 'dependency-audit', 'installer'].every((suite) => files.windows.includes(`$suiteNames += '${suite}'`))
+        && ['video', 'downloads', 'dependency-catalog', 'dependency-audit', 'a-fondo', 'installer'].every((suite) => files.windows.includes(`$suiteNames += '${suite}'`))
+        && files.windows.includes('[switch]$ExtraSuites') && files.windows.includes("'entornos-opcionales', 'admin-actions') }")
         && files.windows.includes("@('scripts/run-e2e-suite.mjs', '--binary'")
         && files.windows.includes("$suiteArgs += @('--installer', $installerReleasePath")
         && files.windows.includes('Validación omitida:')
@@ -212,6 +232,13 @@ const checks = [
         && files.windows.indexOf("Write-Step \"Suites E2E estandarizadas") > files.windows.indexOf('Validación preventiva final')
         && files.package.includes('"dist:win:validate"') && files.package.includes('-ReleaseValidation')
         && files.menuPs1.includes("'-ReleaseValidation'") && files.menuPs1.includes('scripts/run-e2e-suite.mjs')],
+    ['Las builds de release de Windows ensayan antes lo que hará GitHub, y se puede quitar', files.windows.includes("Invoke-Native 'node' @('scripts/github-suite.mjs', '--no-linux')")
+        && files.windows.includes('if (($ReleaseValidation.IsPresent -or $QuickValidation.IsPresent) -and -not $NoGitHubSuite.IsPresent)')
+        && files.windows.indexOf("'scripts/github-suite.mjs'") < files.windows.indexOf('# 6. Compilacion')
+        && files.windowsStages.includes('node scripts/github-suite.mjs --no-linux')
+        && files.windowsStages.includes("foreach ($stage in @('comprobar', 'github', 'compilar'))")
+        && files.windowsStages.includes("$again += '-NoGitHubSuite'")
+        && files.menuPs1.split("$arguments += '-NoGitHubSuite'").length === 4 && files.menuPs1.includes("$arguments += '-GitHubSuite'")],
     ['Windows ejecuta tests ampliados por defecto salvo exclusión explícita',files.windows.includes('$runExtendedTests') && files.windows.includes('$NoExtendedTests') && files.windows.includes('activada por defecto') && !files.windows.includes('Read-Host \'¿Ejecutar también')],
     ['Los probes REPL de Windows sobreviven al entrecomillado de PowerShell 5.1', files.windows.includes("print('LTERMINAL_REPL_OK')") && files.windows.includes("puts 'LTERMINAL_REPL_OK'") && files.windows.includes("echo 'LTERMINAL_REPL_OK';") && !files.windows.includes("'print(\"LTERMINAL_REPL_OK\")'")],
     ['Windows resuelve herramientas instaladas fuera del PATH y omite VMware sin distribución automatizable', files.windows.includes('Resolve-ProbeExecutable') && files.windows.includes('MariaDB*') && files.windows.includes('WSCore') && !files.windows.includes("Name = 'VMware'")],
@@ -272,6 +299,7 @@ const checks = [
     ['Build Windows nativa encuentra WebView2Loader con los dos formatos del build-dir de Cargo', files.windows.includes('webview2-com-sys(-[^\\\\]+|\\\\[^\\\\]+)\\\\out\\\\x64')],
     ['Windows importa el entorno MSVC completo antes de Cargo', files.windows.includes('VsDevCmd.bat') && files.windows.includes('$env:ComSpec') && files.windows.includes('/d /s /c') && files.windows.includes('&& set') && files.windows.includes("Test-Command 'cl.exe'")],
     ['Build Windows fija el directorio de trabajo y el log del smoke', files.windows.includes('-WorkingDirectory $distDir') && files.windows.includes('$env:LTERMINAL_LOG_FILE = $logPath')],
+    ['Build Windows recoge las variables nuevas del usuario (MIMALLOC_DISABLE_REDIRECT de Swift) antes de las sondas', files.windows.includes("GetEnvironmentVariables($scope)") && files.windows.includes("GetEnvironmentVariable($name, 'Process')") && files.windows.includes('MIMALLOC_DISABLE_REDIRECT')],
     ['Build Windows no corta la batería ante una sonda fallida', files.windows.includes('$failedProbes') && files.windows.includes('se continúa para no ocultar')],
     ['Build Windows fija el mismo log para smoke y E2E', files.windows.includes('$previousE2eLogFile') && files.windows.includes('$env:LTERMINAL_LOG_FILE = $logPath')],
     ['Build Windows deja el informe E2E en una ruta explícita', files.windows.includes('$env:LTERMINAL_SMOKE_REPORT') && files.windows.includes('wterminal-e2e-')],
@@ -329,7 +357,7 @@ const checks = [
     ['Wine headless valida el backend de sesión del ejecutable Windows', files.linuxWindows.includes("'Smoke Wine headless completado'") && files.linuxWindows.includes("'pty spawneado'") && files.linuxWindows.includes('LTERMINAL_TEST_UNDER_WINE=1')],
     ['La batería PE bajo Wine usa el prefijo aislado compartido con el smoke', wineRustBlock.includes('WINE_SMOKE_PREFIX:-${WINEPREFIX:-$HOME/.cache/lterminal/wine-smoke-prefix}') && wineRustBlock.includes('mkdir -p "$wine_test_prefix"') && wineRustBlock.includes('WINEPREFIX="$wine_test_prefix"') && wineRustBlock.includes('cargo test')],
     ['La regresión de versión fuerza fallos de build y de restauración y compara manifiestos', files.package.includes('test:version-restore') && files.versionRestore.includes('LTERMINAL_TEST_FAIL_AFTER_VERSION') && files.versionRestore.includes('LTERMINAL_TEST_REMOVE_VERSION_BACKUP') && files.versionRestore.includes('LTERMINAL_TEST_EXIT_AFTER_VERSION') && files.versionRestore.includes('assert.deepEqual(snapshot(), before')],
-    ['La regresión de versión corre en check:local y check y restaura el checkout si falla', [...files.package.matchAll(/package-scripts\.mjs run test:version-restore/g)].length >= 2 && files.versionRestore.includes("process.platform === 'win32' ? 90_000 : 20_000") && [...files.versionRestore.matchAll(/timeout: childTimeoutMs/g)].length === 2 && files.versionRestore.includes('if (!existsSync(path) || !readFileSync(path).equals(contents)) writeFileSync(path, contents)') && files.versionRestore.includes("console.log('SKIP: pruebas de scripts Bash")],
+    ['La regresión de versión corre en check:local y check y restaura el checkout si falla', [...files.package.matchAll(/package-scripts\.mjs run test:version-restore/g)].length >= 2 && files.versionRestore.includes("process.platform === 'win32' ? 90_000 : 20_000") && [...files.versionRestore.matchAll(/timeout: childTimeoutMs/g)].length === 2 && files.versionRestore.includes('writeSource(join(root, relative), contents)') && files.versionRestore.includes('await writeWhileOpen()') && files.versionRestore.includes("console.log('SKIP: pruebas de scripts Bash")],
     ['El E2E simula Shift+rueda y exige preventDefault', files.smoke.includes("new WheelEvent('wheel'") && files.smoke.includes('shiftKey: true') && files.smoke.includes('defaultPrevented')],
     ['La cross-build Windows valida SemVer antes de comprobar dependencias', files.linuxWindows.includes('La versión indicada no es SemVer válida') && files.linuxWindows.indexOf('La versión indicada no es SemVer válida') < files.linuxWindows.indexOf('ensure_node_and_rust')],
     ['Linux usa Zstandard, requerido por el mksquashfs integrado en linuxdeploy, y rechaza configuraciones incompatibles antes del empaquetado', files.linux.includes('APPIMAGE_COMP="${LTERMINAL_APPIMAGE_COMP:-zstd}"') && files.linux.includes('APPIMAGE_COMP" != "zstd"') && files.linux.includes('linuxdeploy requiere LTERMINAL_APPIMAGE_COMP=zstd') && files.linux.includes('LDAI_COMP="$APPIMAGE_COMP"')],
@@ -342,6 +370,7 @@ const checks = [
     ['Linux evita la copia conflictiva de GIO TLS', files.linux.includes('libgiognutls.so') && files.linux.includes('rm -f "$APPDIR/usr/lib/gio/modules/libgiognutls.so"')],
     ['Smoke Windows valida el token de arranque y evita perderlo al elevar por UAC', files.windows.includes('$smokeToken') && files.windows.includes("$env:LTERMINAL_E2E_DISABLE_ADMIN = '1'") && files.windows.includes('$previousDisableAdmin')],
     ['Smoke Windows no registra su ejecutable portable en el PATH persistente', files.windows.includes("$env:LTERMINAL_E2E_DISABLE_PATH_AUTO = '1'") && files.windows.includes('$previousDisablePathAuto') && files.smoke.includes('LTERMINAL_E2E_DISABLE_PATH_AUTO')],
+    ['El .exe único solo se crea con -SingleFile, y cada paquete de la release se abre como recién descargado', files.windows.includes('if ($SingleFile) {') && !files.windows.includes('$SingleFile = [switch]::new($true)') && files.windows.includes("'test-downloaded-packages.ps1') -Package")],
     ['El portable es un único .exe que arranca sin extraer: la build lo verifica y pasa el E2E completo con él solo en una carpeta vacía', files.windows.includes("Join-Path $script:BuildTempDir 'single-file-e2e'") && files.windows.includes("'scripts/create-single-file-portable.mjs', '--verify', $portableAlone, '--input', $distDir") && files.windows.includes('$env:E2E_BINARY = $portableAlone') && files.windows.includes("$env:E2E_EXPECT_SINGLE_FILE = '1'") && files.windows.includes('El portable dejó archivos junto a sí') && files.smoke.includes('ConPTY del portable de un solo archivo listo') && !files.windows.includes('sfx-e2e-payload') && !/7z\.sfx|RunProgram=/u.test(files.singleFilePortable)],
     ['Smoke Windows admite Wine y Proton en entornos aislados', files.linuxWindows.includes('LTERMINAL_WINE_RUNNER') && files.linuxWindows.includes('LTERMINAL_PROTON') && files.linuxWindows.includes('STEAM_COMPAT_DATA_PATH') && files.linuxWindows.includes('tracked_files')],
     ['Smoke Windows exige el marcador de éxito y deja margen al arranque asíncrono del PTY', files.windows.includes('function Test-SmokeReady') && files.windows.includes('sessionMatch') && files.windows.includes('Frontend y terminal preparados') && files.windows.includes('$attempt -lt 45') && !files.windows.includes("notmatch 'Frontend preparado pero sin sesión PTY'")],
@@ -384,3 +413,4 @@ if (failures.length) {
 }
 
 console.log(`Scripts de build verificados (${checks.length} comprobaciones).`);
+reportChecks(checks.length);

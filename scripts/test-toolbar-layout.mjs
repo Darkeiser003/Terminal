@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { createServer } from 'vite';
 import { measureToolbarLayout, toolbarLayoutIsValid } from '../tests/e2e/toolbar-layout.mjs';
 
@@ -15,8 +16,12 @@ const output = process.env.E2E_CAPTURE_DIR
 await mkdir(output, { recursive: true });
 const server = await createServer({
     root,
+    // Sin vite.config.ts: su `watch` gana al `null` de aquí y Vite se queda
+    // vigilando miles de archivos uno a uno sin llegar a servir la página.
+    configFile: false,
+    plugins: [svelte()],
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, strictPort: false, open: false, hmr: false },
+    server: { host: '127.0.0.1', port: 0, open: false, hmr: false, watch: null },
 });
 let browser;
 const results = [];
@@ -27,7 +32,9 @@ try {
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(new URL('tests/ui/toolbar.html', server.resolvedUrls.local[0]).href);
-    await page.locator('.toolbar').waitFor();
+    await page.locator('.toolbar').waitFor({ timeout: 15_000 }).catch(() => {
+        throw new Error(`La barra no se montó. Errores de la página: ${pageErrors.join('; ') || 'ninguno'}`);
+    });
     for (const width of [480, 640, 900, 1920, 3840, 7680]) {
         await page.setViewportSize({ width, height: 270 });
         for (const favorites of [0, 3, 24]) {
@@ -62,7 +69,7 @@ try {
     // El menú de idioma (16 idiomas, unos 480 px) se salía por abajo con la
     // ventana por defecto en pantallas pequeñas y con la interfaz agrandada
     // (aviso de un usuario, 09-11). Se aplica el zoom igual que app.css
-    // (`main > .toolbar { zoom: var(--ui-scale) }`) y se exige que quepa y que
+    // (`.frame > .toolbar { zoom: var(--ui-scale) }`) y se exige que quepa y que
     // el último idioma se alcance con scroll.
     const menuResults = [];
     for (const [width, height, scales] of [

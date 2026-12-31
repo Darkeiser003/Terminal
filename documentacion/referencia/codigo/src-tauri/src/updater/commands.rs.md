@@ -18,7 +18,7 @@
 > esta plataforma, con las mismas comprobaciones de host que el panel de
 > Proyectos.
 
-*Rust · 983 líneas*
+*Rust · 996 líneas*
 
 ## Comandos IPC
 
@@ -26,7 +26,8 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 
 | Comando | Parámetros | Lo llama `api.ts` | Desde | Qué hace |
 |---|---|---|---|---|
-| `package_updates_check` | `—` | `checkPackageUpdatesOnStartup` | [`src/App.svelte`](../../../src/App.svelte.md) | Consulta el gestor nativo de paquetes en segundo plano. Solo lista actualizaciones disponibles; el popup lleva al panel de dependencias, donde el comando de actualización queda visible y se ejecuta en una shell normal. |
+| `package_update_sources` | `—` | `packageUpdateSources` | [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) | Los orígenes de programas de este equipo, para elegir en Ajustes de cuáles avisa el aviso de actualizaciones (23-12). Solo mira qué ejecutables hay: no pregunta a ninguno. |
+| `package_updates_check` | `—` | `checkPackageUpdatesOnStartup` | [`src/App.svelte`](../../../src/App.svelte.md) | Consulta en segundo plano todos los orígenes de programas del equipo (WinGet, Microsoft Store, Chocolatey, Scoop, npm, pip, rustup, cargo; en Linux el gestor de la distro, AUR, Flatpak y Snap; en macOS Homebrew y la Mac App Store). Solo lista lo pendiente; el aviso ejecuta, si se pide, la misma acción de «Actualizaciones» que se ve en Entorno y dependencias. |
 | `update_check` | `—` | `checkForUpdate` | [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) | `update:check` |
 | `update_check_on_startup` | `—` | `checkForUpdateOnStartup` | [`src/App.svelte`](../../../src/App.svelte.md) | Comprobación automática: las copias de desarrollo no consultan la red ni muestran un aviso que no podrían instalar. El panel de Dependencias puede seguir usando `update_check` para informar de una release manualmente. |
 | `update_install` | `—` | `installUpdate` | [`src/App.svelte`](../../../src/App.svelte.md), [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md), [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) | `update:install` |
@@ -47,7 +48,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`checkPackageUpdatesOnStartup`, `checkUpdatesOnStartup`
+`checkPackageUpdatesOnStartup`, `checkUpdatesOnStartup`, `packageUpdateMutedSources`
 
 ## Relaciones
 

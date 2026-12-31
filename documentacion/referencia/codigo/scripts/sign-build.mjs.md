@@ -29,3 +29,5 @@
 ## Relaciones
 
 **Usa:** [`scripts/dev-test.mjs`](dev-test.mjs.md), [`scripts/lib/release-coverage.mjs`](lib/release-coverage.mjs.md)
+
+**Lo usan:** [`scripts/build-report.mjs`](build-report.mjs.md)

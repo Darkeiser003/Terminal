@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Bundle Vite de la interfaz.
 
-*JavaScript (Node) · 35 líneas · lo ejecuta `npm run build`*
+*JavaScript (Node) · 46 líneas · lo ejecuta `npm run build`*
 
 ## Funciones
 

@@ -73,6 +73,23 @@ cola en el mismo orden. El camino normal espera solo un frame breve después de
 `term.write`; el límite de seguridad cubre prompts no reconocibles y también
 vacía la cola, por lo que nunca puede dejar espacios o texto retenidos.
 
+### Cambio de tamaño con salida en marcha
+
+ConPTY coloca el eco con `ESC[fila;columnaH`, contando desde **su** primera
+fila: si xterm y ConPTY no tienen el cursor en la misma, la orden sale por
+encima o por debajo de su prompt. xterm cambia de filas al instante y ConPTY un
+cuarto de segundo después (se agrupan los cambios de un arrastre), así que
+`resizePty`, el único sitio que cambia el tamaño de la consola, los iguala
+antes:
+
+| Qué pasó mientras tanto | Cómo se iguala |
+|---|---|
+| xterm encogió y volvió a crecer | `replayTransientShrink` repite la reducción en ConPTY. |
+| xterm creció y llegó salida | `scrollLikeConpty`: el cursor de ConPTY no pasa de su última fila; las líneas que en xterm quedaron por debajo suben también a su historial. |
+
+Lo comprueban `scrollback-output` (leyendo el historial y con la ventana
+creciendo mientras una orden escribe sin parar) y `resize-type`.
+
 Los comandos internos se interceptan únicamente cuando hay una línea completa
 con el prefijo `:`. Todo lo demás se entrega a la shell, incluido un comando
 que tenga espacios. El comportamiento correcto se comprueba en tres niveles:

@@ -24,7 +24,7 @@
 > `<datos>/programas/deshacer.json`; «Deshacer» devuelve el último cambio de
 > ese programa.
 
-*Rust · 1276 líneas*
+*Rust · 1721 líneas*
 
 ## Comandos IPC
 
@@ -54,11 +54,14 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `profile_block_values` | función | Valores guardados en el bloque del perfil: `# wt:<id>=<valor>`. |
 | `profile_with_block` | función | El perfil con el bloque de WTerminal puesto al día. Lo de fuera del bloque no se toca; sin ningún valor, el bloque desaparece. |
 | `refreshed_profile` | función | El perfil con el bloque de WTerminal reescrito, en su sitio, con las órdenes de esta versión para los mismos valores. `None` si no hay bloque o ya está al día. 07-12: «Salida en UTF-8» dejaba `[Text.Encoding]::UTF8` (con BOM) en los perfiles; al arrancar se cambia sin que el usuario tenga que volver a marcar la casilla. |
+| `find_setting` | función | — |
 | `sections_template` | función | Las secciones sin valores: lo que se puede ajustar de cada programa. |
 | `program_available` | función | — |
+| `read_all` | función | Todos los valores de un programa, con una sola orden donde se puede. |
 | `read` | función | — |
 | `write` | función | — |
 | `refresh_profile_blocks` | función | Pone al día el bloque de WTerminal en los dos `profile.ps1` ([`refreshed_profile`]). Un perfil sin bloque no se toca. |
+| `read_all` | función | — |
 | `refresh_profile_blocks` | función | — |
 | `program_available` | función | — |
 | `read` | función | — |
@@ -80,14 +83,19 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](i18n.rs.md), [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/platform/windows_integration.rs`](../platform/windows_integration.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md)
+**Lo usan:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-9 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+14 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- Cada texto de los programas esta traducido
+- Cada ajuste del catalogo cumple el criterio
+- La documentacion nombra cada programa y cada ajuste
+- Las teclas de powershell van despues del modo de edicion
+- La lista de git se lee de una vez
 - Los recomendados se aplican una vez por ajuste
 - El bloque del perfil no toca lo demas
 - Un perfil vacio solo lleva el bloque

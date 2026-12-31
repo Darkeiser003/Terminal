@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { docsFiles } from './lib/docs.mjs';
+import { reportChecks } from './lib/check-count.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** Versión fijada: la misma que dibuja GitHub, para no aceptar sintaxis nueva. */
@@ -172,6 +173,7 @@ function main() {
         process.exit(1);
     }
     console.log(`Diagramas Mermaid ${summary.version}: ${summary.ok}/${summary.total} se dibujan.`);
+    reportChecks(summary.ok);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

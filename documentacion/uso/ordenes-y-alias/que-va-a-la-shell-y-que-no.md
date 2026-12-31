@@ -60,11 +60,15 @@ desalinear ConPTY:
 
 Los alias de gestor de paquetes se resuelven según el entorno: Windows elige
 entre winget, Chocolatey o Scoop al crear la pestaña; las shells Unix eligen
-entre apt, dnf, pacman, zypper, apk y brew **en el momento de invocar el
-alias**, de modo que dentro de WSL manda el gestor de la distribución. `update`
-sin argumentos actualiza todo el sistema; con argumentos, solo lo indicado. Se
-usa `sudo` solo cuando hace falta (nunca con Homebrew, nunca si ya se es root,
-y **nunca para `search`**: consultar el catálogo es de solo lectura). Si el
+entre apt, dnf, yum, pacman, zypper, apk, xbps, emerge, eopkg y brew **en el
+momento de invocar el alias**, de modo que dentro de WSL manda el gestor de la
+distribución. En un sistema de solo lectura (`/usr` montado `ro`) va primero
+Homebrew si está, y después el gestor de imagen: `rpm-ostree` solo si arrancó
+desde ostree, `transactional-update` en MicroOS. `update` sin argumentos
+actualiza todo el sistema; con argumentos, solo lo indicado. Los permisos se
+piden solo cuando hace falta, con sudo, doas o run0, el primero que haya
+(nunca con Homebrew, nunca si ya se es root, y **nunca para `search`**:
+consultar el catálogo es de solo lectura). Si el
 primer argumento es una opción (`install -m 755 origen destino`), se delega en
 el programa real de coreutils.
 

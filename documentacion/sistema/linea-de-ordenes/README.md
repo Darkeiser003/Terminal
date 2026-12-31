@@ -17,6 +17,6 @@ Ninguno ejecuta un archivo en silencio. Están en `src-tauri/src/lib.rs`
 | Página | De qué trata |
 |---|---|
 | [Para usarlos a mano o desde el sistema](para-usarlos-a-mano-o-desde-el-sistema.md) |  |
-| [Para las IA que lanza WTerminal](para-las-ia-que-lanza-wterminal.md) | El protocolo de `--ctl`, por TCP en `127.0.0.1`: |
+| [Para las IA que lanza WTerminal](para-las-ia-que-lanza-wterminal.md) | El protocolo de `--ctl`, por una tubería que solo puede abrir el propio usuario. |
 | [Para el instalador](para-el-instalador.md) |  |
 | [Para las pruebas](para-las-pruebas.md) | El smoke de la build arranca el `.exe` con `ShellExecute`, que pide UAC y no conserva las variables de entorno del proceso que lo lanza. |

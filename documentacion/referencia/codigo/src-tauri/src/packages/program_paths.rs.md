@@ -2,15 +2,15 @@
 
 [Documentación](../../../../../README.md) › [Referencia del código](../../../README.md) › `src-tauri/src/packages/program_paths.rs`
 
-**Qué es** (del [mapa del código](../../../../../arquitectura/mapa-del-codigo/README.md)): Programas que su instalador deja fuera del PATH (MariaDB, PostgreSQL, R, OpenVPN, QEMU, MySQL, Make, Maxima, SWI-Prolog, 7-Zip): los busca por la carpeta que registró su instalador, por la carpeta propia y por Program Files, y pone sus carpetas detrás del PATH de lo que lanza WTerminal. Se recalcula al arrancar, al guardar Ajustes y tras cada acción del panel.
+**Qué es** (del [mapa del código](../../../../../arquitectura/mapa-del-codigo/README.md)): Programas que su instalador deja fuera del PATH (MariaDB, PostgreSQL, R, OpenVPN, QEMU, MySQL, Make, Maxima, SWI-Prolog, 7-Zip, SuperCollider, el `sh` de Git): los busca por la carpeta que registró su instalador, por la carpeta propia y por Program Files, y pone sus carpetas detrás del PATH de lo que lanza WTerminal. Se recalcula al arrancar, al guardar Ajustes y tras cada acción del panel.
 
 **Lo que dice el propio archivo:**
 
 > Programas que su instalador deja fuera del PATH.
 >
 > WinGet instala MariaDB, PostgreSQL, R, OpenVPN, QEMU, MySQL, Make,
-> Maxima, SWI-Prolog o 7-Zip con su instalador de siempre, y ninguno añade
-> su carpeta `bin` al PATH. Con la carpeta propia acaban en
+> Maxima, SWI-Prolog, 7-Zip, GNU Octave, LLVM o SuperCollider con su
+> instalador de siempre, y ninguno añade su carpeta `bin` al PATH. Con la carpeta propia acaban en
 > `<carpeta propia>\programas\<id>` y sin ella en Program Files, pero en los
 > dos casos `mariadb`, `psql` o `R` no se encontraban: «Ver versión» daba
 > «no se reconoce», sus entornos (`lang:mariadb`, `lang:r`…) no salían y la
@@ -24,7 +24,7 @@
 > instalador («Aplicaciones instaladas»), por su sitio en la carpeta propia y
 > por su carpeta de siempre, y solo entra si su ejecutable está ahí.
 
-*Rust · 356 líneas*
+*Rust · 530 líneas*
 
 ## Lo que expone
 
@@ -40,11 +40,15 @@
 
 **Usa:** [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md)
 
-**Lo usan:** [`src-tauri/src/config/toolchain_store.rs`](../config/toolchain_store.rs.md), [`src-tauri/src/packages/commands.rs`](commands.rs.md)
+**Lo usan:** [`src-tauri/src/app/run_rule.rs`](../app/run_rule.rs.md), [`src-tauri/src/config/toolchain_store.rs`](../config/toolchain_store.rs.md), [`src-tauri/src/packages/commands.rs`](commands.rs.md), [`src-tauri/src/scripts/runners/tests.rs`](../scripts/runners/tests.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-2 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+6 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- Octave y llvm entran por su registro o su carpeta propia
 - Encuentra cada programa por su registro su carpeta propia o program files
+- Git deja su sh y los que empiezan igual no
+- Supercollider entra por el icono de su carpeta con version
+- El que no registra su carpeta la dice en su clave
 - Sin su ejecutable una carpeta no entra

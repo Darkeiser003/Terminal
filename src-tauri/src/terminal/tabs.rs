@@ -144,15 +144,23 @@ fn allow_wsl_startup_retry(tab_id: &str, env_id: &str) -> bool {
 /// la posición mediante DSR antes de procesar la primera orden. Si nadie
 /// contesta, su espera interna es de unos tres segundos. El xterm aún no ve la
 /// salida durante la inicialización, así que el backend responde que la nueva
-/// pantalla empieza en 1,1 y consume únicamente esa sonda de arranque.
+/// pantalla empieza en 1,1 y consume únicamente esa sonda de arranque. Si la
+/// cabecera la pone el backend (`Tab::startup_cursor_row`), la fila es la que
+/// queda debajo de ella.
 const STARTUP_CURSOR_QUERY: &str = "\x1b[6n";
-const STARTUP_CURSOR_REPORT: &str = "\x1b[1;1R";
+/// Lo primero que escribe la ConPTY redistribuida («restaurar la ventana»), a
+/// veces en la misma lectura que sus preguntas y casi siempre en otra.
+const STARTUP_WINDOW_RESTORE: &str = "\x1b[1t";
 /// Posición en la que `clear_view` deja el cursor de xterm antes de arrancar
-/// la PTY de un entorno nuevo; debe coincidir con `STARTUP_CURSOR_REPORT`.
+/// la PTY de un entorno nuevo: la fila 1 que contesta el backend.
 const CLEAR_VIEW_CURSOR_HOME: &str = "\x1b[1;1H";
 const STARTUP_ATTRIBUTES_QUERY: &str = "\x1b[c";
 const STARTUP_ATTRIBUTES_QUERY_WITH_ZERO: &str = "\x1b[0c";
 const STARTUP_ATTRIBUTES_REPORT: &str = "\x1b[?1;2c";
+
+fn startup_cursor_report(row: u16) -> String {
+    format!("\x1b[{row};1R")
+}
 
 fn remove_startup_query(data: &mut String, query: &str) -> bool {
     if !data.contains(query) {
@@ -179,12 +187,18 @@ const STARTUP_PROBES_WINDOW: Duration = Duration::from_millis(1500);
 fn take_startup_probes(tab: &mut Tab, data: &mut String) -> bool {
     if !tab.initializing
         && tab.startup_probes_open
+        && tab.startup_cursor_row.is_some()
         && tab.startup_probes_opened_at.elapsed() >= STARTUP_PROBES_WINDOW
     {
         tab.startup_probes_open = false;
     }
     if !tab.initializing && !tab.startup_probes_open {
         return false;
+    }
+    // Sin esto ese primer trozo cerraba la ventana y la pregunta la contestaba
+    // xterm, con la cabecera pintada o sin pintar según llegara.
+    if tab.startup_cursor_row.is_none() {
+        remove_startup_query(data, STARTUP_WINDOW_RESTORE);
     }
     let cursor = remove_startup_query(data, STARTUP_CURSOR_QUERY);
     let attributes = remove_startup_query(data, STARTUP_ATTRIBUTES_QUERY);
@@ -265,8 +279,9 @@ pub struct ExitEvent {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TabIdEvent {
+pub struct ClearEvent {
     pub tab_id: String,
+    pub new_session: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -274,6 +289,9 @@ pub struct TabIdEvent {
 pub struct TabClosedEvent {
     pub tab_id: String,
     pub active_tab_id: Option<String>,
+    /// Para volver a abrirla (`reopenTab`); nada si no es de las que se
+    /// recuperan.
+    pub closed: Option<crate::terminal::saved_tabs::SavedTab>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -301,6 +319,27 @@ pub struct SemanticZoneEvent {
 
 /// Recorta una cola de texto a sus últimos `max` caracteres, sin partir un
 /// carácter multibyte por la mitad.
+fn emit_missing_suggestion(
+    app: &AppHandle,
+    tab_id: &str,
+    suggestion: Option<crate::command_not_found::ToolSuggestion>,
+) {
+    let Some(suggestion) = suggestion else {
+        return;
+    };
+    log_info!(
+        "Comando no encontrado",
+        serde_json::json!({ "tabId": tab_id, "tool": suggestion.tool })
+    );
+    let _ = app.emit(
+        "command-not-found",
+        CommandNotFoundEvent {
+            tab_id: tab_id.to_string(),
+            suggestion,
+        },
+    );
+}
+
 fn trim_to_last_chars(buffer: &mut String, max: usize) {
     let length = buffer.chars().count();
     if length <= max {
@@ -475,14 +514,9 @@ fn script_aliases_for(env: &Environment) -> Vec<crate::alias_profiles::ScriptAli
         }
     }
 
-    let categories = crate::scripts::types::default_categories();
-    let scripts = crate::scripts::list_all_scripts(&folder, &categories);
-    let context = crate::scripts::LaunchContext {
-        transport: Some(env.transport),
-        host_root: env.host_root.clone(),
-        container_root: env.container_root.clone(),
-        windows_host: None,
-    };
+    let types = crate::scripts::FileTypes::here();
+    let scripts = crate::scripts::list_all_scripts(&folder, &types, &types.default_ids());
+    let context = crate::app::panel_commands::launch_context(env);
     let mut aliases: Vec<_> = crate::scripts::resolve_script_aliases(&scripts, env.kind)
         .into_iter()
         .filter_map(|(alias_name, script)| {
@@ -518,7 +552,43 @@ fn script_aliases_for(env: &Environment) -> Vec<crate::alias_profiles::ScriptAli
 /// inicial no debe quedar retenido esperando un marcador que nunca llegará.
 fn waits_for_initial_clear(env: &Environment) -> bool {
     let is_repl = env.repl || env.kind == crate::environments::ShellKind::Repl;
-    crate::alias_profiles::transport_loads_host_files(env.transport) && !is_repl
+    env.loads_host_files() && !is_repl
+}
+
+/// Contenedores, dispositivos y distros que no ven el disco de Windows: sin
+/// archivos que leer, su cabecera la escribe el backend.
+fn backend_paints_banner(env: &Environment) -> bool {
+    !env.loads_host_files() && !env.repl && env.kind != crate::environments::ShellKind::Repl
+}
+
+/// La cabecera del backend acaba de salir: ya se sabe en qué fila queda xterm.
+fn note_backend_banner(tab: &mut Tab) {
+    if tab.startup_cursor_row.is_none() {
+        let row = u16::try_from(tab.banner_rows).unwrap_or(u16::MAX);
+        tab.startup_cursor_row = Some(row.clamp(1, tab.viewport.rows.max(1)));
+    }
+}
+
+/// ConPTY espera su respuesta unos tres segundos; pasados, lo que se le
+/// conteste le llega a la shell como texto tecleado.
+const STARTUP_BANNER_LIMIT: Duration = Duration::from_secs(2);
+
+fn take_pending_banner(tab: &mut Tab) -> Option<String> {
+    if !tab.initial_banner_pending {
+        return None;
+    }
+    tab.initial_banner_pending = false;
+    tab.initializing = false;
+    note_backend_banner(tab);
+    Some(tab.banner_text.clone())
+}
+
+/// Se acabó el plazo: sale la cabecera que haya, aunque la casilla no se haya
+/// medido. Si aún no está hecha, esta sesión empieza sin ella.
+fn settle_startup_banner(tab: &mut Tab) -> Option<String> {
+    let banner = take_pending_banner(tab);
+    tab.startup_cursor_row.get_or_insert(1);
+    banner
 }
 
 /// Un transporte sin script de inicio (como ADB) no tiene un marcador que
@@ -611,7 +681,11 @@ fn active_language() -> String {
 #[derive(Debug, Clone)]
 enum Outbound {
     Data(String),
-    Clear,
+    /// `new_session`: detrás viene otra shell. Sin él es un `clear` escrito (o
+    /// el banner), y la orden en marcha la tiene que cerrar su prompt.
+    Clear {
+        new_session: bool,
+    },
     Exit(Option<i32>),
 }
 
@@ -625,10 +699,11 @@ impl Outbound {
                     data,
                 },
             ),
-            Outbound::Clear => app.emit(
+            Outbound::Clear { new_session } => app.emit(
                 "pty-clear",
-                TabIdEvent {
+                ClearEvent {
                     tab_id: tab_id.to_string(),
+                    new_session,
                 },
             ),
             Outbound::Exit(code) => app.emit(
@@ -746,6 +821,10 @@ struct Tab {
     /// Igual que la posición, ConPTY consulta los atributos VT del terminal y
     /// espera una respuesta antes de liberar la shell.
     startup_attributes_query_pending: bool,
+    /// La fila (desde 1) que se contesta a esa pregunta. `None`: la cabecera la
+    /// pone el backend y aún no ha salido. Contestar 1 y pintarla después dejaba
+    /// el prompt encima de ella (build 50, 2 de cada 392 arranques).
+    startup_cursor_row: Option<u16>,
     /// Ventana de las sondas de arranque de ConPTY en los entornos que no
     /// esperan la limpieza inicial (los REPL). Se cierra con la primera
     /// salida que no sea sonda. Sin esto las contestaba xterm, y si la
@@ -800,6 +879,28 @@ struct Tab {
     /// shell recién abierta se calle: lo que escriba un panel mientras tanto
     /// se pone detrás, para no adelantarse.
     flushing_commands: bool,
+    /// La ocupa la cola de instalaciones: lo que se teclee aquí caería dentro
+    /// del instalador o pegado a la orden siguiente. Ver [`TabManager::reserve`].
+    reserved: bool,
+    /// Hay una orden en marcha, según las marcas que ve la interfaz: al cerrar
+    /// la ventana se pregunta (`closeWarning`).
+    running: bool,
+}
+
+/// Una respuesta de xterm a la aplicación, no algo tecleado.
+fn is_terminal_reply(data: &str) -> bool {
+    if matches!(data, "\x1b[I" | "\x1b[O") {
+        return true;
+    }
+    if data.starts_with("\x1b]") || data.starts_with("\x1bP") {
+        return true;
+    }
+    data.strip_prefix("\x1b[").is_some_and(|rest| {
+        rest.ends_with(['R', 'c', 'n', 'y', 't'])
+            && rest[..rest.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ';' | '?' | '>' | '=' | '$'))
+    })
 }
 
 impl Tab {
@@ -830,6 +931,7 @@ impl Tab {
             viewport,
             pane_count: pane_count.max(1),
             initializing: waits_for_initial_clear(env),
+            startup_cursor_row: Some(1),
             startup_output: String::new(),
             startup_cursor_query_pending: false,
             startup_attributes_query_pending: false,
@@ -846,7 +948,53 @@ impl Tab {
             awaiting_pause: false,
             pending_commands: VecDeque::new(),
             flushing_commands: false,
+            reserved: false,
+            running: false,
         }
+    }
+
+    /// Lo que hace falta para volver a abrirla. Ni la cola de instalaciones ni
+    /// una consola traspasada se pueden repetir, y una shell elevada con NSudo
+    /// no se vuelve a elevar sola: en su lugar, la de fábrica donde estaba.
+    fn saved(&self) -> Option<crate::terminal::saved_tabs::SavedTab> {
+        if self.reserved || self.env_id.as_deref() == Some(crate::terminal::handoff::ADOPTED_ENV_ID)
+        {
+            return None;
+        }
+        let elevated = self.env_id.as_deref().is_some_and(is_nsudo_env);
+        let cwd = if elevated {
+            self.cwd_before_elevated.as_ref()
+        } else {
+            self.cwd.as_ref()
+        };
+        Some(crate::terminal::saved_tabs::SavedTab {
+            env_id: self.env_id.clone().filter(|_| !elevated),
+            cwd: cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+    }
+
+    /// Con qué se instala un programa que falta en esta pestaña; `None` si no
+    /// se sabe o si ya se dijo.
+    fn missing_suggestion(
+        &mut self,
+        program: &str,
+    ) -> Option<crate::command_not_found::ToolSuggestion> {
+        let env = self.env.as_ref()?;
+        let program = program.to_lowercase();
+        if self.last_missing_command.as_deref() == Some(program.as_str()) {
+            return None;
+        }
+        let suggestion = crate::command_not_found::resolve_tool_suggestion(
+            &program,
+            std::env::consts::OS,
+            &crate::command_not_found::SuggestionContext {
+                is_wsl: env.transport == crate::environments::Transport::Wsl,
+                distro: env.distro.clone(),
+            },
+        );
+        self.last_missing_command = Some(program);
+        suggestion
     }
 
     fn summary(&self) -> TabSummary {
@@ -868,6 +1016,14 @@ struct Registry {
 }
 
 impl Registry {
+    /// Los números van seguidos y no se reutilizan: hasta el último, existieron.
+    fn was_opened(&self, tab_id: &str) -> bool {
+        tab_id
+            .strip_prefix("tab-")
+            .and_then(|number| number.parse::<u64>().ok())
+            .is_some_and(|number| (1..=self.counter).contains(&number))
+    }
+
     fn find(&self, tab_id: &str) -> Option<&Tab> {
         self.tabs.iter().find(|tab| tab.id == tab_id)
     }
@@ -972,6 +1128,11 @@ impl TabManager {
         self.registry.lock().find(tab_id).is_some()
     }
 
+    /// Si esta pestaña se abrió alguna vez, aunque ya esté cerrada.
+    pub fn was_opened(&self, tab_id: &str) -> bool {
+        self.registry.lock().was_opened(tab_id)
+    }
+
     /// El entorno con el que corre una pestaña ahora mismo.
     pub fn environment_of(&self, tab_id: &str) -> Option<Environment> {
         self.registry.lock().find(tab_id)?.env.clone()
@@ -1041,7 +1202,7 @@ impl TabManager {
     /// el pty haya escrito mientras tanto (inicialización + primer prompt).
     pub fn mark_ready(&self, app: &AppHandle, tab_id: &str) {
         let _outbound = self.outbound_lock.lock();
-        let (pending_banner, pending) = {
+        let (pending_banner, pending, generation) = {
             let mut registry = self.registry.lock();
             let Some(tab) = registry.find_mut(tab_id) else {
                 return;
@@ -1050,14 +1211,8 @@ impl TabManager {
             // Los transportes sin script de inicialización no tienen dónde
             // anteponer el banner. Emitirlo antes de vaciar la cola garantiza
             // que un prompt temprano nunca quede por encima del fastfetch.
-            let banner = if tab.initial_banner_pending {
-                tab.initial_banner_pending = false;
-                tab.initializing = false;
-                Some(tab.banner_text.clone())
-            } else {
-                None
-            };
-            (banner, std::mem::take(&mut tab.pending))
+            let banner = take_pending_banner(tab);
+            (banner, std::mem::take(&mut tab.pending), tab.generation)
         };
         if let Some(text) = pending_banner.filter(|text| !text.is_empty()) {
             Outbound::Data(text).emit(app, tab_id);
@@ -1065,6 +1220,7 @@ impl TabManager {
         for message in pending {
             message.emit(app, tab_id);
         }
+        self.respond_startup_cursor_query(tab_id, generation);
         self.flush_pending_commands(tab_id);
     }
 
@@ -1098,7 +1254,7 @@ impl TabManager {
     /// que llegue `env-changed`, mezclándolo con el historial anterior.
     pub fn clear_view(&self, app: &AppHandle, tab_id: &str) {
         let _outbound = self.outbound_lock.lock();
-        self.send_locked(app, tab_id, Outbound::Clear);
+        self.send_locked(app, tab_id, Outbound::Clear { new_session: true });
         // La PTY nueva nace con PSEUDOCONSOLE_INHERIT_CURSOR y el backend le
         // responde que el cursor está en 1;1 (`STARTUP_CURSOR_REPORT`). El
         // clear no mueve el cursor de xterm: si quedaba abajo, la shell nueva
@@ -1136,6 +1292,23 @@ impl TabManager {
         initial_cwd: Option<&Path>,
         pane_count: usize,
     ) -> TabSummary {
+        self.open_tab(app, env, initial_cwd, pane_count, false)
+    }
+
+    /// La pestaña de la cola de instalaciones: nace reservada, y por eso con
+    /// las marcas de orden aunque estén quitadas en Ajustes.
+    pub fn create_queue_tab(self: &Arc<Self>, app: &AppHandle, env: &Environment) -> TabSummary {
+        self.open_tab(app, env, None, 1, true)
+    }
+
+    fn open_tab(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        env: &Environment,
+        initial_cwd: Option<&Path>,
+        pane_count: usize,
+        reserved: bool,
+    ) -> TabSummary {
         let stored_viewport = self.viewport();
         // La shell puede recibir el primer comando antes de que WebView2
         // termine de publicar su primer `fit()`. Nacer con una PTY corta y
@@ -1151,9 +1324,15 @@ impl TabManager {
             let mut registry = self.registry.lock();
             registry.counter += 1;
             let id = format!("tab-{}", registry.counter);
-            registry
-                .tabs
-                .push(Tab::pending(id.clone(), env, initial_viewport, pane_count));
+            let mut tab = Tab::pending(id.clone(), env, initial_viewport, pane_count);
+            tab.reserved = reserved;
+            // Se abre detrás de la activa y nadie la mide hasta que se mira: sin
+            // esto su shell no arrancaba y la cola se quedaba esperando.
+            tab.viewport_confirmed = reserved;
+            // Si la ventana se cierra antes de que nazca la shell, la pestaña
+            // vuelve igual a su carpeta.
+            tab.cwd = initial_cwd.map(Path::to_path_buf);
+            registry.tabs.push(tab);
             registry.active_tab_id = Some(id.clone());
             id
         };
@@ -1252,11 +1431,6 @@ impl TabManager {
             tab.summary()
         };
         self.respond_startup_cursor_query(&tab_id, 1);
-        // Si es una shell, su paso de arranque pinta el banner de WTerminal
-        // dentro de la consola (`platform/handoff_banner.rs`).
-        if let Some(pid) = process_id {
-            crate::platform::handoff_banner::mark_adopted(pid);
-        }
         log_info!(
             "Consola traspasada adoptada en una pestaña",
             serde_json::json!({ "tabId": tab_id, "title": title, "clientPid": process_id })
@@ -1293,6 +1467,7 @@ impl TabManager {
             // de inicialización, y esa salida debe descartarse hasta el
             // marcador de limpieza.
             tab.initializing = waits_for_initial_clear(env);
+            tab.startup_cursor_row = (!backend_paints_banner(env)).then_some(1);
             tab.startup_cursor_query_pending = false;
             tab.startup_attributes_query_pending = false;
             tab.startup_probes_open = true;
@@ -1369,6 +1544,12 @@ impl TabManager {
         if is_nsudo_env(&env.id) {
             insert_nsudo_current_directory(&mut args, &spawn_dir);
         }
+        // El proceso de WSL sigue en la carpeta de Windows, pero la pestaña
+        // está en la de la distro.
+        let in_distro = spawn_cwd::insert_wsl_folder(&mut args, initial_cwd, env);
+        let spawn_dir = initial_cwd
+            .filter(|_| in_distro)
+            .map_or(spawn_dir, Path::to_path_buf);
         args.extend(crate::environments::agent_guide::tab_args(&env.id));
         // La clave guardada de una IA (Grok, Codex…), si la hay: se pasa como
         // su variable de entorno. No se registra en el log.
@@ -1574,6 +1755,16 @@ impl TabManager {
                     }
                 }
                 self.respond_startup_cursor_query(tab_id, generation);
+                if backend_paints_banner(env) {
+                    let tabs = self.self_ref.lock().clone();
+                    let (app, tab_id) = (app.clone(), tab_id.to_string());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(STARTUP_BANNER_LIMIT);
+                        if let Some(tabs) = tabs.upgrade() {
+                            tabs.finish_startup_banner(&app, &tab_id, generation);
+                        }
+                    });
+                }
 
                 log_info!(
                     "pty spawneado",
@@ -1654,6 +1845,8 @@ impl TabManager {
                         // por una orden explícita del usuario.
                         initial_banner: true,
                         clear_reprint_banner: crate::preferences::current().clear_reprint_banner,
+                        command_marks: crate::preferences::current().terminal_command_marks
+                            || self.is_reserved(tab_id),
                     },
                     &t,
                 );
@@ -1695,20 +1888,29 @@ impl TabManager {
                 // redimensionaba ConPTY a la rejilla heredada (26 filas frente
                 // a las 4 de xterm), el banner desplazaba solo a xterm y el eco
                 // de la primera orden salía despegado al crecer la casilla.
-                let (release_transport_startup, viewport) =
-                    if let Some(tab) = self.registry.lock().find_mut(tab_id) {
-                        tab.banner_rows = banner_rows;
-                        tab.banner_text = banner_text.clone();
-                        let viewport = effective_startup_viewport(tab, viewport);
-                        let initial_banner_pending =
-                            session_files.init_command.is_none() && !banner_text.is_empty();
-                        tab.initializing =
-                            session_files.init_command.is_some() || initial_banner_pending;
-                        tab.initial_banner_pending = initial_banner_pending;
-                        (should_release_transport_startup(tab), viewport)
-                    } else {
-                        (false, viewport)
-                    };
+                let (release_transport_startup, viewport) = if let Some(tab) =
+                    self.registry.lock().find_mut(tab_id)
+                {
+                    tab.banner_rows = banner_rows;
+                    tab.banner_text = banner_text.clone();
+                    let viewport = effective_startup_viewport(tab, viewport);
+                    let too_late = backend_paints_banner(env) && tab.startup_cursor_row.is_some();
+                    let initial_banner_pending = session_files.init_command.is_none()
+                        && !banner_text.is_empty()
+                        && !too_late;
+                    tab.initializing =
+                        session_files.init_command.is_some() || initial_banner_pending;
+                    tab.initial_banner_pending = initial_banner_pending;
+                    if !initial_banner_pending {
+                        // Cabecera apagada: no hay nada que esperar.
+                        tab.startup_cursor_row.get_or_insert(1);
+                    }
+                    (should_release_transport_startup(tab), viewport)
+                } else {
+                    (false, viewport)
+                };
+
+                self.respond_startup_cursor_query(tab_id, generation);
 
                 match session_files.init_command {
                     Some(command) => {
@@ -1808,6 +2010,19 @@ impl TabManager {
         }
     }
 
+    /// Ofrece instalar un programa que hace falta en una pestaña sin esperar a
+    /// que la shell diga que no lo encuentra: cada una lo dice a su manera y en
+    /// el idioma de Windows.
+    pub fn suggest_missing(&self, app: &AppHandle, tab_id: &str, program: &str) {
+        let suggestion = {
+            let mut registry = self.registry.lock();
+            registry
+                .find_mut(tab_id)
+                .and_then(|tab| tab.missing_suggestion(program))
+        };
+        emit_missing_suggestion(app, tab_id, suggestion);
+    }
+
     /// Lee la salida al vuelo para dos cosas que no se pueden preguntar al
     /// sistema: dónde está la shell (se reconoce su prompt) y si acaba de
     /// quejarse de un comando que no existe.
@@ -1847,20 +2062,7 @@ impl TabManager {
             };
 
             let missing = crate::command_not_found::detect_missing_command(&tab.output_buffer);
-            let suggestion = match missing {
-                Some(missing) if tab.last_missing_command.as_deref() != Some(&missing) => {
-                    tab.last_missing_command = Some(missing.clone());
-                    crate::command_not_found::resolve_tool_suggestion(
-                        &missing,
-                        std::env::consts::OS,
-                        &crate::command_not_found::SuggestionContext {
-                            is_wsl: env.transport == crate::environments::Transport::Wsl,
-                            distro: env.distro.clone(),
-                        },
-                    )
-                }
-                _ => None,
-            };
+            let suggestion = missing.and_then(|missing| tab.missing_suggestion(&missing));
             (suggestion, cwd_changed, semantic_events)
         };
 
@@ -1873,6 +2075,7 @@ impl TabManager {
                 "terminal-cwd-changed",
                 serde_json::json!({ "tabId": tab_id, "cwd": cwd }),
             );
+            crate::terminal::saved_tabs::save(|id| self.saved_tab(id));
         }
 
         for event in semantic_events {
@@ -1886,19 +2089,7 @@ impl TabManager {
             );
         }
 
-        if let Some(suggestion) = suggestion {
-            log_info!(
-                "Comando no encontrado",
-                serde_json::json!({ "tabId": tab_id, "tool": suggestion.tool })
-            );
-            let _ = app.emit(
-                "command-not-found",
-                CommandNotFoundEvent {
-                    tab_id: tab_id.to_string(),
-                    suggestion,
-                },
-            );
-        }
+        emit_missing_suggestion(app, tab_id, suggestion);
     }
 
     fn is_current(&self, tab_id: &str, generation: u64) -> bool {
@@ -2115,7 +2306,7 @@ impl TabManager {
                 }
                 // El marcador se emite antes del clear nativo: se elimina la
                 // pantalla anterior antes de que ConPTY pinte el prompt.
-                self.send(app, tab_id, Outbound::Clear);
+                self.send(app, tab_id, Outbound::Clear { new_session: false });
                 let banner = pending_banner.filter(|text| !text.is_empty());
                 let had_banner = banner.is_some();
                 let text = banner.unwrap_or_default() + alignment.as_deref().unwrap_or_default();
@@ -2137,7 +2328,7 @@ impl TabManager {
     /// lectura ganó la carrera a `spawn_pty`, la marca queda pendiente y esta
     /// misma función se vuelve a llamar después de guardar la sesión.
     fn respond_startup_cursor_query(&self, tab_id: &str, generation: u64) {
-        let (session, cursor, attributes) = {
+        let (session, cursor, attributes, row) = {
             let registry = self.registry.lock();
             let Some(tab) = registry.find(tab_id) else {
                 return;
@@ -2150,10 +2341,14 @@ impl TabManager {
             {
                 return;
             }
+            let Some(row) = tab.startup_cursor_row else {
+                return;
+            };
             (
                 tab.session.clone(),
                 tab.startup_cursor_query_pending,
                 tab.startup_attributes_query_pending,
+                row,
             )
         };
         let Some(session) = session else {
@@ -2161,7 +2356,7 @@ impl TabManager {
         };
         let mut report = String::new();
         if cursor {
-            report.push_str(STARTUP_CURSOR_REPORT);
+            report.push_str(&startup_cursor_report(row));
         }
         if attributes {
             report.push_str(STARTUP_ATTRIBUTES_REPORT);
@@ -2183,6 +2378,27 @@ impl TabManager {
             "Sondas VT iniciales respondidas",
             serde_json::json!({ "tabId": tab_id, "generation": generation })
         );
+    }
+
+    fn finish_startup_banner(&self, app: &AppHandle, tab_id: &str, generation: u64) {
+        let banner = {
+            let mut registry = self.registry.lock();
+            let Some(tab) = registry.find_mut(tab_id) else {
+                return;
+            };
+            if tab.generation != generation || tab.startup_cursor_row.is_some() {
+                return;
+            }
+            settle_startup_banner(tab)
+        };
+        log_warn!(
+            "La cabecera no salió a tiempo y la shell arranca sin esperar más",
+            serde_json::json!({ "tabId": tab_id, "printed": banner.is_some() })
+        );
+        if let Some(text) = banner {
+            self.send(app, tab_id, Outbound::Data(text));
+        }
+        self.respond_startup_cursor_query(tab_id, generation);
     }
 
     fn on_pty_exit(
@@ -2344,23 +2560,24 @@ impl TabManager {
         // usuario pulsa la ✕; esta compuerta ordena ambos eventos y evita que
         // un bloque tardío quede pintado durante la transición a otra pestaña.
         let _outbound = self.outbound_lock.lock();
-        let (removed, remaining, active_tab_id) = {
+        let (closed, remaining, active_tab_id) = {
             let mut registry = self.registry.lock();
             let Some(index) = registry.tabs.iter().position(|tab| tab.id == tab_id) else {
                 return;
             };
-            let tab = registry.tabs.remove(index);
-            if let Some(session) = tab.session {
+            let mut tab = registry.tabs.remove(index);
+            if let Some(session) = tab.session.take() {
                 session.kill();
             }
             if registry.active_tab_id.as_deref() == Some(tab_id) {
                 registry.active_tab_id = registry.tabs.first().map(|tab| tab.id.clone());
             }
-            (true, registry.tabs.len(), registry.active_tab_id.clone())
+            (
+                tab.saved(),
+                registry.tabs.len(),
+                registry.active_tab_id.clone(),
+            )
         };
-        if !removed {
-            return;
-        }
         crate::session_files::remove_for_tab(tab_id);
         log_info!(
             "Pestaña cerrada",
@@ -2370,6 +2587,7 @@ impl TabManager {
         if remaining == 0 {
             // Sin pestañas no queda nada útil que mostrar: se cierra la
             // ventana, igual que la mayoría de terminales con pestañas.
+            crate::terminal::saved_tabs::forget();
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.close();
             }
@@ -2385,6 +2603,7 @@ impl TabManager {
             TabClosedEvent {
                 tab_id: tab_id.to_string(),
                 active_tab_id,
+                closed,
             },
         );
     }
@@ -2426,6 +2645,9 @@ impl TabManager {
     /// terminal wine cmd /c ver". Un Enter previo cierra la pausa pendiente
     /// antes de escribir nada.
     pub fn write_command(&self, tab_id: &str, command: &str) -> bool {
+        if self.is_reserved(tab_id) {
+            return false;
+        }
         self.write_command_shown(tab_id, command, command)
     }
 
@@ -2489,7 +2711,7 @@ impl TabManager {
             return;
         }
         if let Some(session) = self.session_of(tab_id) {
-            session.hold_echo(ACTION_ECHO_HOLD_MAX, data.matches('\r').count());
+            session.hold_echo(ACTION_ECHO_HOLD_MAX, data);
         }
     }
 
@@ -2673,6 +2895,58 @@ impl TabManager {
         }
     }
 
+    /// Deja la pestaña solo para la cola de instalaciones, o la devuelve.
+    /// Corta lo que corre en la pestaña y deja viva su shell.
+    pub fn kill_running(&self, tab_id: &str) {
+        let shell = self
+            .registry
+            .lock()
+            .find(tab_id)
+            .and_then(|tab| tab.session.as_ref()?.process_id());
+        if let Some(shell) = shell {
+            crate::process::kill_descendants(shell);
+        }
+    }
+
+    pub fn reserve(&self, tab_id: &str, reserved: bool) {
+        if let Some(tab) = self.registry.lock().find_mut(tab_id) {
+            tab.reserved = reserved;
+        }
+    }
+
+    pub fn is_reserved(&self, tab_id: &str) -> bool {
+        self.registry
+            .lock()
+            .find(tab_id)
+            .is_some_and(|tab| tab.reserved)
+    }
+
+    pub fn set_running(&self, tab_id: &str, running: bool) {
+        if let Some(tab) = self.registry.lock().find_mut(tab_id) {
+            tab.running = running;
+        }
+    }
+
+    /// Si hay una orden en marcha en alguna pestaña.
+    pub fn any_running(&self) -> bool {
+        self.registry.lock().tabs.iter().any(|tab| tab.running)
+    }
+
+    pub fn saved_tab(&self, tab_id: &str) -> Option<crate::terminal::saved_tabs::SavedTab> {
+        self.registry.lock().find(tab_id)?.saved()
+    }
+
+    /// Si hay una cola de instalaciones en marcha en alguna pestaña.
+    pub fn any_reserved(&self) -> bool {
+        self.registry.lock().tabs.iter().any(|tab| tab.reserved)
+    }
+
+    /// Si `data` puede entrar en la pestaña: en una reservada, solo Ctrl+C y lo
+    /// que contesta xterm por su cuenta (posición del cursor, atributos, foco).
+    pub fn accepts_input(&self, tab_id: &str, data: &str) -> bool {
+        !self.is_reserved(tab_id) || data == "\x03" || is_terminal_reply(data)
+    }
+
     /// El usuario contesta a la pausa por su cuenta la mayoría de las veces: un
     /// Enter suyo la cierra igual que el que escribiría `write_command`.
     pub fn note_user_input(&self, tab_id: &str, data: &str) {
@@ -2730,6 +3004,16 @@ impl TabManager {
         // Guardar el tamaño por pestaña evita que una casilla redimensionada
         // en último lugar contamine el repintado progresivo de las otras.
         if let Some(tab) = self.registry.lock().find_mut(tab_id) {
+            // Un cambio de ancho a media línea cierra algún REPL (PHP): que
+            // el registro diga cuándo lo hubo.
+            if tab.viewport.cols != viewport.cols {
+                log_debug!(
+                    "Ancho de la consola cambiado",
+                    serde_json::json!({
+                        "tabId": tab_id, "from": tab.viewport.cols, "to": viewport.cols
+                    })
+                );
+            }
             tab.viewport = viewport;
         }
 
@@ -2773,16 +3057,15 @@ impl TabManager {
             let Some(tab) = registry.find_mut(tab_id) else {
                 return;
             };
-            if !tab.initial_banner_pending || tab.init_command_in_flight {
+            if tab.init_command_in_flight {
                 None
             } else {
-                tab.initial_banner_pending = false;
-                tab.initializing = false;
-                Some(tab.banner_text.clone())
+                take_pending_banner(tab).map(|text| (text, tab.generation))
             }
         };
-        if let Some(text) = pending_banner.filter(|text| !text.is_empty()) {
+        if let Some((text, generation)) = pending_banner.filter(|(text, _)| !text.is_empty()) {
             self.send(app, tab_id, Outbound::Data(text));
+            self.respond_startup_cursor_query(tab_id, generation);
             log_debug!(
                 "Banner inicial emitido como salida PTY",
                 serde_json::json!({ "tabId": tab_id, "cols": cols, "rows": rows })
@@ -2884,7 +3167,7 @@ impl TabManager {
         };
         let t = crate::i18n::Translator::new(&active_language());
         for (tab_id, env) in targets {
-            if !env.transport.loads_host_files() {
+            if !env.loads_host_files() {
                 continue;
             }
             let help_path = dir.join(format!("help-{tab_id}.txt"));
@@ -2990,7 +3273,7 @@ impl TabManager {
             // Clear también vacía el historial que mantiene la app; volver a
             // HOME coloca el nuevo bloque arriba, independientemente de dónde
             // estuviera el cursor de la shell.
-            self.send(app, tab_id, Outbound::Clear);
+            self.send(app, tab_id, Outbound::Clear { new_session: false });
             self.send(app, tab_id, Outbound::Data(format!("\x1b[H\r\n{banner}")));
         }
         log_debug!(
@@ -3237,6 +3520,99 @@ mod tests {
         assert!(tab.session.is_none(), "el PTY aún no se ha creado");
     }
 
+    /// Build 50: el prompt de `sh` salió encima de la cabecera.
+    #[test]
+    fn la_posicion_inicial_espera_a_la_cabecera_que_pone_el_backend() {
+        let env = Environment {
+            id: "wsl:Aislada:sh".into(),
+            kind: crate::environments::ShellKind::Sh,
+            transport: crate::environments::Transport::Wsl,
+            host_files_hidden: true,
+            ..Environment::default()
+        };
+        assert!(backend_paints_banner(&env));
+        assert!(!backend_paints_banner(&Environment {
+            host_files_hidden: false,
+            ..env.clone()
+        }));
+        assert!(!backend_paints_banner(&Environment {
+            repl: true,
+            ..env.clone()
+        }));
+
+        // Juntas o en dos lecturas, las preguntas las contesta el backend.
+        for chunks in [
+            vec!["\x1b[1t\x1b[6n\x1b[c"],
+            vec!["\x1b[1t", "\x1b[6n\x1b[c"],
+        ] {
+            let mut tab = Tab::pending(
+                "tab-1".into(),
+                &env,
+                Viewport {
+                    cols: 1024,
+                    rows: 38,
+                },
+                1,
+            );
+            tab.startup_cursor_row = None;
+            for chunk in chunks {
+                let mut data = chunk.to_string();
+                take_startup_probes(&mut tab, &mut data);
+                assert_eq!(data, "", "nada de esto llega a xterm");
+            }
+            assert!(tab.startup_cursor_query_pending && tab.startup_attributes_query_pending);
+            assert_eq!(
+                tab.startup_cursor_row, None,
+                "sin cabecera todavía no se contesta"
+            );
+            tab.banner_rows = banner_visual_rows("\r\nuno\r\ndos\r\n", 1024);
+            note_backend_banner(&mut tab);
+            assert_eq!(tab.startup_cursor_row, Some(4), "debajo de la cabecera");
+        }
+
+        // Sin medir la casilla a tiempo sale igual; sin hacer, se empieza en la 1.
+        let mut late = Tab::pending(
+            "tab-3".into(),
+            &env,
+            Viewport {
+                cols: 1024,
+                rows: 38,
+            },
+            4,
+        );
+        late.startup_cursor_row = None;
+        late.initial_banner_pending = true;
+        late.banner_text = "cabecera".into();
+        late.banner_rows = 3;
+        assert_eq!(
+            settle_startup_banner(&mut late).as_deref(),
+            Some("cabecera")
+        );
+        assert_eq!(
+            (late.startup_cursor_row, late.initial_banner_pending),
+            (Some(3), false)
+        );
+        let mut unmade = Tab::pending("tab-4".into(), &env, Viewport::default(), 1);
+        unmade.startup_cursor_row = None;
+        assert_eq!(settle_startup_banner(&mut unmade), None);
+        assert_eq!(unmade.startup_cursor_row, Some(1));
+
+        // En una casilla más baja que la cabecera, la última fila.
+        let mut low = Tab::pending(
+            "tab-2".into(),
+            &env,
+            Viewport {
+                cols: 1024,
+                rows: 3,
+            },
+            4,
+        );
+        low.startup_cursor_row = None;
+        low.banner_rows = 7;
+        note_backend_banner(&mut low);
+        assert_eq!(low.startup_cursor_row, Some(3));
+    }
+
     #[test]
     fn transporte_sin_inicializador_reutiliza_el_viewport_si_la_pestana_ya_esta_lista() {
         let env = Environment {
@@ -3356,16 +3732,16 @@ mod tests {
         let mut data = format!("{STARTUP_CURSOR_QUERY}C:\\Users\\Admin>");
         assert!(remove_startup_query(&mut data, STARTUP_CURSOR_QUERY));
         assert_eq!(data, "C:\\Users\\Admin>");
-        assert_eq!(STARTUP_CURSOR_REPORT, "\x1b[1;1R");
+        assert_eq!(startup_cursor_report(1), "\x1b[1;1R");
     }
 
     #[test]
     fn el_clear_de_entorno_deja_el_cursor_donde_la_pty_nueva_cree_que_esta() {
         // CSI fila;col R (informe) y CSI fila;col H (posición) deben nombrar
         // la misma celda; si no, el eco de la primera orden queda despegado.
-        let report = STARTUP_CURSOR_REPORT.trim_end_matches('R');
+        let report = startup_cursor_report(1);
         let home = CLEAR_VIEW_CURSOR_HOME.trim_end_matches('H');
-        assert_eq!(report, home);
+        assert_eq!(report.trim_end_matches('R'), home);
     }
 
     #[test]
@@ -3491,6 +3867,7 @@ mod tests {
             startup_output: String::new(),
             startup_cursor_query_pending: false,
             startup_attributes_query_pending: false,
+            startup_cursor_row: Some(1),
             startup_probes_open: true,
             startup_probes_opened_at: Instant::now(),
             pending_init_command: None,
@@ -3504,9 +3881,23 @@ mod tests {
             awaiting_pause: false,
             pending_commands: VecDeque::new(),
             flushing_commands: false,
+            reserved: false,
+            running: false,
         });
         assert!(!registry.find("tab-1").unwrap().ready);
         assert!(registry.find("tab-2").is_none());
+    }
+
+    #[test]
+    fn una_pestana_ya_cerrada_no_es_una_que_nunca_existio() {
+        let manager = TabManager::new(Viewport::default());
+        assert!(!manager.was_opened("tab-1"), "aún no se ha abierto ninguna");
+        manager.registry.lock().counter = 12;
+        assert!(!manager.exists("tab-12"));
+        assert!(manager.was_opened("tab-1") && manager.was_opened("tab-12"));
+        for unknown in ["tab-13", "tab-0", "tab-", "tab-x", "12", ""] {
+            assert!(!manager.was_opened(unknown), "{unknown}");
+        }
     }
 
     #[test]
@@ -3539,6 +3930,7 @@ mod tests {
             startup_output: String::new(),
             startup_cursor_query_pending: false,
             startup_attributes_query_pending: false,
+            startup_cursor_row: Some(1),
             startup_probes_open: true,
             startup_probes_opened_at: Instant::now(),
             pending_init_command: None,
@@ -3552,6 +3944,8 @@ mod tests {
             awaiting_pause: false,
             pending_commands: VecDeque::new(),
             flushing_commands: false,
+            reserved: false,
+            running: false,
         });
         drop(registry);
 
@@ -3606,6 +4000,38 @@ mod tests {
         );
     }
 
+    /// La pestaña de la cola de instalaciones: ni lo tecleado ni las órdenes de
+    /// los paneles se cuelan entre un instalador y el siguiente.
+    #[test]
+    fn en_una_pestana_reservada_solo_entra_ctrl_c_y_lo_que_contesta_xterm() {
+        for typed in [
+            "a",
+            "s\r",
+            "\r",
+            "\x1b",
+            "\x1b[A",
+            "\x1bOA",
+            "\x1b[200~dir\r\x1b[201~",
+            "\x03\x03",
+            "ver\x03",
+        ] {
+            assert!(!is_terminal_reply(typed), "{typed:?}");
+        }
+        for reply in [
+            "\x1b[12;40R",
+            "\x1b[?61;4;6c",
+            "\x1b[>0;10;1c",
+            "\x1b[0n",
+            "\x1b[?2026;2$y",
+            "\x1b[8;30;120t",
+            "\x1b[I",
+            "\x1b[O",
+            "\x1b]11;rgb:00/00/00\x07",
+        ] {
+            assert!(is_terminal_reply(reply), "{reply:?}");
+        }
+    }
+
     #[test]
     fn el_resumen_solo_expone_lo_que_ve_el_frontend() {
         let tab = Tab {
@@ -3634,6 +4060,7 @@ mod tests {
             startup_output: String::new(),
             startup_cursor_query_pending: false,
             startup_attributes_query_pending: false,
+            startup_cursor_row: Some(1),
             startup_probes_open: true,
             startup_probes_opened_at: Instant::now(),
             pending_init_command: None,
@@ -3647,6 +4074,8 @@ mod tests {
             awaiting_pause: false,
             pending_commands: VecDeque::new(),
             flushing_commands: false,
+            reserved: false,
+            running: false,
         };
         let value = serde_json::to_value(tab.summary()).unwrap();
         assert_eq!(value["id"], serde_json::json!("tab-3"));

@@ -4,17 +4,17 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Contratos y escenarios que no deben desaparecer del E2E.
 
-*JavaScript (Node) · 1633 líneas · lo ejecuta `npm run check:test-surface`*
+*JavaScript (Node) · 1844 líneas · lo ejecuta `npm run check:test-surface`*
 
 ## Ajustes que lee
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`ltoolsEnabled`, `showQuickActions`
+`copyOnSelect`, `ltoolsEnabled`
 
 ## Relaciones
 
-**Usa:** [`scripts/build-report.mjs`](build-report.mjs.md), [`scripts/lib/docs.mjs`](lib/docs.mjs.md), [`scripts/report-content.mjs`](report-content.mjs.md), [`src/lib/banner-image.ts`](../src/lib/banner-image.ts.md), [`src/lib/dependency-check.ts`](../src/lib/dependency-check.ts.md), [`src/lib/input-selection.ts`](../src/lib/input-selection.ts.md), [`src/lib/settings-search.ts`](../src/lib/settings-search.ts.md)
+**Usa:** [`scripts/build-report.mjs`](build-report.mjs.md), [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md), [`scripts/lib/docs.mjs`](lib/docs.mjs.md), [`src/lib/banner-image.ts`](../src/lib/banner-image.ts.md), [`src/lib/dependency-check.ts`](../src/lib/dependency-check.ts.md), [`src/lib/input-selection.ts`](../src/lib/input-selection.ts.md), [`src/lib/settings-search.ts`](../src/lib/settings-search.ts.md)
 
 ## Textos traducidos
 

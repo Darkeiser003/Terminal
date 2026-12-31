@@ -13,7 +13,9 @@ marca con OSC 133 (cmd, PowerShell y bash, con «Marcar dónde empieza y acaba
 cada orden» activado): lo que se escribe mientras corre una orden, como la
 contraseña de `sudo` o un `Read-Host`, no llega con prompt y nunca entra. Vive
 en memoria y se pierde al cerrar WTerminal; cada shell sigue guardando su
-propio historial.
+propio historial. Recuerda las últimas 10.000 órdenes distintas, tantas como
+líneas guarda cada pestaña (`commandHistoryMax`, de 0 a 100.000, en Ajustes ›
+Terminal).
 
 ---
 

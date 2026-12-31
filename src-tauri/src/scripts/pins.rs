@@ -117,7 +117,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scripts::types::{FileCategory, ScriptType};
+    use crate::scripts::types::ScriptType;
 
     fn entrada(path: &str) -> ScriptEntry {
         ScriptEntry {
@@ -128,11 +128,10 @@ mod tests {
                 .to_string(),
             ext: ".ps1".to_string(),
             kind: ScriptType::Powershell,
-            category: FileCategory::Powershell,
+            category: "ps1".to_string(),
             interpreter: None,
             runnable: true,
-            openable: true,
-            instruction: "",
+            openable: false,
             path: path.to_string(),
             rel_dir: String::new(),
             source: "Scripts".to_string(),
@@ -221,7 +220,7 @@ mod tests {
         });
         assert_eq!(entradas[0].rel_dir, "ci");
         assert_eq!(entradas[0].source, "WinSlim Toolbox");
-        assert_eq!(entradas[0].category, FileCategory::Powershell);
+        assert_eq!(entradas[0].category, "ps1");
     }
 
     #[test]

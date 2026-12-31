@@ -17,6 +17,8 @@
 //! - lo que se ejecuta se escribe en la pestaña, a la vista, como si lo
 //!   tecleara el usuario.
 
+use std::path::{Component, Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -168,6 +170,17 @@ impl OpenRequest {
     /// Lo que se va a ejecutar en la pestaña, si algo.
     pub fn runs_something(&self) -> bool {
         self.command.is_some() || !self.argv.is_empty() || self.run.is_some()
+    }
+
+    /// Las rutas escritas en una terminal son de su carpeta, y la ventana que
+    /// atiende la petición está en otra.
+    pub fn resolve_paths(&mut self, base: &Path) {
+        for path in [&mut self.cwd, &mut self.run, &mut self.edit]
+            .into_iter()
+            .flatten()
+        {
+            *path = absolute_path(base, path);
+        }
     }
 
     /// Las reglas de una petición bien formada.
@@ -515,11 +528,6 @@ pub enum Cli {
     /// `handoff-server` (COM añade `-Embedding`): el servidor de traspaso de
     /// consolas de la terminal predeterminada (`handoff_server.rs`).
     HandoffServer,
-    /// `banner --if-adopted --label <shell>`: el paso de arranque de las
-    /// shells traspasadas (`platform/handoff_banner.rs`).
-    Banner {
-        label: String,
-    },
     Help,
 }
 
@@ -530,6 +538,7 @@ fn strip_internal_arguments(args: &[String]) -> Vec<String> {
         "--wterminal-smoke-token",
         "--wterminal-log-file",
         "--wterminal-e2e-app-data-dir",
+        "--wterminal-e2e-pipe",
     ];
     let mut kept = Vec::new();
     let mut iter = args.iter();
@@ -564,6 +573,31 @@ fn take_value(
     }
 }
 
+/// Una carpeta de la línea de órdenes. Entre comillas y acabada en barra
+/// (`"C:\"`, como la pasa el Explorador en la raíz de un disco), Windows lee
+/// `\"` como una comilla: aquí vuelve a ser la barra.
+fn folder_value(value: String) -> String {
+    match value.strip_suffix('"') {
+        Some(path) if cfg!(windows) => format!(r"{path}\"),
+        _ => value,
+    }
+}
+
+/// Una ruta como se ve desde `base`, sin `.` ni `..`.
+pub fn absolute_path(base: &Path, path: &str) -> String {
+    let mut absolute = PathBuf::new();
+    for component in base.join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                absolute.pop();
+            }
+            part => absolute.push(part),
+        }
+    }
+    absolute.to_string_lossy().into_owned()
+}
+
 /// Las opciones comunes de `open`, `run` y `edit`. Devuelve `Ok(false)` si
 /// `argument` no es una opción conocida.
 fn parse_open_option(
@@ -578,7 +612,7 @@ fn parse_open_option(
     };
     match flag {
         "--cwd" | "-d" | "--dir" | "--directory" => {
-            request.cwd = Some(take_value(flag, inline, rest)?)
+            request.cwd = Some(folder_value(take_value(flag, inline, rest)?))
         }
         "--shell" | "--profile" | "-p" | "--env" => {
             request.shell = Some(take_value(flag, inline, rest)?)
@@ -673,7 +707,9 @@ fn parse_adopt(args: &[String]) -> Result<Cli, String> {
                 );
             }
             "--title" | "-t" => request.title = Some(take_value(flag, inline, &mut rest)?),
-            "--cwd" | "-d" => request.cwd = Some(take_value(flag, inline, &mut rest)?),
+            "--cwd" | "-d" => {
+                request.cwd = Some(folder_value(take_value(flag, inline, &mut rest)?))
+            }
             "--json" => json = true,
             "--start" => start = true,
             _ => return Err(format!("Opción desconocida para adopt: «{argument}».")),
@@ -707,7 +743,7 @@ fn parse_handoff_launch(args: &[String]) -> Result<Cli, String> {
                 break;
             }
             "--title" | "-t" => title = Some(take_value(flag, inline, &mut rest)?),
-            "--cwd" | "-d" => cwd = Some(take_value(flag, inline, &mut rest)?),
+            "--cwd" | "-d" => cwd = Some(folder_value(take_value(flag, inline, &mut rest)?)),
             "--json" => json = true,
             _ => {
                 command.push(argument.clone());
@@ -727,30 +763,6 @@ fn parse_handoff_launch(args: &[String]) -> Result<Cli, String> {
         cwd,
         json,
     })
-}
-
-/// `banner --if-adopted [--label <shell>]`. Sin `--if-adopted` no hay orden:
-/// el banner de una pestaña normal lo pinta la propia pestaña.
-fn parse_banner(args: &[String]) -> Result<Cli, String> {
-    let mut label = "Consola".to_string();
-    let mut adopted = false;
-    let mut rest = args.iter();
-    while let Some(argument) = rest.next() {
-        match argument.as_str() {
-            "--if-adopted" => adopted = true,
-            "--label" => {
-                label = rest
-                    .next()
-                    .cloned()
-                    .ok_or_else(|| "Falta el valor de --label.".to_string())?
-            }
-            other => return Err(format!("Opción desconocida para banner: «{other}».")),
-        }
-    }
-    if !adopted {
-        return Err("Uso: wterminal banner --if-adopted [--label <shell>]".to_string());
-    }
-    Ok(Cli::Banner { label })
 }
 
 fn parse_switch(value: &str) -> Option<bool> {
@@ -799,7 +811,7 @@ pub fn parse_cli(raw: &[String]) -> Option<Result<Cli, String>> {
             return Some(Err("Falta la ruta de --open-path.".to_string()));
         };
         let request = OpenRequest {
-            cwd: Some(path.clone()),
+            cwd: Some(folder_value(path.clone())),
             ..OpenRequest::default()
         };
         return Some(Ok(Cli::Open {
@@ -826,7 +838,6 @@ pub fn parse_cli(raw: &[String]) -> Option<Result<Cli, String>> {
         "handoff-launch" => parse_handoff_launch(rest),
         "integration" => parse_integration(rest),
         "handoff-server" => Ok(Cli::HandoffServer),
-        "banner" => parse_banner(rest),
         "help" | "--help" | "-h" | "/?" => Ok(Cli::Help),
         _ => return None,
     })
@@ -1095,15 +1106,12 @@ pub fn help_text() -> String {
                                            pseudoconsola y se la traspasa
   wterminal handoff-server                 el servidor COM del traspaso (lo
                                            arranca Windows, no a mano)
-  wterminal banner --if-adopted [--label <shell>]
-                                           el banner en una consola traspasada
-                                           (lo llama la shell al arrancar)
   wterminal integration status [--json]
   wterminal integration set <elemento> on|off
-                                           elementos: menus, admin-menu, search,
+                                           elementos: menus, any-file, admin-menu, search,
                                            default-terminal, default-terminal-admin,
-                                           default-terminal-banner,
-                                           assoc.<ext>.<run|open|default>
+                                           assoc.<ext>.<run|open|default>,
+                                           assoc-group.<grupo>.<run|open|default>
   wterminal integration ps-profile [--print]
   wterminal://open?cwd=…&shell=…&title=…   (una URL nunca ejecuta ni eleva)
 
@@ -1232,6 +1240,53 @@ mod tests {
         assert_eq!(request.window, WindowTarget::Auto);
         let request = open(&["--open-path", r"C:\x", "--elevated-relaunch"]);
         assert_eq!(request.cwd.as_deref(), Some(r"C:\x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn la_raiz_de_un_disco_llega_entera() {
+        // `"C:\"` llega como `C:"`.
+        for args in [
+            vec!["--open-path", r#"C:""#],
+            vec!["open", "--cwd", r#"C:""#],
+            vec!["open", "--admin", "--cwd", r#"C:""#],
+            vec!["open", r#"--cwd=C:""#],
+        ] {
+            assert_eq!(open(&args).cwd.as_deref(), Some(r"C:\"), "{args:?}");
+        }
+        // Una carpeta de red con la barra al final también.
+        assert_eq!(
+            open(&["open", "--cwd", r#"\\nas\datos""#]).cwd.as_deref(),
+            Some(r"\\nas\datos\")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn las_rutas_relativas_son_de_la_carpeta_desde_la_que_se_escriben() {
+        let base = Path::new(r"C:\Proyectos\web");
+        for (written, expected) in [
+            (".", r"C:\Proyectos\web"),
+            ("..", r"C:\Proyectos"),
+            (r"..\..\..", r"C:\"),
+            ("deploy.ps1", r"C:\Proyectos\web\deploy.ps1"),
+            ("./src/a b.py", r"C:\Proyectos\web\src\a b.py"),
+            (r"\otra", r"C:\otra"),
+            (r"D:\x\.\y", r"D:\x\y"),
+            (r"D:\", r"D:\"),
+            (r"\\nas\datos\x", r"\\nas\datos\x"),
+        ] {
+            assert_eq!(absolute_path(base, written), expected, "{written}");
+        }
+        let mut request = OpenRequest {
+            cwd: Some(".".into()),
+            run: Some("a.py".into()),
+            ..OpenRequest::default()
+        };
+        request.resolve_paths(base);
+        assert_eq!(request.cwd.as_deref(), Some(r"C:\Proyectos\web"));
+        assert_eq!(request.run.as_deref(), Some(r"C:\Proyectos\web\a.py"));
+        assert_eq!(request.edit, None);
     }
 
     #[test]
@@ -1522,6 +1577,10 @@ mod tests {
             Some("mysh {file}")
         );
         assert_eq!(run_override_for(overrides, r"C:\s\algo.bat"), None);
+        assert_eq!(
+            run_override_for("sql=psql -f {file}", r"C:\s\consulta.SQL").as_deref(),
+            Some("psql -f {file}")
+        );
         assert_eq!(run_override_for(overrides, r"C:\s\sin-extension"), None);
     }
 

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 
@@ -43,6 +43,14 @@ for (const platform of ["linux", "windows"]) {
   if (!existsSync(resolve(sourceRoot, "platform", platform, "mod.rs"))) {
     throw new Error(`Falta el adaptador de plataforma: src/platform/${platform}/mod.rs`);
   }
+}
+
+// Ningún puerto de red: lo que habla con WTerminal entra por una tubería (o un
+// socket en Linux) que solo puede abrir el propio usuario.
+const portOwners = readdirSync(sourceRoot, { recursive: true })
+  .filter((file) => file.endsWith(".rs") && /\b(?:TcpListener|UdpSocket)::bind\b/.test(readFileSync(resolve(sourceRoot, file), "utf8").split("#[cfg(test)]\nmod ")[0]));
+if (portOwners.length > 0) {
+  throw new Error(`La app no abre puertos de red: ${portOwners.join(", ")}.`);
 }
 
 const forbiddenRootDirectories = ["icons"];

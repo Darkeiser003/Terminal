@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import process from 'node:process';
 import { promisify } from 'node:util';
+import { reportChecks } from './lib/check-count.mjs';
 
 const execFileAsync = promisify(execFile);
 const mode = (process.env.LTERMINAL_WINGET_CHECK ?? 'strict').toLowerCase();
@@ -110,6 +111,7 @@ for (const result of results) {
     else console.error(`  ✘ ${result.id}: ${result.error}`);
 }
 console.log(`WinGet: ${results.length - failures.length} válidos, ${failures.length} inválidos.`);
+reportChecks(results.length - failures.length);
 if (failures.length && mode === 'strict') {
     console.error(sourceRefreshFailed
         ? 'WinGet: la fuente no pudo actualizarse; no se puede confirmar si los IDs están retirados o si la caché está incompleta. Ejecuta `winget source reset --force` y después `winget source update` para reparar la fuente. Se detiene el build.'

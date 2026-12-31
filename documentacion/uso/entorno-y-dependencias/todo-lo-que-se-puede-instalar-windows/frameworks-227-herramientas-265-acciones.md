@@ -236,4 +236,4 @@
 
 ---
 
-[← Lenguajes (50 herramientas, 148 acciones)](lenguajes-50-herramientas-148-acciones.md) · [Inteligencia artificial (59 herramientas, 78 acciones) →](inteligencia-artificial-59-herramientas-78-acciones.md)
+[← Lenguajes (56 herramientas, 166 acciones)](lenguajes-56-herramientas-166-acciones.md) · [Inteligencia artificial (59 herramientas, 78 acciones) →](inteligencia-artificial-59-herramientas-78-acciones.md)

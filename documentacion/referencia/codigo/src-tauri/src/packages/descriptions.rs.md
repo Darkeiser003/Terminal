@@ -13,12 +13,13 @@
 > del usuario; requisitos, permisos, repositorios y avisos pertenecen a
 > `InstallAction::hint`.
 
-*Rust · 409 líneas*
+*Rust · 437 líneas*
 
 ## Lo que expone
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
+| `distro_description` | función | Para quién es cada distribución de WSL, por el principio de su nombre. |
 | `action_description` | función | Texto breve, específico y estable para la finalidad de una herramienta. Los alias de Windows y Linux comparten descripción para que las dos builds presenten el mismo producto aunque cambie el instalador. |
 
 ## Lo que garantizan sus pruebas

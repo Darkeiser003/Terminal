@@ -12,7 +12,7 @@
 > Cada módulo anota de qué archivo de la versión anterior viene, para poder
 > cotejarlos mientras dure la migración.
 
-*Rust · 1044 líneas*
+*Rust · 1071 líneas*
 
 ## Lo que expone
 

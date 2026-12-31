@@ -6,7 +6,8 @@ if (!process.env.E2E_BINARY) {
     throw new Error('E2E_BINARY debe apuntar al wterminal.exe que se quiere auditar.');
 }
 
-// La configuración vive en el catálogo de suites (tests/e2e/suites.mjs) para
+// La auditoría larga, tarjeta a tarjeta y con vídeo: solo a mano. En las builds
+// va la suite `dependency-catalog`. La configuración vive en el catálogo de suites (tests/e2e/suites.mjs) para
 // que esta auditoría, `scripts/run-e2e-suite.mjs --suite dependency-audit` y
 // `windows/build.ps1 -DependencyAudit` ejecuten exactamente lo mismo. Las
 // variables ya definidas por quien la lanza conservan prioridad en los

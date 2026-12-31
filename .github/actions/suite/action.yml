@@ -1,0 +1,41 @@
+name: Suite github
+description: Prepara el equipo, ejecuta un trabajo de scripts/github-suite.mjs y guarda sus registros.
+
+inputs:
+  job:
+    description: Trabajo de la suite (node scripts/github-suite.mjs --list)
+    required: true
+  rust-cache:
+    description: Conservar lo compilado de una vez a otra
+    default: 'false'
+  artifact:
+    description: Nombre de los registros guardados
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22.12.0
+        package-manager-cache: false
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.rust-cache == 'true'
+      with:
+        workspaces: src-tauri
+        # Las PR leen la caché de main, pero no la cambian.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Ejecutar ${{ inputs.job }}
+      shell: bash
+      env:
+        SUITE_JOB: ${{ inputs.job }}
+      run: node scripts/github-suite.mjs --here --job "$SUITE_JOB"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: registros-${{ inputs.artifact }}
+        path: |
+          artifacts/github-suite/registros
+          test-results
+        if-no-files-found: warn
+        retention-days: 14

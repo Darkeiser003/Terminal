@@ -701,6 +701,7 @@ pub fn registered_install_dirs(_prefix: &str) -> Vec<PathBuf> {
 
 /// `InstallLocation` sin comillas o, si está vacío, la carpeta del
 /// ejecutable de `DisplayIcon` (`"C:\…\app.exe",0`).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn registered_dir(location: &str, icon: &str) -> Option<PathBuf> {
     let location = location.trim().trim_matches('"');
     if !location.is_empty() {
@@ -1007,6 +1008,80 @@ mod tests {
         assert!(!safe_absolute_unix_path("/tmp/../etc/ble.sh"));
     }
 
+    /// Cada ajuste del aspecto de las sugerencias cambia su dato y ningún otro.
+    #[test]
+    fn cada_ajuste_del_aspecto_cambia_solo_lo_suyo() {
+        let style = |key: &str, value: serde_json::Value| {
+            let preferences =
+                crate::preferences::sanitize_preferences(&serde_json::json!({ key: value }));
+            AssistStyle::from_preferences(&preferences)
+        };
+        let color = |text: &str| Rgb::parse(text);
+        let base = AssistStyle::from_preferences(&crate::preferences::Preferences::default());
+        let pink = "#ff00aa";
+        for (key, value, expected) in [
+            (
+                "shellAssistSuggestionColor",
+                pink.into(),
+                AssistStyle {
+                    suggestion: color(pink),
+                    ..base.clone()
+                },
+            ),
+            (
+                "shellAssistCommandColor",
+                pink.into(),
+                AssistStyle {
+                    command: color(pink),
+                    ..base.clone()
+                },
+            ),
+            (
+                "shellAssistArgumentColor",
+                pink.into(),
+                AssistStyle {
+                    argument: color(pink),
+                    ..base.clone()
+                },
+            ),
+            (
+                "shellAssistErrorColor",
+                pink.into(),
+                AssistStyle {
+                    error: color(pink),
+                    ..base.clone()
+                },
+            ),
+            (
+                "shellAssistSuggestionItalic",
+                (!base.suggestion_italic).into(),
+                AssistStyle {
+                    suggestion_italic: !base.suggestion_italic,
+                    ..base.clone()
+                },
+            ),
+            (
+                "shellAssistSyntax",
+                (!base.syntax).into(),
+                AssistStyle {
+                    syntax: !base.syntax,
+                    ..base.clone()
+                },
+            ),
+            (
+                "shellAssistListView",
+                (!base.list_view).into(),
+                AssistStyle {
+                    list_view: !base.list_view,
+                    ..base.clone()
+                },
+            ),
+        ] {
+            assert_eq!(style(key, value), expected, "{key}");
+            assert_ne!(expected, base, "{key}");
+        }
+    }
+
     #[test]
     fn cada_shell_se_puede_desactivar_por_separado() {
         let mut preferences = crate::preferences::Preferences::default();
@@ -1015,6 +1090,22 @@ mod tests {
         assert!(!shell_enabled(&preferences, ShellKind::Bash));
         assert!(shell_enabled(&preferences, ShellKind::Zsh));
         assert!(shell_enabled(&preferences, ShellKind::Cmd));
+        for (key, off) in [
+            ("shellAssistCmd", ShellKind::Cmd),
+            ("shellAssistPowershell", ShellKind::Powershell),
+            ("shellAssistBash", ShellKind::Bash),
+            ("shellAssistZsh", ShellKind::Zsh),
+        ] {
+            let one = crate::preferences::sanitize_preferences(&serde_json::json!({ key: false }));
+            for kind in [
+                ShellKind::Cmd,
+                ShellKind::Powershell,
+                ShellKind::Bash,
+                ShellKind::Zsh,
+            ] {
+                assert_eq!(shell_enabled(&one, kind), kind != off, "{key} y {kind:?}");
+            }
+        }
         // El interruptor general manda sobre los de cada shell.
         preferences.shell_assist = false;
         assert!(!shell_enabled(&preferences, ShellKind::Zsh));

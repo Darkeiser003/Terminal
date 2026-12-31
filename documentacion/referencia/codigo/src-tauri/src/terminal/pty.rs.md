@@ -17,7 +17,7 @@
 > es `tabs.rs`, y así el troceado de la salida se puede probar sin arrancar
 > nada.
 
-*Rust · 1596 líneas*
+*Rust · 1867 líneas*
 
 ## Lo que expone
 
@@ -35,7 +35,7 @@
 | `PtySession::write` | función | — |
 | `PtySession::resize` | función | — |
 | `PtySession::set_coalesce` | función | Agrupa la salida mientras la pestaña usa el ancho exacto (una IA, Python en Windows, vim). Un programa que dibuja con la API de consola llega muy troceado: con pyreadline3, cada tecla del REPL de Python son 63-127 lecturas en 13-26 ms, y cada una era un evento con su escritura y su repintado en el frontend (~250 ms por letra). Fuera de ese modo no se agrupa: la reserva horizontal de las shells mide la salida trozo a trozo, y agruparla para todas rompió la suite `horizontal` (10-11). |
-| `PtySession::hold_echo` | función | Una acción (instalar, actualizar…) va a escribir una orden entera y el usuario la quiere ver de una vez (`actionCommandsAtOnce`). La shell recibe las teclas de golpe, pero Clink, PSReadLine o ble.sh repintan la línea a cada una y la orden se veía escribir letra a letra. Si la shell empieza a repintar antes de `max`, se retiene la salida hasta ver `newlines` saltos de línea (los Intro escritos) mientras siga llegando eco ([`ECHO_HOLD_GAP`], [`ECHO_HOLD_TOTAL`]), y se entrega junta. Si algo sale antes de tiempo, se entrega igual: nunca se pierde nada, como mucho se ve como antes. |
+| `PtySession::hold_echo` | función | Una acción (instalar, actualizar…) va a escribir una orden entera y el usuario la quiere ver de una vez (`actionCommandsAtOnce`). La shell recibe las teclas de golpe, pero Clink, PSReadLine o ble.sh repintan la línea a cada una y la orden se veía escribir letra a letra. Si la shell empieza a repintar antes de `max`, se retiene la salida hasta ver el final de `data` y sus Intro ([`echo_finished`]) mientras siga llegando eco ([`ECHO_HOLD_GAP`], [`ECHO_HOLD_TOTAL`]), y se entrega junta. Si algo sale antes de tiempo, se entrega igual: nunca se pierde nada, como mucho se ve como antes. |
 | `PtySession::wait_output_quiet` | función | Vuelve cuando todo lo leído está entregado a la pestaña y la shell lleva `quiet` sin escribir, o a los `max` como mucho. Para escribir una orden en cola cuando una shell recién abierta ya ha pintado su prompt. |
 | `PtySession::kill_whole_tree_on_close` | función | Ver `kill_tree`. |
 | `PtySession::kill` | función | — |
@@ -44,15 +44,18 @@
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md), [`src-tauri/src/terminal/handoff.rs`](handoff.rs.md), [`src-tauri/src/terminal/stream.rs`](stream.rs.md)
+**Usa:** [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/platform/traits.rs`](../platform/traits.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md), [`src-tauri/src/terminal/current_dir.rs`](current_dir.rs.md), [`src-tauri/src/terminal/handoff.rs`](handoff.rs.md), [`src-tauri/src/terminal/stream.rs`](stream.rs.md)
 
 **Lo usan:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/terminal/handoff.rs`](handoff.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-21 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+26 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - El eco de una accion de una vez sale entero hasta el intro
+- El salto de linea de un redibujado no es el intro de la orden
+- Si la shell no repite la orden su salida no se queda retenida
+- El final de la orden se reconoce con colores espacios y cortes de linea
 - El eco retenido se suelta si la shell deja de repintar sin perder nada
 - El eco de una shell lenta en empezar tambien sale entero
 - Sin la opcion el eco de una accion llega como siempre
@@ -72,4 +75,6 @@
 - La sesion pipe windows reenvia entrada stdout y stderr
 - Un ejecutable inexistente devuelve error en vez de colgarse
 - Al soltar una sesion pipe el proceso termina sin bloquear el waiter
+- El runtime de msys2 se reconoce por su dll
+- Git bash no pierde la primera tecla tras cambiar de tamano
 - Se puede redimensionar una sesion viva

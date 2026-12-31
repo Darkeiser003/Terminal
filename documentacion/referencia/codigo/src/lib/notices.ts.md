@@ -2,7 +2,7 @@
 
 [Documentación](../../../../README.md) › [Referencia del código](../../README.md) › `src/lib/notices.ts`
 
-**Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Los avisos que la app saca por su cuenta (`NOTICE_SETTINGS`, 17-11): cada uno con el ajuste que apaga su «No volver a mostrar» y dónde está su única casilla en Ajustes (`section`, `target`), para que Ajustes › Avisos lleve a ella, y `restoreAllNotices`, que los vuelve a encender todos y olvida lo dejado «para luego» (`DISMISSED_UPDATE_KEY`, `DISMISSED_PACKAGE_UPDATE_KEY`).
+**Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Los avisos que la app saca por su cuenta (`NOTICE_SETTINGS`, 17-11): cada uno con el ajuste que apaga su «No volver a mostrar» y dónde está su única casilla en Ajustes (`section`, `target`), para que Ajustes › Aplicación lleve a ella, y `restoreAllNotices`, que los vuelve a encender todos y olvida lo dejado «para luego» (`DISMISSED_UPDATE_KEY`, `DISMISSED_PACKAGE_UPDATE_KEY`).
 
 **Lo que dice el propio archivo:**
 
@@ -22,7 +22,7 @@
 > no es un aviso sino una pregunta que la IA espera, y apagarla sería
 > conceder o negar sin preguntar.
 
-*TypeScript · 167 líneas*
+*TypeScript · 203 líneas*
 
 ## Lo que expone
 
@@ -33,14 +33,17 @@
 | `NOTICE_SETTINGS` | constante | — |
 | `DISMISSED_UPDATE_KEY` | constante | Lo que algunos avisos recuerdan en el navegador al pulsar «Ahora no». |
 | `DISMISSED_PACKAGE_UPDATE_KEY` | constante | — |
+| `DISMISSED_PROJECT_UPDATE_KEY` | constante | — |
 | `restoreAllNotices` | función | Todos los avisos encendidos otra vez, y lo que se dejó «para luego» olvidado. Devuelve el cambio de ajustes que hay que guardar. |
 
 ## Ajustes que lee
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`agentChatAdvisor`, `aiKeyOffer`, `checkPackageUpdatesOnStartup`, `checkUpdatesOnStartup`, `commandDoneOtherTab`, `lowPowerSuggest`, `offerGsudo`, `offerPortableProfile`, `offerProfileUpdate`, `offerShellAssist`, `shellAssist`, `showFirstSteps`, `showTerminalOnlyGuide`, `suggestMissingTools`, `suggestRepositoryImport`
+`agentChatAdvisor`, `aiKeyOffer`, `checkPackageUpdatesOnStartup`, `checkProjectUpdatesOnStartup`, `checkUpdatesOnStartup`, `checkWslVirtualization`, `closeWarning`, `commandDoneOtherTab`, `lowPowerSuggest`, `offerGsudo`, `offerPortableProfile`, `offerProfileUpdate`, `offerShellAssist`, `pasteWarning`, `shellAssist`, `showFirstSteps`, `showTerminalOnlyGuide`, `suggestMissingTools`, `suggestRepositoryImport`
 
 ## Relaciones
 
-**Lo usan:** [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md)
+**Usa:** [`src/lib/settings-tabs.ts`](settings-tabs.ts.md)
+
+**Lo usan:** [`scripts/test-frontend-logic.mjs`](../../scripts/test-frontend-logic.mjs.md), [`src/App.svelte`](../App.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md)

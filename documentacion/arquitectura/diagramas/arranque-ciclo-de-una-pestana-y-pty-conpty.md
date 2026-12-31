@@ -8,48 +8,110 @@ La rejilla de xterm nunca baja de 1024 columnas (la geometría de ConPTY) y la
 shell no arranca hasta la primera medición real (`viewport_confirmed`).
 
 ```mermaid
+---
+config:
+  sequence:
+    width: 240
+    actorMargin: 36
+---
 sequenceDiagram
     autonumber
-    participant Lib as lib.rs run/setup
-    participant State as app/state.rs
-    participant App as App.svelte + appState.load
-    participant Pane as TerminalPane.svelte
-    participant Cmd as app/commands.rs
-    participant Tabs as terminal/tabs.rs TabManager
-    participant Files as terminal/session_files.rs
-    participant PTY as terminal/pty.rs spawn_pty
-    Lib->>State: migrate_local_data y estado compartido
-    opt falta el runtime de WebView2
-        Lib->>Lib: platform/windows/webview2.rs ensure_runtime: lo dice antes de abrir
+    box rgba(255,237,213,0.14) Backend Rust · wterminal.exe
+        participant Lib as lib.rs<br/>run · setup
+        participant Cmd as app/commands.rs<br/>tabs_list · settings_get<br/>app_info · pty_resize<br/>tabs_ready · frontend_ready
+        participant Tabs as terminal/tabs.rs<br/>TabManager
+        participant Files as terminal/session_files.rs<br/>write_session_files
+        participant PTY as terminal/pty.rs<br/>spawn_pty · hilo lector
     end
-    Lib->>Tabs: create_tab con el entorno por defecto
-    alt el entorno guardado ya no existe
-        Tabs->>Tabs: se usa el entorno automático del sistema
+    box rgba(219,234,254,0.14) Interfaz · WebView2
+        participant App as App.svelte<br/>appState.load
+        participant Pane as TerminalPane.svelte<br/>xterm + FitAddon
     end
-    App->>Cmd: tabs_list + settings_get + app_info
-    App->>Pane: un TerminalPane por pestaña
-    Pane->>Pane: xterm + FitAddon y fitAndReport
-    Pane->>Cmd: pty_resize con la medida real
-    Cmd->>Tabs: resize_from_frontend marca viewport_confirmed
-    alt la medida llega a tiempo
-        Tabs->>Tabs: effective_startup_viewport: la de la casilla
-    else no llega (casilla oculta o diminuta)
-        Tabs->>Tabs: la heredada o la de fábrica, y se corrige al medir
+
+    rect rgba(255,247,237,0.14)
+        Note over Lib,PTY: Antes de la ventana
+        opt otra WTerminal está abriendo la suya
+            Lib->>Lib: app/startup.rs › take_turn espera a que se vea (10 s como mucho)
+        end
+        Lib->>Lib: migrate_local_data · AppState::new()
+        opt falta el runtime de WebView2
+            Lib->>Lib: platform/windows/webview2.rs › ensure_runtime lo dice antes de abrir
+        end
+        Lib->>Tabs: setup › create_tab(entorno por defecto, cwd)
+        alt el entorno guardado ya no existe
+            Tabs->>Tabs: se usa el entorno automático del sistema
+        end
+        Note right of Tabs: la pestaña nace con una<br/>rejilla de reserva: nunca<br/>menos de 1024 columnas<br/>(la geometría de ConPTY)<br/>y viewport_confirmed = false
     end
-    Tabs->>Files: write_session_files banner + init + assist_lines
-    Tabs->>PTY: spawn_pty con WSTERM_UI y TERM
-    alt no arranca
-        PTY-->>Tabs: error
-        Tabs-->>App: pty-data «[No se pudo iniciar …]»
-    else arranca
-        PTY-->>Tabs: bytes de ConPTY o de la PTY
-        Tabs-->>App: evento pty-data con tabId y generación
-        App->>Pane: xterm.write en la cola del tab
-        Pane->>Cmd: tabs_ready y frontend_ready
-        Cmd->>Tabs: mark_ready: banner y cola
-        Pane->>Pane: releaseInput libera la entrada en cola
+
+    rect rgba(239,246,255,0.14)
+        Note over App,Pane: La interfaz carga
+        App->>Cmd: Promise.all: tabs_list · settings_get · app_info
+        Cmd-->>App: pestañas · preferencias · versión y plataforma
+        App->>Pane: un TerminalPane por pestaña
+        Pane->>Pane: abre xterm, carga FitAddon y fitAndReport()
+        Pane->>Cmd: invoke pty_resize {tabId, cols, rows, exact}
+        Cmd->>Tabs: resize_from_frontend: viewport_confirmed = true
     end
-    Note over Lib,PTY: al arrancar, prune_orphaned_sessions borra<br/>las carpetas de sesiones de procesos que ya no existen
+
+    rect rgba(255,247,237,0.14)
+        Note over Tabs,PTY: La shell arranca con la medida real
+        alt la medida llegó a tiempo
+            Tabs->>Tabs: effective_startup_viewport: la de la casilla
+        else no llegó (casilla oculta o diminuta)
+            Tabs->>Tabs: la heredada o la de fábrica, y se corrige al medir
+        end
+        Tabs->>Tabs: generation += 1 · mata la sesión anterior si la había
+        Tabs->>Files: write_session_files: banner · script de inicio · assist_lines
+        Files-->>Tabs: rutas de la carpeta de sesión del proceso
+        Tabs->>PTY: spawn_pty con WSTERM_UI, TERM y el entorno propio
+        alt no arranca
+            PTY-->>Tabs: error
+            Tabs-->>Pane: pty-data «[No se pudo iniciar …]»
+        else arranca
+            PTY-->>Tabs: ConPTY pregunta en qué fila está el cursor
+            alt la cabecera la imprime la shell
+                Tabs->>PTY: respond_startup_cursor_query: la 1
+            else la pone el backend (contenedor, dispositivo, distro sin el disco de Windows)
+                Tabs-->>Pane: pty-data con la cabecera
+                Tabs->>PTY: respond_startup_cursor_query: la de debajo de la cabecera
+                Note right of Tabs: a los 2 s (STARTUP_BANNER_LIMIT) se contesta igual:<br/>ConPTY deja de esperar a los 3
+            end
+            loop cada lectura
+                PTY-->>Tabs: on_pty_event(generation, PtyEvent)
+                Tabs->>Tabs: ¿generation de la sesión actual?<br/>si no, se descarta
+                alt la interfaz aún no está lista (ready = false)
+                    Tabs->>Tabs: se guarda en tab.pending
+                else lista
+                    Tabs-->>Pane: emit pty-data {tabId, data}
+                end
+            end
+        end
+    end
+
+    rect rgba(239,246,255,0.14)
+        Note over Pane,Cmd: El apretón de manos
+        Pane->>Cmd: tabs_ready {tabId}
+        Cmd->>Tabs: mark_ready: ready = true
+        Tabs-->>Pane: primero el banner pendiente y luego tab.pending, en orden
+        Tabs->>Tabs: flush_pending_commands
+        Cmd->>Cmd: start_full_detection: WSL, Docker y adb, ya fuera del camino crítico
+        Pane->>Cmd: frontend_ready {tabId}
+        Cmd-->>Pane: true cuando hay PTY y la ventana se pudo enseñar
+        Pane->>Pane: releaseInput: lo tecleado mientras tanto sale ahora
+    end
+
+    rect rgba(255,247,237,0.14)
+        Note over Pane,PTY: Teclear tras cambiar el tamaño
+        Pane->>Cmd: invoke pty_resize {tabId, cols, rows, exact}
+        Cmd->>PTY: resize(viewport)
+        Pane->>Cmd: invoke pty_input {tabId, data}
+        opt shell con runtime de MSYS2 o Cygwin (Git Bash)
+            PTY->>PTY: spare_first_key: una fila más y vuelta,<br/>para que el runtime no se coma la tecla
+        end
+        Cmd->>PTY: write(data)
+    end
+    Note over Lib,Pane: Al arrancar, el hilo session-prune (prune_orphaned_sessions) borra<br/>las carpetas de sesión de procesos que ya no existen
 ```
 
 

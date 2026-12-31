@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Geometría de barra y pestañas.
 
-*JavaScript (Node) · 124 líneas · lo ejecuta `npm run test:toolbar-layout`*
+*JavaScript (Node) · 131 líneas · lo ejecuta `npm run test:toolbar-layout`*
 
 ## Relaciones
 

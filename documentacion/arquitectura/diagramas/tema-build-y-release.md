@@ -6,25 +6,30 @@
 
 ```mermaid
 flowchart TD
-  A["windows/build.ps1<br/>(o build-stages.ps1 por etapas)"] --> B{"npm run check:<br/>tipos, formato, clippy, tests, contratos"}
+  A["build-tools/build.ps1 (menú)<br/>→ windows/build.ps1<br/>(por etapas: build-stages.ps1)"] --> B{"run-checks.mjs check, de cuatro en cuatro:<br/>tipos, formato, clippy, tests, contratos"}
   B -->|"falla"| Stop["se para: no se compila"]
-  B -->|"pasa"| C["Invoke-TauriBuild: release, NSIS y desempaquetado"]
-  C --> D["create-single-file-portable.mjs + --verify"]
-  D --> E{"smoke mínimo: frontend, xterm y PTY<br/>+ E2E completo del desempaquetado y del portable"}
-  E -->|"falla"| NP["release/ con NO-PUBLICAR.txt"]
-  E -->|"pasa"| G["release/: zip, setup, Portable y SHA256SUMS.txt"]
+  B -->|"pasa"| GH{"builds de release:<br/>github-suite.mjs --no-linux"}
+  GH -->|"falla"| Stop
+  GH -->|"pasa"| C["Invoke-TauriBuild: release, NSIS y desempaquetado"]
+  C --> D["solo con -SingleFile:<br/>create-single-file-portable.mjs + --verify"]
+  C --> E{"smoke mínimo: frontend, xterm y PTY<br/>+ E2E completo del desempaquetado,<br/>grabado en vídeo (y del .exe único, si se pidió)"}
+  D --> E
+  E -->|"falla"| NP["release/ con<br/>NO-PUBLICAR.txt"]
+  E -->|"pasa"| G["release/: zip, setup y SHA256SUMS.txt,<br/>con NO-PUBLICAR.txt mientras dura la validación"]
   G --> Keys{"¿claves de firma?"}
   Keys -->|"no"| NoSig["sin firmas (se para si LTERMINAL_REQUIRE_SIGNING):<br/>el actualizador no aceptaría esa release"]
   Keys -->|"sí"| H["sign-release-manifest.mjs (.sig) +<br/>sign-release-ssh.mjs (.sshsig), verificadas"]
-  H --> J["run-e2e-suite.mjs: focused, video, downloads,<br/>dependency-audit, installer, components…"]
-  J --> V{"¿todas en verde?"}
+  H --> DL{"test-downloaded-packages.ps1:<br/>¿se abre cada paquete<br/>recién descargado?"}
+  DL -->|"no: Defender lo para"| NP
+  DL -->|"sí"| J["run-e2e-suite.mjs, <br/>una sola pasada:<br/>focused, downloads,<br/>dependency-catalog, installer,<br/>components, nuevas,<br/>intermitentes (×3),<br/>entornos-opcionales,<br/>admin-actions"]
+  J --> WSH["test-windows-shell.mjs:<br/>menús, «Abrir con» y doble clic<br/>en el Explorador de verdad"]
+  WSH --> REP["build-report.mjs, también si algo falla:<br/>informe + zip de adjuntos<br/>y plantilla documentacion/versiones/‹versión›.json"]
+  REP --> V{"¿todas en verde<br/>y ninguna omitida?"}
   V -->|"no"| NP
-  V -->|"sí"| INT["intermitentes ×3 sobre lo instalado"]
-  INT --> REP["build-report.mjs: informe + zip de adjuntos<br/>y plantilla documentacion/versiones/‹versión›.json"]
-  REP --> Pend{"¿campos «RELLENAR»?"}
+  V -->|"sí: se quita<br/>NO-PUBLICAR.txt"| Pend{"¿campos «RELLENAR»?"}
   Pend -->|"sí"| Fill["AVISO en la build: rellenarlos<br/>y rehacer con --solo-pagina"]
   Fill --> Pend
-  Pend -->|"no"| Rel["build-report.mjs --release: el informe a release/<br/>y SHA256SUMS con su cabecera, firmado otra vez"]
+  Pend -->|"no"| Rel["build-report.mjs --release (sola, si hay claves):<br/>el informe a release/<br/>y SHA256SUMS con su cabecera, firmado otra vez"]
   Rel --> AS["assemble-release.mjs: Windows + Linux,<br/>manifiesto común firmado"]
   AS --> PUB["publish-github-release.mjs: borrador en GitHub,<br/>se niega con un informe sin rellenar"]
 ```
@@ -32,4 +37,4 @@ flowchart TD
 
 ---
 
-[← Portable de un solo archivo](portable-de-un-solo-archivo.md) · [E2E →](e2e.md)
+[← Instalador y desinstalador](instalador-y-desinstalador.md) · [GitHub al subir un commit →](github-al-subir-un-commit.md)

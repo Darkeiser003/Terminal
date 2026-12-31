@@ -23,7 +23,8 @@
         ltoolsSelectionStorageKey,
         reconcileLToolsSelection,
     } from '../lib/ltools-selection';
-    import type { LToolsAction, LToolsActionList, ScriptEntry, ScriptsPanel as PanelData } from '../lib/types';
+    import { defaultTypes, needsScan, toggleGroup, toggleType, typesToScan } from '../lib/script-types';
+    import type { FileGroup, FileType, LToolsAction, LToolsActionList, ScriptEntry, ScriptsPanel as PanelData } from '../lib/types';
     import Panel from './Panel.svelte';
 
     let data = $state<PanelData | null>(null);
@@ -33,8 +34,8 @@
     let statusError = $state(false);
     let query = $state('');
     let depth = $state(2);
-    /** Categorías marcadas. `null` hasta el primer escaneo, que es quien trae
-     *  cuáles vienen marcadas de fábrica. */
+    /** Tipos marcados. `null` hasta el primer escaneo, que es quien trae los
+     *  que hay y cuáles vienen marcados de fábrica. */
     let selected = $state<string[] | null>(null);
     /** El script cuya fila de argumentos está abierta, y lo escrito en ella. */
     let argsFor = $state('');
@@ -48,107 +49,11 @@
     let selectedLToolsIds = $state<string[]>([]);
     let loadSerial = 0;
     let scheduledLoad: ReturnType<typeof setTimeout> | undefined;
-    /** Categorías amplias que ya están presentes en `data`. Los subtipos se
-     *  pueden cambiar sin volver a tocar el disco mientras su segmento siga
-     *  cargado. */
-    let loadedCategories = $state<string[]>([]);
+    /** Los tipos que ya están en `data`: marcar y desmarcar uno de ellos no
+     *  vuelve a tocar el disco. */
+    let loadedTypes = $state<string[]>([]);
 
-    type FilterLeaf = {
-        id: string;
-        label: string;
-        scan: string;
-        extensions: string[];
-        allowNoExtension?: boolean;
-    };
-    type FilterGroup = {
-        id: string;
-        label: string;
-        description: string;
-        children?: FilterLeaf[];
-        subgroups?: FilterGroup[];
-    };
-
-    // La categoría que se envía al backend sigue siendo amplia para no hacer
-    // cientos de recorridos del disco. Los subtipos se filtran aquí por
-    // extensión, de modo que desactivar Zsh realmente oculta solo .zsh sin
-    // perder los demás scripts Linux.
-    const FILTER_GROUPS: FilterGroup[] = [
-        {
-            id: 'linux-scripts',
-            label: 'Scripts Linux',
-            description: 'Scripts POSIX y Fish; cada intérprete se puede activar por separado.',
-            subgroups: [
-                {
-                    id: 'linux-posix',
-                    label: 'POSIX · SH, Bash, Zsh y Ksh',
-                    description: 'Scripts de shell compatibles con la familia POSIX.',
-                    children: [
-                        { id: 'linux-sh', label: 'SH / Bash', scan: 'shell', extensions: ['.sh', '.bash'], allowNoExtension: true },
-                        { id: 'linux-zsh', label: 'Zsh', scan: 'shell', extensions: ['.zsh'] },
-                        { id: 'linux-ksh', label: 'Ksh', scan: 'shell', extensions: ['.ksh'] }
-                    ]
-                },
-                { id: 'linux-fish', label: 'Fish', description: 'Scripts propios de Fish.', children: [{ id: 'linux-fish-script', label: 'Fish', scan: 'fish', extensions: ['.fish'] }] }
-            ]
-        },
-        {
-            id: 'packages',
-            label: 'Paquetes y ejecutables',
-            description: 'Paquetes Linux, programas Windows, Java y binarios sin extensión.',
-            subgroups: [
-                { id: 'packages-debian', label: 'Linux · Debian / Ubuntu', description: 'Paquetes APT en formato Debian.', children: [{ id: 'packages-deb', label: 'Debian (.deb, .udeb)', scan: 'linux-package', extensions: ['.deb', '.udeb'] }] },
-                { id: 'packages-rpm', label: 'Linux · RPM', description: 'Paquetes de Fedora, RHEL, openSUSE y compatibles.', children: [{ id: 'packages-rpm-file', label: 'RPM (.rpm)', scan: 'linux-package', extensions: ['.rpm'] }] },
-                { id: 'packages-portable', label: 'Linux · portables', description: 'Aplicaciones autocontenidas o instaladores ejecutables.', children: [{ id: 'packages-portable-file', label: 'AppImage / Run / Ebuild', scan: 'linux-package', extensions: ['.appimage', '.run', '.ebuild'] }, { id: 'packages-arch-file', label: 'Arch / paquetes comprimidos', scan: 'linux-package', extensions: ['.pkg.tar.zst', '.pkg.tar.xz', '.txz'] }] },
-                { id: 'packages-sandbox', label: 'Linux · sandbox y otros', description: 'Flatpak, Snap, APK y formatos de distribución adicionales.', children: [{ id: 'packages-sandbox-file', label: 'Flatpak / Snap', scan: 'linux-package', extensions: ['.flatpak', '.flatpakref', '.flatpakrepo', '.snap'] }, { id: 'packages-other-file', label: 'APK / XBPS / EOPKG / PET / SFS', scan: 'linux-package', extensions: ['.apk', '.xbps', '.eopkg', '.pet', '.sfs'] }] },
-                { id: 'packages-windows', label: 'Windows · ejecutables', description: 'Programas y paquetes instalables de Windows.', children: [{ id: 'packages-windows-file', label: 'EXE / COM / MSI / MSIX', scan: 'program', extensions: ['.exe', '.com', '.msi', '.msix', '.msixbundle'] }] },
-                { id: 'packages-java', label: 'Java · aplicaciones', description: 'Aplicaciones Java empaquetadas.', children: [{ id: 'packages-java-file', label: 'JAR', scan: 'program', extensions: ['.jar'] }] },
-                { id: 'packages-binary', label: 'Binarios sin extensión', description: 'Ejecutables detectados por permisos o cabecera.', children: [{ id: 'packages-binary-file', label: 'Sin extensión', scan: 'program', extensions: [], allowNoExtension: true }] }
-            ]
-        },
-        {
-            id: 'windows-scripts',
-            label: 'Scripts Windows',
-            description: 'CMD, PowerShell y automatización de Windows.',
-            subgroups: [
-                { id: 'windows-cmd', label: 'CMD / Batch', description: 'Archivos de comandos clásicos de Windows.', children: [{ id: 'windows-cmd-file', label: 'CMD / BAT', scan: 'batch', extensions: ['.cmd', '.bat'] }] },
-                { id: 'windows-powershell', label: 'PowerShell', description: 'Scripts, módulos y manifiestos de PowerShell.', children: [{ id: 'windows-powershell-file', label: 'PS1 / PSM1 / PSD1', scan: 'powershell', extensions: ['.ps1', '.psm1', '.psd1'] }] },
-                { id: 'windows-automation', label: 'Automatización', description: 'AutoHotkey y VBScript.', children: [{ id: 'windows-ahk', label: 'AutoHotkey', scan: 'autohotkey', extensions: ['.ahk'] }, { id: 'windows-vbs', label: 'VBScript', scan: 'vbscript', extensions: ['.vbs'] }] },
-                { id: 'windows-registry', label: 'Registro', description: 'Archivos de modificación del Registro.', children: [{ id: 'windows-reg', label: 'REG', scan: 'registry', extensions: ['.reg'] }] }
-            ]
-        },
-        {
-            id: 'languages',
-            label: 'Lenguajes y datos',
-            description: 'Código fuente, web, configuración y bases de datos.',
-            subgroups: [
-                { id: 'lang-python', label: 'Python', description: 'Scripts y módulos Python.', children: [{ id: 'lang-python-file', label: 'PY', scan: 'python', extensions: ['.py'] }] },
-                { id: 'lang-js-ts', label: 'JavaScript / TypeScript', description: 'Node.js, JavaScript, JSX y TypeScript.', children: [{ id: 'lang-js-ts-file', label: 'JS / MJS / CJS / TS / TSX / JSX', scan: 'node', extensions: ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx'] }] },
-                { id: 'lang-ruby-php', label: 'Ruby / PHP', description: 'Scripts de Ruby y PHP.', children: [{ id: 'lang-ruby-php-file', label: 'RB / PHP', scan: 'other-script', extensions: ['.rb', '.php'] }] },
-                { id: 'lang-perl-lua-r', label: 'Perl / Lua / R', description: 'Scripts de Perl, Lua y R.', children: [{ id: 'lang-perl-lua-r-file', label: 'PL / LUA / R', scan: 'other-script', extensions: ['.pl', '.lua', '.r'] }] },
-                { id: 'lang-groovy', label: 'Groovy', description: 'Scripts de Groovy.', children: [{ id: 'lang-groovy-file', label: 'GROOVY', scan: 'other-script', extensions: ['.groovy'] }] },
-                { id: 'lang-sql', label: 'SQL y bases de datos', description: 'SQL, SQLite y archivos asociados a motores de bases de datos.', children: [{ id: 'lang-sql-file', label: 'SQL / SQLite / DB / MySQL / PostgreSQL', scan: 'database', extensions: ['.sql', '.sqlite', '.sqlite2', '.sqlite3', '.db', '.mysql', '.pgsql', '.psql', '.mariadb'] }] },
-                { id: 'lang-web', label: 'Web', description: 'Contenido HTML, CSS, XML y hojas de estilo.', children: [{ id: 'lang-web-file', label: 'HTML / HTM / CSS / SCSS / LESS / XML / XSL', scan: 'html', extensions: ['.html', '.htm', '.css', '.scss', '.less', '.xml', '.xsl'] }] },
-                { id: 'lang-config', label: 'Configuración y documentación', description: 'JSON, YAML, TOML, INI, Markdown y configuración.', children: [{ id: 'lang-config-file', label: 'JSON / JSONC / YAML / YML / TOML / INI / CONF / ENV / MD', scan: 'html', extensions: ['.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.conf', '.env', '.md', '.markdown', '.properties'] }] }
-            ]
-        },
-        {
-            id: 'media',
-            label: 'Recursos multimedia',
-            description: 'Imágenes, audio y vídeo; se abren con el visor del sistema.',
-            subgroups: [
-                { id: 'media-images', label: 'Imágenes', description: 'Formatos gráficos.', children: [{ id: 'media-images-file', label: 'PNG / JPG / GIF / WEBP / SVG / ICO', scan: 'image', extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico'] }] },
-                { id: 'media-audio', label: 'Audio', description: 'Formatos de sonido.', children: [{ id: 'media-audio-file', label: 'MP3 / WAV / FLAC / OGG / M4A / AAC / OPUS', scan: 'audio', extensions: ['.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.opus'] }] },
-                { id: 'media-video', label: 'Vídeo', description: 'Formatos de vídeo.', children: [{ id: 'media-video-file', label: 'MP4 / MKV / WEBM / AVI / MOV / M4V / WMV', scan: 'video', extensions: ['.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.wmv'] }] }
-            ]
-        }
-    ];
-
-    function leavesOf(group: FilterGroup): FilterLeaf[] {
-        if (group.subgroups) return group.subgroups.flatMap(leavesOf);
-        return group.children ?? [];
-    }
-
-    const FILTER_LEAVES = FILTER_GROUPS.flatMap(leavesOf);
+    const fileTypes = $derived((data?.filters ?? []).flatMap((group) => group.types));
     const autoOpenFirst = $derived(app.preferences?.autoOpenFirstGroup ?? false);
     const exclusiveGroups = $derived(app.preferences?.exclusiveAccordionGroups ?? false);
     // `open={autoOpenFirst}` compartía efecto con el contador «n/total» del
@@ -160,15 +65,10 @@
         typesOpen = autoOpenFirst;
     });
     const ltoolsEnabled = $derived(app.preferences?.ltoolsEnabled === true);
-    // Los subtipos no se abren en cascada aunque esté activa la opción de
-    // abrir la primera lista: esa opción solo afecta al primer acordeón
-    // principal del panel (Tipos de archivo).
+    // Los grupos no se abren en cascada aunque esté activa la opción de abrir la
+    // primera lista: esa opción solo afecta al primer acordeón principal del
+    // panel (Tipos de archivo).
     let openFilterGroups = $state<string[]>([]);
-
-    function defaultFilterIds(filters: { id: string; default: boolean }[]): string[] {
-        const defaults = new Set(filters.filter((filter) => filter.default).map((filter) => filter.id));
-        return FILTER_LEAVES.filter((filter) => defaults.has(filter.scan)).map((filter) => filter.id);
-    }
 
     const NIVELES = [0, 1, 2, 3, 4, 5, 6, 8, 10];
     function ltoolsSelectionKey(): string {
@@ -256,14 +156,6 @@
         ].join(' ').toLocaleLowerCase().includes(needle));
     });
 
-    function scanCategoriesForSelection(filterIds: string[]): string[] {
-        return [...new Set(
-            FILTER_LEAVES
-                .filter((filter) => filterIds.includes(filter.id))
-                .map((filter) => filter.scan)
-        )];
-    }
-
     function scheduleLoad(): void {
         if (scheduledLoad !== undefined) clearTimeout(scheduledLoad);
         scheduledLoad = setTimeout(() => {
@@ -274,7 +166,7 @@
 
     export async function load(
         next?: 'library' | 'here',
-        preserveLoadedSegments = false
+        keepLoadedTypes = false
     ): Promise<void> {
         if (scheduledLoad !== undefined) {
             clearTimeout(scheduledLoad);
@@ -282,30 +174,23 @@
         }
         const modeChanged = next !== undefined && next !== mode;
         if (next) mode = next;
-        if (!preserveLoadedSegments || modeChanged) loadedCategories = [];
+        if (!keepLoadedTypes || modeChanged) loadedTypes = [];
         const serial = ++loadSerial;
         loading = true;
         statusError = false;
         if (mode === 'library' && ltoolsEnabled && (!ltools || modeChanged)) void loadLToolsActions();
         try {
-            const requestedCategories = selected === null
-                ? undefined
-                : scanCategoriesForSelection(selected);
-            const categories = requestedCategories === undefined
-                ? undefined
-                : [...new Set([...loadedCategories, ...requestedCategories])];
+            const wanted = typesToScan(selected, loadedTypes, !data?.scan?.stopReason);
             const nextData =
                 mode === 'here' && app.activeTabId
-                    ? await api.listScriptsHere(app.activeTabId, categories, depth)
-                    : await api.listScripts(categories);
+                    ? await api.listScriptsHere(app.activeTabId, wanted, depth)
+                    : await api.listScripts(wanted);
             if (serial !== loadSerial) return;
             data = nextData;
             if (selected === null) {
-                selected = defaultFilterIds(data.filters);
-                loadedCategories = scanCategoriesForSelection(selected);
-            } else if (categories !== undefined) {
-                loadedCategories = categories;
+                selected = defaultTypes(data.filters);
             }
+            loadedTypes = wanted ?? selected;
             if (data.depth !== undefined) depth = data.depth;
         } catch (cause) {
             if (serial !== loadSerial) return;
@@ -317,49 +202,27 @@
     }
 
     /** Vuelve a escanear con los tipos marcados. El filtro de tipos SÍ obliga a
-     *  volver al disco: el backend descarta por categoría mientras recorre, así
-     *  que lo no escaneado no está en memoria para filtrarlo aquí. */
+     *  volver al disco: el backend descarta por tipo mientras recorre, así que lo
+     *  no escaneado no está en memoria para filtrarlo aquí. */
     function applyTypes(next: string[]): void {
         selected = next;
-        const required = scanCategoriesForSelection(next);
-        if (
-            data?.mode === mode &&
-            required.every((category) => loadedCategories.includes(category))
-        ) {
-            return;
-        }
+        if (data?.mode === mode && !needsScan(next, loadedTypes, !data.scan?.stopReason)) return;
         // Agrupa varios clics consecutivos en un único recorrido del disco.
         // El backend también cancela la petición anterior si ya había
         // empezado, pero esperar aquí evita iniciarla innecesariamente.
         scheduleLoad();
     }
 
-    function toggleType(id: string, on: boolean): void {
-        const actual = selected ?? [];
-        void applyTypes(on ? [...actual, id] : actual.filter((value) => value !== id));
-    }
-
-    function toggleGroup(group: FilterGroup): void {
-        const actual = selected ?? [];
-        const leaves = leavesOf(group);
-        const allSelected = leaves.every((filter) => actual.includes(filter.id));
-        const next = allSelected
-            ? actual.filter((id) => !leaves.some((filter) => filter.id === id))
-            : [...new Set([...actual, ...leaves.map((filter) => filter.id)])];
-        void applyTypes(next);
-    }
-
-    function toggleFilterGroupOpen(id: string, siblingIds: string[]): void {
+    function toggleFilterGroupOpen(id: string): void {
         openFilterGroups = openFilterGroups.includes(id)
             ? openFilterGroups.filter((value) => value !== id)
             : exclusiveGroups
-                ? [...openFilterGroups.filter((value) => !siblingIds.includes(value)), id]
+                ? [id]
                 : [...openFilterGroups, id];
     }
 
     /** Los detalles de resultados y filtros comparten el mismo acordeón del
-     *  panel. La preferencia solo cierra hermanos directos: abrir un subtipo
-     *  no puede cerrar el apartado padre que lo contiene. */
+     *  panel. La preferencia solo cierra hermanos directos. */
     function onDetailsToggle(event: Event): void {
         const details = event.currentTarget as HTMLDetailsElement;
         if (!details.open || !exclusiveGroups) return;
@@ -370,37 +233,25 @@
         }
     }
 
-    function groupSelectedCount(group: FilterGroup): number {
-        return leavesOf(group).filter((filter) => selected?.includes(filter.id)).length;
+    function groupSelectedCount(group: FileGroup): number {
+        return group.types.filter((type) => selected?.includes(type.id)).length;
     }
 
-    function filterTitle(filter: FilterLeaf): string {
-        return filter.extensions.length
+    /** Lo que hay dentro de un grupo, para no tener que abrirlo. */
+    function groupSummary(group: FileGroup): string {
+        return group.types.map((type) => type.label).join(', ');
+    }
+
+    function typeTitle(type: FileType): string {
+        return type.extensions.length
             ? app
                   .t('scripts.filter.extensionsTitle', 'Extensiones incluidas: {extensions}')
-                  .replace('{extensions}', filter.extensions.join(', '))
+                  .replace('{extensions}', type.extensions.join(', '))
             : app.t('scripts.filter.noExtensionTitle', 'Incluye archivos ejecutables sin extensión');
     }
 
-    function filterLabel(filter: FilterLeaf): string {
-        return app.t(`scripts.filter.${filter.id}.label`, filter.label);
-    }
-
-    function filterGroupLabel(group: FilterGroup): string {
-        return app.t(`scripts.filter.${group.id}.label`, group.label);
-    }
-
-    function filterGroupDescription(group: FilterGroup): string {
-        return app.t(`scripts.filter.${group.id}.description`, group.description);
-    }
-
     function typeMatches(script: ScriptEntry): boolean {
-        if (selected === null) return true;
-        const selectedTypes = selected;
-        return FILTER_LEAVES.some((filter) => {
-            if (!selectedTypes.includes(filter.id) || filter.scan !== script.category) return false;
-            return filter.extensions.includes(script.ext) || (filter.allowNoExtension === true && script.ext === '');
-        });
+        return selected === null || selected.includes(script.category);
     }
 
     /** El filtro de texto es local sobre el último escaneo: en «Aquí» volver al
@@ -477,24 +328,24 @@
             const project = await api.lookupProject('Darkeiser003/Tools');
             if (!project.ok || !project.target || !project.repositories?.some((repository) => repository.fullName === 'Darkeiser003/Tools')) {
                 statusError = true;
-                status = project.error ?? 'No se pudo localizar el repositorio oficial de LTools.';
+                status = project.error ?? app.t('scripts.ltools.getFailed', 'No se pudo descargar LTools.');
                 return;
             }
             const result = await api.getLatestRelease('Darkeiser003/Tools');
             if (!result.ok) {
                 statusError = true;
-                status = result.error ?? 'No se pudo consultar la release de LTools.';
+                status = result.error ?? app.t('scripts.ltools.getFailed', 'No se pudo descargar LTools.');
                 return;
             }
             if (!result.release) {
                 statusError = true;
-                status = 'GitHub no devolvió una release descargable de LTools.';
+                status = app.t('scripts.ltools.getFailed', 'No se pudo descargar LTools.');
                 return;
             }
             const asset = ltoolsReleaseAsset(result.release.assets);
             if (!asset || !app.activeTabId) {
                 statusError = true;
-                status = 'La release no contiene un paquete de LTools compatible con este sistema.';
+                status = app.t('scripts.ltools.noPackage', 'La última versión de LTools no tiene un paquete para este sistema.');
                 return;
             }
             const downloaded = await api.downloadRelease(
@@ -504,16 +355,16 @@
             );
             if (!downloaded.ok) {
                 statusError = true;
-                status = downloaded.error ?? 'No se pudo descargar LTools.';
+                status = downloaded.error ?? app.t('scripts.ltools.getFailed', 'No se pudo descargar LTools.');
                 return;
             }
             await loadLToolsActions();
             if (!ltools?.available) {
                 statusError = true;
-                status = `El archivo se descargó en ${downloaded.path ?? 'la carpeta de proyectos'}, pero WTerminal no pudo iniciar el CLI. Revisa la arquitectura y los permisos del archivo.`;
+                status = app.t('scripts.ltools.notStarted', 'LTools se descargó en {path}, pero no se pudo iniciar. Revisa los permisos del archivo y que sea para este sistema.').replace('{path}', downloaded.path ?? asset.name);
                 return;
             }
-            status = `LTools instalado y listo en ${downloaded.path ?? 'la carpeta de proyectos'}.`;
+            status = app.t('scripts.ltools.ready', 'LTools está listo en {path}.').replace('{path}', downloaded.path ?? asset.name);
         } catch (cause) {
             statusError = true;
             status = String(cause);
@@ -705,7 +556,7 @@
             class="icon path-action"
             data-testid="scripts-cd-path"
             aria-label={app.t('scripts.cd', 'Llevar la terminal a esta carpeta')}
-            title={app.t('scripts.cdTitle', 'Ir a la carpeta mostrada en la terminal')}
+            title={app.t('scripts.cd', 'Llevar la terminal a esta carpeta')}
             disabled={!data?.dir || !app.activeTabId || loading}
             onclick={() => void cdToCurrentDirectory()}
         >cd</button>
@@ -714,14 +565,14 @@
             class="icon path-action"
             data-testid="scripts-open-path"
             aria-label={app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}
-            title={app.t('explorer.openInSystem', 'Abrir la ruta mostrada en el explorador de archivos')}
+            title={app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}
             disabled={!data?.dir || !app.activeTabId || loading}
             onclick={() => void openCurrentDirectory()}
         >↗</button>
         <button
             type="button"
             class="icon"
-            title={app.t('scripts.refresh', 'Volver a buscar')}
+            title={app.t('scripts.refresh', 'Volver a escanear')}
             onclick={() => load()}
         >⟳</button>
     </div>
@@ -749,13 +600,13 @@
         <details class="types" data-testid="scripts-types" bind:open={typesOpen} ontoggle={onDetailsToggle}>
             <summary>
                 {app.t('scripts.fileTypes', 'Tipos de archivo')}
-                <span class="count">{(selected ?? []).length}/{FILTER_LEAVES.length}</span>
+                <span class="count">{(selected ?? []).length}/{fileTypes.length}</span>
             </summary>
             <div class="types-toolbar">
-                <button type="button" onclick={() => applyTypes(defaultFilterIds(data!.filters))}>
+                <button type="button" onclick={() => applyTypes(defaultTypes(data!.filters))}>
                     {app.t('scripts.typesDefaults', 'Scripts')}
                 </button>
-                <button type="button" onclick={() => applyTypes(FILTER_LEAVES.map((filter) => filter.id))}>
+                <button type="button" onclick={() => applyTypes(fileTypes.map((type) => type.id))}>
                     {app.t('scripts.typesAll', 'Todos')}
                 </button>
                 <button type="button" onclick={() => applyTypes([])}>
@@ -763,87 +614,46 @@
                 </button>
             </div>
             <div class="filter-groups">
-                {#each FILTER_GROUPS as group (group.id)}
-                    <section class="filter-group">
+                {#each data.filters as group (group.id)}
+                    <section class="filter-group" data-group={group.id}>
                         <div class="filter-group-header">
                             <button
                                 type="button"
                                 class="filter-group-name"
-                                title={filterGroupDescription(group)}
-                                onclick={() => toggleGroup(group)}
+                                title={groupSummary(group)}
+                                onclick={() => applyTypes(toggleGroup(selected ?? [], group))}
                             >
-                                <span>{filterGroupLabel(group)}</span>
-                                <small>{filterGroupDescription(group)}</small>
+                                <span>{group.label}</span>
+                                <small>{groupSummary(group)}</small>
                             </button>
                             <button
                                 type="button"
                                 class="filter-group-expand"
                                 title={app.t('scripts.typesSubtypes', 'Mostrar u ocultar los subtipos')}
-                                onclick={() => toggleFilterGroupOpen(group.id, FILTER_GROUPS.map((item) => item.id))}
+                                aria-expanded={openFilterGroups.includes(group.id)}
+                                onclick={() => toggleFilterGroupOpen(group.id)}
                             >
-                                {groupSelectedCount(group)}/{leavesOf(group).length}
+                                {groupSelectedCount(group)}/{group.types.length}
                                 {openFilterGroups.includes(group.id) ? '⌃' : '⌄'}
                             </button>
                         </div>
                         {#if openFilterGroups.includes(group.id)}
-                            {#if group.subgroups}
-                                <div class="filter-subgroups">
-                                    {#each group.subgroups as subgroup (subgroup.id)}
-                                        <section class="filter-subgroup">
-                                            <div class="filter-group-header">
-                                                <button
-                                                    type="button"
-                                                    class="filter-group-name"
-                                                    title={filterGroupDescription(subgroup)}
-                                                    onclick={() => toggleGroup(subgroup)}
-                                                >
-                                                    <span>{filterGroupLabel(subgroup)}</span>
-                                                    <small>{filterGroupDescription(subgroup)}</small>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="filter-group-expand"
-                                                    title={app.t('scripts.typesExtensions', 'Mostrar u ocultar extensiones')}
-                                                    onclick={() => toggleFilterGroupOpen(
-                                                        subgroup.id,
-                                                        group.subgroups?.map((item) => item.id) ?? [subgroup.id]
-                                                    )}
-                                                >
-                                                    {groupSelectedCount(subgroup)}/{leavesOf(subgroup).length}
-                                                    {openFilterGroups.includes(subgroup.id) ? '⌃' : '⌄'}
-                                                </button>
-                                            </div>
-                                            {#if openFilterGroups.includes(subgroup.id)}
-                                                <div class="types-options">
-                                                    {#each leavesOf(subgroup) as filter (filter.id)}
-                                                        <label title={filterTitle(filter)}>
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={(selected ?? []).includes(filter.id)}
-                                                                onchange={(event) => toggleType(filter.id, event.currentTarget.checked)}
-                                                            />
-                                                            <span>{filterLabel(filter)}</span>
-                                                        </label>
-                                                    {/each}
-                                                </div>
-                                            {/if}
-                                        </section>
-                                    {/each}
-                                </div>
-                            {:else}
-                                <div class="types-options">
-                                    {#each leavesOf(group) as filter (filter.id)}
-                                        <label title={filterTitle(filter)}>
-                                            <input
-                                                type="checkbox"
-                                                checked={(selected ?? []).includes(filter.id)}
-                                                onchange={(event) => toggleType(filter.id, event.currentTarget.checked)}
-                                            />
-                                            <span>{filterLabel(filter)}</span>
-                                        </label>
-                                    {/each}
-                                </div>
-                            {/if}
+                            <div class="types-options">
+                                {#each group.types as type (type.id)}
+                                    <label title={typeTitle(type)}>
+                                        <input
+                                            type="checkbox"
+                                            data-type={type.id}
+                                            checked={(selected ?? []).includes(type.id)}
+                                            onchange={(event) => applyTypes(toggleType(selected ?? [], type.id, event.currentTarget.checked))}
+                                        />
+                                        <span>{type.label}</span>
+                                        {#if type.extensions.length && !type.extensions.includes(type.label)}
+                                            <small>{type.extensions.join(' ')}</small>
+                                        {/if}
+                                    </label>
+                                {/each}
+                            </div>
                         {/if}
                     </section>
                 {/each}
@@ -852,9 +662,9 @@
     {/if}
 
     {#if mode === 'library' && ltoolsEnabled}
-        <details class="operations ltools-operations" data-testid="scripts-ltools" aria-label={app.t('scripts.ltools.title', 'Acciones fijadas de LTools')} ontoggle={onDetailsToggle}>
+        <details class="operations ltools-operations" data-testid="scripts-ltools" aria-label={app.t('scripts.ltools.title', 'Acciones de LTools')} ontoggle={onDetailsToggle}>
             <summary class="operations-title">
-                <span>{app.t('scripts.ltools.title', 'Acciones fijadas de LTools')}</span>
+                <span>{app.t('scripts.ltools.title', 'Acciones de LTools')}</span>
                 <small>{app.t('scripts.ltools.note', 'Las acciones se descubren desde el catálogo de LTools / WTools y se ejecutan en una shell visible.')}</small>
                 <span class="operations-chevron" aria-hidden="true"></span>
             </summary>
@@ -863,7 +673,7 @@
             {:else if ltools?.error}
                 <div class="ltools-empty ltools-error">
                     <span>{ltools.error}</span>
-                    <button type="button" onclick={() => void loadLToolsActions()}>{app.t('scripts.refresh', 'Reintentar')}</button>
+                    <button type="button" onclick={() => void loadLToolsActions()}>{app.t('scripts.refresh', 'Volver a escanear')}</button>
                     <button type="button" class="run-direct" data-testid="scripts-ltools-install" onclick={() => void installLTools()}>{app.t('scripts.ltools.get', 'Obtener LTools')}</button>
                 </div>
             {:else if !ltools?.available}
@@ -902,7 +712,7 @@
                         {ltoolsConfiguring ? app.t('common.close', 'Cerrar') : app.t('scripts.ltools.configure', 'Configurar…')}
                     </button>
                     <button type="button" onclick={() => void loadLToolsActions()} disabled={ltoolsLoading}>
-                        {app.t('scripts.refresh', 'Actualizar')}
+                        {app.t('scripts.refresh', 'Volver a escanear')}
                     </button>
                 </div>
                 {#if ltoolsConfiguring}
@@ -933,7 +743,7 @@
                             </label>
                         {/each}
                         {#if filteredLToolsActions.length === 0}
-                            <div class="ltools-picker-empty">{app.t('scripts.noFilterMatch', 'Ninguna acción coincide con el filtro.')}</div>
+                            <div class="ltools-picker-empty">{app.t('scripts.noFilterMatch', 'Nada coincide con «{query}».').replace('{query}', ltoolsQuery)}</div>
                         {/if}
                     </div>
                 {/if}
@@ -948,7 +758,7 @@
     {:else if pinned.length === 0 && visible.length === 0}
         <div class="empty">
             {#if query.trim() && (data?.scripts.length ?? 0) > 0}
-                {app.t('scripts.noFilterMatch', 'Ningún archivo coincide con «{query}».').replace('{query}', query)}
+                {app.t('scripts.noFilterMatch', 'Nada coincide con «{query}».').replace('{query}', query)}
             {:else if (selected ?? []).length === 0}
                 {app.t('scripts.noTypeSelected', 'Selecciona al menos un tipo de archivo.')}
             {:else if mode === 'library' && (data?.scripts.length ?? 0) === 0 && (data?.pinned.length ?? 0) === 0}
@@ -989,7 +799,7 @@
     <div class="item">
         <div class="item-row">
             <span class="name">
-                <span class="badge">{script.interpreter ?? script.ext.replace('.', '') ?? script.category}</span>
+                <span class="badge">{script.interpreter ?? script.ext.slice(1)}</span>
                 {script.name}
             </span>
             <div class="actions">
@@ -1022,7 +832,7 @@
                 <button
                     type="button"
                     class="icon"
-                    title={app.t('scripts.cd', 'Ir a su carpeta en la terminal')}
+                    title={app.t('scripts.cdTitle', 'Ir a la carpeta donde se encuentra este script')}
                     onclick={() => app.activeTabId && api.cdToScript(app.activeTabId, script.path)}
                 >cd</button>
                 {#if script.runnable}
@@ -1036,13 +846,18 @@
                             ? app.t('scripts.preparing', 'Preparando…')
                             : app.t('scripts.run', 'Ejecutar')}
                     </button>
-                {:else if script.openable}
-                    <!-- Abrir con la app del sistema puede fallar (sin programa
+                {/if}
+                {#if script.openable}
+                    <!-- Lo que se ejecuta con su propio programa también se abre
+                         con el del sistema (una base de datos, un cuaderno).
+                         Abrir con la app del sistema puede fallar (sin programa
                          asociado, sin gestor); el error se enseña en la cabecera
                          del panel en vez de perderse. -->
                     <button
                         type="button"
-                        class="run"
+                        class={script.runnable ? 'icon' : 'run'}
+                        title={app.t('scripts.open', 'Abrir')}
+                        aria-label={app.t('scripts.open', 'Abrir')}
                         onclick={async () => {
                             statusError = false;
                             const result = await api.openScript(script.path);
@@ -1054,7 +869,7 @@
                             }
                         }}
                     >
-                        {app.t('scripts.open', 'Abrir')}
+                        {script.runnable ? '↗' : app.t('scripts.open', 'Abrir')}
                     </button>
                 {/if}
             </div>
@@ -1104,7 +919,7 @@
         background: transparent;
         color: var(--muted);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         line-height: 1.2;
         overflow-wrap: anywhere;
         white-space: normal;
@@ -1161,7 +976,7 @@
         border-radius: 3px;
         background: var(--surface-alt);
         color: var(--text);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 600;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1173,7 +988,7 @@
         align-items: center;
         gap: 4px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .filter input {
@@ -1190,7 +1005,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .types {
@@ -1205,7 +1020,7 @@
         align-items: center;
         padding: 6px 8px;
         color: var(--text);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -1222,16 +1037,6 @@
 
     .filter-group {
         border-top: 1px solid var(--border);
-    }
-
-    .filter-subgroups {
-        margin-left: 8px;
-        border-left: 1px solid var(--border);
-    }
-
-    .filter-subgroup {
-        padding-left: 7px;
-        border-top: 1px dotted var(--border);
     }
 
     .filter-group-header {
@@ -1263,7 +1068,7 @@
     }
 
     .filter-group-name span {
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 700;
     }
 
@@ -1271,7 +1076,7 @@
         overflow: hidden;
         max-width: 100%;
         color: var(--muted);
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 400;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1287,7 +1092,7 @@
         flex: 0 0 auto;
         padding: 3px 6px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .types-options {
@@ -1303,13 +1108,22 @@
         gap: 6px;
         min-width: 0;
         min-height: 18px;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
     .types-options input {
         flex: 0 0 auto;
         margin: 0;
+    }
+
+    .types-options small {
+        overflow: hidden;
+        min-width: 0;
+        color: var(--muted);
+        font-size: calc(11px * var(--letters, 1));
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .operations {
@@ -1327,7 +1141,7 @@
         padding: 7px 8px;
         border-bottom: 1px solid var(--border);
         color: var(--text);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 700;
         cursor: pointer;
         list-style: none;
@@ -1358,7 +1172,7 @@
         overflow: hidden;
         min-width: 0;
         color: var(--muted);
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 400;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1372,7 +1186,7 @@
         gap: 6px;
         padding: 5px 8px;
         color: var(--muted);
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .ltools-actions {
@@ -1390,7 +1204,7 @@
         gap: 8px;
         padding: 8px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .ltools-empty span {
@@ -1416,7 +1230,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -1453,14 +1267,14 @@
     .ltools-picker-toolbar span {
         flex: 0 0 auto;
         color: var(--muted);
-        font-size: 8px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .ltools-picker-empty {
         grid-column: 1 / -1;
         padding: 8px;
         color: var(--muted);
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .ltools-action {
@@ -1500,12 +1314,12 @@
 
     .ltools-action strong {
         color: var(--text);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .ltools-action small {
         color: var(--muted);
-        font-size: 8px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .ltools-action.unavailable {
@@ -1546,7 +1360,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 9px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -1569,7 +1383,7 @@
         padding: 7px 8px;
         background: var(--surface-alt);
         color: var(--accent);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         font-weight: 600;
         cursor: pointer;
     }
@@ -1583,8 +1397,8 @@
         padding: 0 6px;
         border-radius: 8px;
         background: var(--surface-hover);
-        color: var(--muted);
-        font-size: 10px;
+        color: var(--text);
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .item {
@@ -1613,7 +1427,7 @@
         flex: 1 1 auto;
         min-width: 150px;
         color: var(--text);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         overflow-wrap: anywhere;
     }
 
@@ -1622,8 +1436,8 @@
         padding: 0 5px;
         border-radius: 3px;
         background: var(--accent-soft);
-        color: var(--accent);
-        font-size: 9px;
+        color: var(--accent-on-soft);
+        font-size: calc(11px * var(--letters, 1));
         text-transform: uppercase;
     }
 
@@ -1652,7 +1466,7 @@
         background: var(--surface-alt);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -1685,12 +1499,12 @@
 
     .hint {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .empty {
         padding: 10px 8px;
         color: var(--muted);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
     }
 </style>

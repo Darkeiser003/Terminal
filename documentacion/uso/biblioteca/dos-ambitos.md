@@ -9,7 +9,7 @@ Dos ámbitos:
 - **Biblioteca**: carpeta persistente elegida por el usuario. Las acciones de
   sistema de LTools aparecen en su apartado independiente y no se mezclan con
   los archivos personales.
-- **Aquí**: directorio actual de la pestaña y hasta tres niveles de
+- **Ruta actual**: directorio actual de la pestaña y hasta tres niveles de
   subdirectorios por defecto, configurable entre 0 y 10. **No** crea alias ni
   modifica la shell.
 

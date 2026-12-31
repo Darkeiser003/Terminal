@@ -27,7 +27,7 @@
 > (apagado de fábrica) se hace sola al arrancar cada
 > `regenerableAutoCleanDays` días, con las partes que marcan sus ajustes.
 
-*Rust · 255 líneas*
+*Rust · 274 líneas*
 
 ## Comandos IPC
 
@@ -60,8 +60,9 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Lo que garantizan sus pruebas
 
-3 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+4 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - La limpieza automatica espera sus dias
+- Cada casilla de la limpieza automatica es la de su parte
 - La deteccion y el registro son archivos concretos
 - Borrar dice lo liberado

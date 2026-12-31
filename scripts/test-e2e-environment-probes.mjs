@@ -72,6 +72,10 @@ assert.match(
 );
 assert.match(smokeSource, /wsl-distro-selector-coverage/,
     'el E2E Windows informa y valida las distribuciones WSL instaladas');
+assert.match(smokeSource, /wslDistroIds\.filter\(\(id\) => !onlyIds\.length \|\| requestedWslIds\.includes\(id\)\)\.every/,
+    'una matriz con lista pedida responde de sus distros, no de todas las instaladas');
+assert.match(smokeSource, /async function assertCurrentLog\(\)[\s\S]*?event\.passed === false[\s\S]*?if \(failed\.length\) throw/,
+    'ninguna pasada queda en verde con una comprobación suya en rojo');
 assert.match(smokeSource, /async function dispatchTerminalWheel\(cell, deltaY, repeat = 1\)[\s\S]*?findAllWithin\(cell, '\.xterm-viewport'\)/,
     'el scroll vertical se origina en el viewport que escucha la rueda de xterm');
 assert.match(smokeSource, /new WheelEvent\('wheel',[\s\S]*?deltaMode: WheelEvent\.DOM_DELTA_PIXEL/,

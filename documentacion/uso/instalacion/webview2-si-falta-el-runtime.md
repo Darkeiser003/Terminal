@@ -22,7 +22,7 @@ comprueba si el runtime está instalado. Si falta:
    falta) ofrece reintentar la descarga, elegir un instalador del disco, abrir
    la página de Microsoft o salir.
 
-Ajustes › Privacidad y red › «Si falta WebView2» decide qué hace el arranque:
+Ajustes › Integración › «Si falta WebView2» decide qué hace el arranque:
 **preguntar** (de fábrica: el diálogo, antes de descargar nada),
 **descargar sin preguntar** o **no descargar nunca** (solo un instalador
 local; si no hay, el diálogo sin la opción de descarga). La misma lógica se

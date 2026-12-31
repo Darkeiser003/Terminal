@@ -15,14 +15,14 @@
 >   los atajos más útiles.
 > - La avanzada (04-12, Romen: «un tutorial avanzado, opcional, que explique
 >   con mucho más detalle comandos, usos, ajustes, apps») se abre desde el
->   último paso de la básica, Ajustes › General o la paleta. Enseña las
+>   último paso de la básica, Ajustes › Aplicación o la paleta. Enseña las
 >   órdenes internas para copiarlas y ofrece abrir cada herramienta.
 >
 > Los textos llevan los atajos como `{shortcutNewTab}`: se rellenan con los
 > que tiene el usuario (`fillShortcuts`), así que si los cambia la guía
 > enseña los suyos.
 
-*TypeScript · 258 líneas*
+*TypeScript · 269 líneas*
 
 ## Lo que expone
 
@@ -33,9 +33,9 @@
 | `FirstStep` | interfaz | — |
 | `FIRST_STEPS` | constante | — |
 | `ADVANCED_STEPS` | constante | — |
-| `guideSteps` | función | Los pasos de cada guía. |
+| `guideSteps` | función | Los pasos de cada guía. `askWindows`: queda por preguntar qué hacer con Windows. |
 | `stepKey` | función | Clave de catálogo del título o el texto de un paso. |
-| `fillShortcuts` | función | `{shortcutNewTab}` → el atajo que tiene el usuario, ya formateado (`Ctrl+Shift+T`). Si lo dejó vacío, `missing` («sin atajo»). Lo que no es un atajo se queda como está. |
+| `fillShortcuts` | función | `{shortcutNewTab}` → el atajo que tiene el usuario, ya formateado (`Ctrl+Shift+T`). Si lo dejó vacío, `missing` («sin atajo»), y si iba solo entre paréntesis se van con él. Lo que no es un atajo se queda como está. |
 | `shortcutPlaceholders` | función | Los atajos que nombra un texto (`{shortcutNewTab}` → `shortcutNewTab`). |
 | `FIRST_STEPS_OPEN_EVENT` | constante | Evento de ventana que abre una guía (Ajustes y la paleta); `detail.guide` dice cuál, la básica si no dice nada. |
 | `shouldAutoShowFirstSteps` | función | Si la guía debe salir sola al arrancar. En las E2E no, salvo en la del primer arranque (`e2eFirstSteps`), que comprueba justo eso. |
@@ -43,7 +43,9 @@
 
 ## Relaciones
 
-**Lo usan:** [`scripts/test-frontend-logic.mjs`](../../scripts/test-frontend-logic.mjs.md), [`src/App.svelte`](../App.svelte.md), [`src/components/FirstSteps.svelte`](../components/FirstSteps.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md)
+**Usa:** [`src/lib/settings-tabs.ts`](settings-tabs.ts.md)
+
+**Lo usan:** [`scripts/test-frontend-logic.mjs`](../../scripts/test-frontend-logic.mjs.md), [`src/App.svelte`](../App.svelte.md), [`src/components/FirstSteps.svelte`](../components/FirstSteps.svelte.md), [`src/components/SettingsPanel.svelte`](../components/SettingsPanel.svelte.md), [`src/lib/appState.svelte.ts`](appState.svelte.ts.md)
 
 ## Textos traducidos
 

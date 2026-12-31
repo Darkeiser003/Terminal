@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Sincroniza metadatos entre manifiestos.
 
-*JavaScript (Node) · 172 líneas · lo ejecuta `npm run metadata:sync`, `npm run check:metadata`*
+*JavaScript (Node) · 173 líneas · lo ejecuta `npm run metadata:sync`, `npm run check:metadata`*
 
 ## Funciones
 
@@ -12,3 +12,7 @@
 |---|---|---|
 | `readJson` | función | — |
 | `writeJson` | función | — |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/write-source.mjs`](lib/write-source.mjs.md)

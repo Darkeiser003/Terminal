@@ -20,7 +20,7 @@
 > que deja en disco cada modelo descargado (`ollama list` necesita el
 > servidor en marcha y tardaría o fallaría durante el arranque).
 
-*Rust · 484 líneas*
+*Rust · 496 líneas*
 
 ## Lo que expone
 
@@ -40,9 +40,9 @@
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/environments/languages.rs`](languages.rs.md), [`src-tauri/src/environments/mod.rs`](mod.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/environments/languages.rs`](languages.rs.md), [`src-tauri/src/environments/mod.rs`](mod.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/config/toolchain_store.rs`](../config/toolchain_store.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md)
+**Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/config/toolchain_store.rs`](../config/toolchain_store.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md)
 
 ## Lo que garantizan sus pruebas
 
@@ -53,3 +53,13 @@
 - El catalogo de modelos es coherente y explica los requisitos
 - Un modelo descargado se reconoce por su manifiesto
 - Los manifiestos dan el nombre que acepta ollama run
+
+## Textos traducidos
+
+Usa 1 claves del catálogo (`src-tauri/locales/*.json`).
+
+<details><summary>Ver las claves</summary>
+
+`ai.requirements`
+
+</details>

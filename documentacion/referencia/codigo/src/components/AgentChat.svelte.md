@@ -2,7 +2,7 @@
 
 [Documentación](../../../../README.md) › [Referencia del código](../../README.md) › `src/components/AgentChat.svelte`
 
-**Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Un chat con los agentes de IA (`:chat`, paleta, atajo `shortcutToggleAgentChat`, botón ✦ de la fila de pestañas). Va dentro de `AgentChats.svelte`, uno por pestaña de chat (`embedded`: sin borde, ancho ni cierre propios; `active`: el que se ve; `onstatus`: le dice al contenedor si trabaja y con qué agente). Se ve a la derecha si `agentChatVisible` y `agentChat` están activos. **Cada pregunta:** va al backend con `agentChatAsk`, con el modelo, la intensidad, el modo de permisos y el modo rápido elegidos para ese agente (se recuerdan por agente; los modos que editan siguen `agentChatCanEdit` y «Omitir permisos», `agentChatAllowBypass`), los adjuntos de texto (`agentChatReadAttachment`, hasta 5), la conversación anterior si `agentChatRemember` y, si se marca, la última orden y su salida (`TerminalControls.lastCommandContext`); la monta `buildChatPrompt` y el mensaje enseña qué se mandó. **La respuesta:** llega a trozos (`agent-chat-data`/`agent-chat-done`), sin colores ANSI, con Markdown sencillo (títulos, listas, citas, negrita, cursiva y código, sin HTML) y los bloques de código con su lenguaje. **Qué permite:** «Insertar» escribe un bloque de una línea con `insertLine`, SIN Intro, y solo sobre un prompt vacío; «Copiar» lo copia; copiar la respuesta entera, repetir la pregunta, «Nueva conversación» y sugerencias para empezar. Nunca ejecuta nada.
+**Qué es** (del [mapa del código](../../../../arquitectura/mapa-del-codigo/README.md)): Un chat con los agentes de IA (`:chat`, paleta, atajo `shortcutToggleAgentChat`, botón ✦ de la fila de pestañas). Va dentro de `AgentChats.svelte`, uno por pestaña de chat (`embedded`: sin borde, ancho ni cierre propios; `active`: el que se ve; `onstatus`: le dice al contenedor si trabaja y con qué agente). Se ve a la derecha si `agentChatVisible` y `agentChat` están activos. **Cada pregunta:** va al backend con `agentChatAsk`, con el modelo, la intensidad, el modo de permisos y el modo rápido elegidos para ese agente (se recuerdan por agente; los modos que editan siguen `agentChatCanEdit` y «Acceso completo», `agentChatAllowBypass`), los adjuntos de texto (`agentChatReadAttachment`, hasta 5), la conversación anterior si `agentChatRemember` y, si se marca, la última orden y su salida (`TerminalControls.lastCommandContext`); la monta `buildChatPrompt` y el mensaje enseña qué se mandó. **La respuesta:** llega a trozos (`agent-chat-data`/`agent-chat-done`), sin colores ANSI, con Markdown sencillo (títulos, listas, citas, negrita, cursiva y código, sin HTML) y los bloques de código con su lenguaje. **Qué permite:** «Insertar» escribe un bloque de una línea con `insertLine`, SIN Intro, y solo sobre un prompt vacío; «Copiar» lo copia; copiar la respuesta entera, repetir la pregunta, «Nueva conversación» y sugerencias para empezar. Nunca ejecuta nada.
 
 **Lo que dice el propio archivo:**
 
@@ -32,7 +32,7 @@
 > pestaña:» que no se entendía); «Otro…» solo si la lista del agente
 > puede estar incompleta.
 
-*Svelte 5 · 2093 líneas*
+*Svelte 5 · 2133 líneas*
 
 ## Lo que expone
 
@@ -48,7 +48,7 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`agentChatAdvisorSend`, `agentChatAllowBypass`, `agentChatAutoTitle`, `agentChatCanEdit`, `agentChatHistory`, `agentChatNativeSessions`, `agentChatRemember`, `agentChatShowResumed`
+`agentChatAdvisorSend`, `agentChatAllowBypass`, `agentChatAutoTitle`, `agentChatCanEdit`, `agentChatHistory`, `agentChatMaxAttachments`, `agentChatNativeSessions`, `agentChatRemember`, `agentChatShowResumed`
 
 ## Relaciones
 

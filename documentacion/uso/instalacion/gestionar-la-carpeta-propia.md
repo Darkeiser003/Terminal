@@ -4,7 +4,7 @@
 
 ## 6. Gestionar la carpeta propia
 
-Se abre en Ajustes → Comportamiento → «Gestionar la carpeta propia…» (vista
+Se abre en Ajustes → General → «Gestionar la carpeta propia…» (vista
 propia `StorePanel.svelte`). Desde ahí se decide dónde va cada categoría, se
 apaga lo que no se quiera centralizar, se trae lo que ya estaba instalado
 fuera y se exporta la lista para repetirla en otro equipo.
@@ -31,7 +31,10 @@ sitio de siempre.
 `config::store_adopt` busca lo que tienes fuera
 de la carpeta propia (cachés, herramientas, toolchains, configuración de los
 REPL, el perfil de Clink y los programas de «Aplicaciones instaladas» en
-Program Files o `%LOCALAPPDATA%\Programs`) y enseña su espacio y qué se haría.
+Program Files o `%LOCALAPPDATA%\Programs`, y desde el 21-12 GHCup y su Cabal,
+que no se registran ahí: `<GHCUP_INSTALL_BASE_PREFIX>\ghcup` y `CABAL_DIR`, de
+fábrica `C:\ghcup` y `C:\cabal`, que van a `programas\Haskell.GHCup\ghcup` y
+`…\cabal`, donde los instala ya la acción de GHCup) y enseña su espacio y qué se haría.
 Al traerlo, primero **copia** sin tocar el original y comprueba que cada
 archivo está en la copia; después la variable apunta a la copia (la entrada
 queda «traída» en `store-journal.json` y se reubica aunque ya existiera) o,
@@ -96,7 +99,7 @@ de modelos del selector la lee también. Los modelos que ya tienes no se tocan.
 
 ### 6.6 «Entornos y descargas» en Ajustes
 
-Ajustes → Comportamiento → «Entornos y descargas» tiene el interruptor general,
+Ajustes → General → «Entornos y descargas» tiene el interruptor general,
 uno por categoría (con lo que cambia cada una), la carpeta, el tamaño de cada
 entrada y dónde está: con su categoría apagada (o el interruptor general
 apagado) cada entrada sigue apareciendo con la **ubicación de siempre** de la
@@ -174,7 +177,7 @@ o el texto la hacen más alta (`src/lib/floating-tip.ts`).
 | Datos de la interfaz (WebView2/WebKitGTK) | Caché y almacenamiento del motor de la interfaz | Sí, con la app cerrada |
 | Temporales de sesión (`%TEMP%\wterminal`) | Scripts de inicio y banners, una carpeta por proceso | Sí; WTerminal borra al arrancar las de procesos que ya no existen |
 | Proyectos | Tus repositorios clonados | No: es tu trabajo |
-| Componentes del portable (`runtime`) | ConPTY que extrae el portable de un solo archivo | Sí, con la app cerrada; se vuelve a extraer |
+| Componentes del portable (`runtime`) | ConPTY que extrae el `.exe` único (`-SingleFile`) | Sí, con la app cerrada; se vuelve a extraer |
 | Perfil de Clink | Historial y ajustes de Clink en cmd | Sí, pero pierdes el historial de cmd |
 | Cachés centralizadas (npm, pip, Go…) | Descargas de cada gestor | Sí, «Vaciar cachés» |
 | Descargas del panel (`entornos\descargas`) | Archivos que bajan las acciones antes de instalar | Sí |

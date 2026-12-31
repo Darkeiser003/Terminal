@@ -8,7 +8,7 @@
 |---|---|
 | Entorno | Lo que se puede abrir en una pestaña: una shell (cmd, PowerShell, Git Bash), una distro de WSL, un contenedor Docker, un dispositivo Android, un REPL o una IA de la terminal. El selector los agrupa. |
 | Rejilla o vista dividida | De 1 a 4 terminales visibles a la vez (`:panes`), sin cerrar las pestañas que no se ven. |
-| Orden interna | Una línea que empieza por `:` (`:theme`, `:set`, `:keys`…). La procesa WTerminal y no llega a la shell. |
+| Orden interna | Una línea que empieza por `:` (`:style`, `:set`, `:keys`…). La procesa WTerminal y no llega a la shell. |
 | Alias compartidos | Los mismos nombres en todas las shells (`install`, `ll`, `clear`, `sysinfo`…): cambia solo la orden real que ejecutan. |
 | Carpeta propia (`toolchainStoreDir`) | Donde WTerminal instala lenguajes y herramientas, con las variables que necesitan (`PYTHONUSERBASE`, `GOPATH`, `CARGO_HOME`…). |
 | Acción | Cada botón de Entorno y dependencias (instalar, actualizar, desinstalar, reparar). Se ejecuta a la vista, en una pestaña, con su código de salida real. |

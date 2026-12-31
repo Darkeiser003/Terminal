@@ -515,6 +515,8 @@ mod tests {
             rejected("file://10.0.0.5/c$/secreto"),
             LinkRejection::RemoteFile
         );
+        // En Linux `//servidor/recurso` es una carpeta local como otra.
+        #[cfg(windows)]
         assert_eq!(
             rejected("file:////servidor/recurso"),
             LinkRejection::NotLocalPath

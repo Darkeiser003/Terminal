@@ -10,6 +10,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { messageTranslator, translateMessages } from './localization';
 import { openPath } from '@tauri-apps/plugin-opener';
 import { open, save } from '@tauri-apps/plugin-dialog';
 
@@ -68,6 +69,8 @@ import type {
     OpenDirectoryResult,
     PinResult,
     PackageUpdateStatus,
+    PackageUpdateSourceInfo,
+    ProjectUpdates,
     PathIntegrationStatus,
     ToolchainStoreLocation,
     ToolchainStoreStatus,
@@ -75,8 +78,12 @@ import type {
     StoreImportResult,
     ShellAssistStatus,
     PreferencesPayload,
+    Skin,
+    SkinEntry,
     Preferences,
+    ProfileProgramsOutcome,
     ProfileStatus,
+    ProfileSummary,
     ProfileTransferResult,
     DesktopIntegrationStatus,
     PluginInfo,
@@ -90,11 +97,14 @@ import type {
     ScriptsPanel,
     SemanticZoneEvent,
     TabClosedEvent,
-    TabIdEvent,
+    ShownTab,
+    RestoringTabs,
+    ClearEvent,
     TabList,
     TabSummary,
     TerminalLinkResult,
     AiKeyOffer,
+    WslVirtualizationNotice,
     AiKeySaveResult,
     AgentChatAgent, AgentChatAttachment, AgentChatFailureHelp, AgentChatModels,
     AiKeyStored,
@@ -143,6 +153,28 @@ if (typeof window !== 'undefined') {
     (window as unknown as { __wtPendingIpc?: typeof pendingIpcCalls }).__wtPendingIpc = pendingIpcCalls;
 }
 
+let messageLanguage = 'es';
+let toEnglish: ((text: string) => string) | null = null;
+/** Las frases se cargan aparte: una respuesta que llega antes las espera. */
+let phrasesReady: Promise<void> = Promise.resolve();
+
+/** El idioma de los mensajes que redacta Rust. Hay español e inglés: los demás
+ * idiomas leen el inglés, como en Entorno y dependencias. */
+export function setMessageLanguage(language: string): void {
+    messageLanguage = language;
+    if (language === 'es' || toEnglish) return;
+    phrasesReady = import('../../src-tauri/locales/messages/en.json')
+        .then((phrases) => { toEnglish = messageTranslator(phrases.default); })
+        .catch((cause) => console.error('[api] mensajes sin traducir', cause));
+}
+
+const localized = <T>(value: T, field?: string): T =>
+    (messageLanguage === 'es' || !toEnglish ? value : translateMessages(value, toEnglish, field));
+
+/** Un texto de la app en un campo que también trae contenido de otros (el título
+ * y el estado de las filas de GitHub): lo pide quien sabe que es nuestro. */
+export const shownMessage = (text: string): string => localized(text, 'message');
+
 /** Puente común para medir el tiempo real de cada operación IPC relevante.
  * Las tres rutas de alta frecuencia se dejan fuera para no convertir cada
  * tecla y cada píxel de resize en una línea de log. El resto queda segmentado
@@ -164,7 +196,8 @@ async function invokeLogged<T>(command: string, args?: InvokeArgs): Promise<T> {
             status: 'ok',
             details: { command },
         });
-        return value;
+        await phrasesReady;
+        return localized(value);
     } catch (cause) {
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
         void recordPerformance({
@@ -174,7 +207,8 @@ async function invokeLogged<T>(command: string, args?: InvokeArgs): Promise<T> {
             status: 'error',
             details: { command, error: String(cause).slice(0, 300) },
         });
-        throw cause;
+        await phrasesReady;
+        throw localized(cause, 'error');
     } finally {
         pendingIpc.delete(ipcId);
     }
@@ -184,11 +218,21 @@ async function invokeLogged<T>(command: string, args?: InvokeArgs): Promise<T> {
 
 export const listTabs = () => invokeLogged<TabList>('tabs_list');
 
-export const createTab = (envId?: string, paneCount?: number) =>
+export const createTab = (envId?: string, paneCount?: number, cwd?: string | null) =>
     invokeLogged<TabSummary | null>('tabs_create', {
         envId: envId ?? null,
         paneCount: paneCount ?? null,
+        cwd: cwd ?? null,
     });
+
+/** Las pestañas que hay, para recuperarlas al volver a abrir. */
+export const rememberTabs = (tabs: ShownTab[]) => invokeLogged<void>('tabs_remember', { tabs });
+/** Las de la última vez que faltan por abrir; solo la primera llamada. */
+export const restoringTabs = () => invokeLogged<RestoringTabs | null>('tabs_restoring');
+/** Empieza o termina una orden: al cerrar la ventana se pregunta. */
+export const tabRunning = (tabId: string, running: boolean) => invokeLogged<void>('tabs_running', { tabId, running });
+/** Windows dice que hay un lector de pantalla en marcha. */
+export const screenReaderActive = () => invokeLogged<boolean>('screen_reader_active');
 
 export const closeTab = (tabId: string) => invokeLogged<void>('tabs_close', { tabId });
 
@@ -264,7 +308,7 @@ function inProfilesDir(dir: string, name: string): string {
     return dir.endsWith(separator) ? `${dir}${name}` : `${dir}${separator}${name}`;
 }
 
-export async function exportProfile(platform = 'linux'): Promise<ProfileTransferResult | null> {
+export async function exportProfile(platform = 'linux', parts?: string[]): Promise<ProfileTransferResult | null> {
     const windows = platform === 'windows';
     const extension = windows ? 'ps1' : 'sh';
     const name = windows ? 'WTerminal-Perfil.ps1' : 'LTerminal-Perfil.sh';
@@ -272,14 +316,33 @@ export async function exportProfile(platform = 'linux'): Promise<ProfileTransfer
     // los busca y la que el desinstalador conserva.
     const dir = (await profileStatus().catch(() => null))?.dir ?? '';
     const path = await save({ defaultPath: inProfilesDir(dir, name), filters: [{ name: 'Script de perfil', extensions: [extension, 'winslim-profile', 'lterminal-profile'] }] });
-    return path ? invokeLogged<ProfileTransferResult>('profile_export', { path }) : null;
+    return path ? invokeLogged<ProfileTransferResult>('profile_export', { path, parts: parts ?? null }) : null;
 }
 
-export async function importProfile(): Promise<ProfileTransferResult | null> {
+/** Elige un perfil para importarlo (el diálogo abre en su carpeta). */
+export async function pickProfile(): Promise<string | null> {
     const dir = (await profileStatus().catch(() => null))?.dir ?? '';
     const path = await open({ multiple: false, directory: false, defaultPath: dir || undefined, filters: [{ name: 'Perfil portable o script', extensions: ['wterminal-profile', 'winslim-profile', 'lterminal-profile', 'sh', 'ps1'] }] });
-    return typeof path === 'string' ? invokeLogged<ProfileTransferResult>('profile_import', { path }) : null;
+    return typeof path === 'string' ? path : null;
 }
+
+/** Qué trae un perfil, sin restaurar nada (20-12). */
+export const inspectProfile = (path: string) => invokeLogged<ProfileSummary>('profile_inspect', { path });
+
+/** Restaura las partes elegidas de un perfil (todas las que trae si no se dicen). */
+export const importProfile = (path: string, parts?: string[]) =>
+    invokeLogged<ProfileTransferResult>('profile_import', { path, parts: parts ?? null });
+
+/** Los programas de un perfil importado por su script (`--import-profile`),
+ *  pendientes de ofrecer: `[ruta del perfil, programas]`, o null. */
+export const profilePending = () => invokeLogged<[string, ProfileProgramsOutcome] | null>('profile_pending');
+/** Olvida los programas pendientes (al cerrar su lista). */
+export const profilePendingClear = () => invokeLogged<void>('profile_pending_clear');
+/** Lo que le queda a la cola del instalador, para seguir si se cierra a medias. */
+export const profilePendingKeep = (ids: string[]) => invokeLogged<void>('profile_pending_keep', { ids });
+/** Qué falta aquí de los programas de un perfil (otra vez, tras la comprobación de Dependencias). */
+export const profileMissingPrograms = (ids: string[]) =>
+    invokeLogged<ProfileProgramsOutcome>('profile_missing_programs', { ids });
 
 /** Devuelve la ruta elegida, o null si se cancela el diálogo. La ruta la decide
  *  el backend con el diálogo nativo: por IPC solo viaja el texto. */
@@ -299,10 +362,20 @@ export async function installPlugin(): Promise<PluginInfo[] | null> {
     return typeof path === 'string' ? invokeLogged<PluginInfo[]>('plugins_install', { manifestPath: path }) : null;
 }
 export const removePlugin = (id: string) => invokeLogged<PluginInfo[]>('plugins_remove', { id });
+/** Instala el archivo elegido y devuelve su id con la lista nueva, o null si se cancela. */
+export async function installSkin(): Promise<[string, SkinEntry[]] | null> {
+    const path = await open({ multiple: false, directory: false, filters: [{ name: 'WTerminal', extensions: ['wterminal-theme'] }] });
+    return typeof path === 'string' ? invokeLogged<[string, SkinEntry[]]>('skins_install', { path }) : null;
+}
+/** Guarda el tema del editor; `replace`, si ya estaba guardado. */
+export const saveSkin = (skin: Skin, replace: boolean) => invokeLogged<[string, SkinEntry[]]>('skins_save', { skin, replace });
+export const removeSkin = (id: string) => invokeLogged<SkinEntry[]>('skins_remove', { id });
+export const exportSkin = (id: string) => invokeLogged<string | null>('skins_export', { id });
 export const getWindowsIntegration = () =>
     invokeLogged<WindowsIntegrationStatus>('windows_integration_status');
-export const setWindowsIntegration = (enabled: boolean) =>
-    invokeLogged<WindowsIntegrationStatus>('windows_integration_set', { enabled });
+/** Los menús, las extensiones y la terminal predeterminada, como de fábrica. */
+export const resetWindowsIntegration = () =>
+    invokeLogged<WindowsIntegrationStatus>('windows_integration_reset');
 /** «Abrir con LTerminal» en el gestor de archivos de Linux (17-11). */
 export const getDesktopIntegration = () =>
     invokeLogged<DesktopIntegrationStatus>('desktop_integration_status');
@@ -322,13 +395,16 @@ export const readBannerImage = (path: string) => invokeLogged<string>('banner_im
 /** Pone o quita la marca de compatibilidad RUNASADMIN de este ejecutable. */
 export const setRunAsAdminFlag = (enabled: boolean) =>
     invokeLogged<WindowsIntegrationStatus>('windows_run_as_admin_set', { enabled });
-/** Un elemento de la integración con Windows (11-12): `admin-menu`, `search`
+/** Un elemento de la integración con Windows (11-12): `menus`, `any-file`, `admin-menu`, `search`
  *  o `assoc.<ext>.<run|open|default>`. Lo mismo que `wterminal integration set`. */
 export const setWindowsIntegrationItem = (item: string, enabled: boolean) =>
     invokeLogged<WindowsIntegrationStatus>('windows_integration_item_set', { item, enabled });
 /** Abre el ajuste de Windows de la terminal predeterminada. */
 export const openDefaultTerminalSettings = () =>
     invokeLogged<void>('windows_default_terminal_settings');
+/** Abre la página de WTerminal en Aplicaciones predeterminadas de Windows:
+ *  ahí se elige para cada extensión. */
+export const openDefaultAppsSettings = () => invokeLogged<void>('windows_default_apps_settings');
 /** WTerminal como terminal predeterminada de Windows (15-12): el estado. */
 export const defaultTerminalStatus = () =>
     invokeLogged<DefaultTerminalHandoff>('windows_default_terminal_status');
@@ -374,6 +450,9 @@ export const openTerminalLink = (url: string) =>
     invokeLogged<TerminalLinkResult>('terminal_open_link', { url });
 /** Una IA acabó al abrirse: si su última salida pide la clave de API y esta
  *  IA se usa con una, qué variable es (nunca devuelve la clave). */
+/** Al abrir una pestaña de WSL: ¿algo impide virtualizar? (21-12). */
+export const wslVirtualizationCheck = (distro: string) =>
+    invokeLogged<WslVirtualizationNotice | null>('wsl_virtualization_check', { distro });
 export const aiKeyOffer = (envId: string, output: string) =>
     invokeLogged<AiKeyOffer | null>('ai_key_offer', { envId, output });
 /** Guarda la clave cifrada para este usuario (DPAPI). `invokeLogged` no
@@ -826,11 +905,44 @@ export const runInstallAction = async (tabId: string, actionId: string): Promise
     if (!result.ok && result.needsAdmin) {
         window.dispatchEvent(new CustomEvent(ADMIN_NEEDED_EVENT, { detail: { actionId, error: result.error ?? '' } }));
     }
+    // Lanzada: al terminar en su pestaña se repite la detección (20-12). Lo
+    // escucha App, sea cual sea el panel que la lanzó.
+    if (result.ok) {
+        window.dispatchEvent(new CustomEvent(INSTALL_STARTED_EVENT, { detail: { tabId: result.tabId ?? tabId, actionId: result.actionId ?? actionId } }));
+    }
     return result;
 };
 
+/** Lanza un elemento de la cola de instalaciones en su pestaña (`tabId`) o,
+ *  sin ella, en una nueva y reservada. */
+export const runQueuedInstall = async (tabId: string | null, actionId: string): Promise<InstallRunResult> => {
+    const result = await invokeLogged<InstallRunResult>('install_queue_run', { tabId, actionId });
+    if (result.ok && result.tabId) {
+        window.dispatchEvent(new CustomEvent(INSTALL_STARTED_EVENT, { detail: { tabId: result.tabId, actionId } }));
+    }
+    return result;
+};
+/** La cola acabó: en su pestaña ya se puede escribir. */
+export const cutInstallQueue = (tabId: string) => invokeLogged<void>('install_queue_cut', { tabId });
+export const releaseInstallQueue = (tabId: string) => invokeLogged<void>('install_queue_release', { tabId });
+/** Se pidió cerrar la ventana con la cola en marcha: el usuario decide. */
+export const onInstallQueueClose = (callback: () => void): Promise<UnlistenFn> => listen('install-queue-close', callback);
+/** Lo mismo, con órdenes en marcha en alguna pestaña (`closeWarning`). */
+export const onRunningCommandsClose = (callback: () => void): Promise<UnlistenFn> => listen('running-commands-close', callback);
+export const closeWindow = () => getCurrentWindow().close();
+/** No se cierra: la próxima vez se vuelve a preguntar. */
+export const keepInstallQueueOpen = () => invokeLogged<void>('install_queue_keep_open');
+
 /** Evento de ventana: una acción necesita administrador (`InstallRunResult.needsAdmin`). */
 export const ADMIN_NEEDED_EVENT = 'wterminal-admin-needed';
+/** Evento de ventana: se escribió una acción de instalación en una pestaña. */
+export const INSTALL_STARTED_EVENT = 'wterminal-install-started';
+/** Evento de ventana: terminó en su pestaña una acción lanzada desde la app
+ *  (`detail: { tabId, actionId, exitCode }`), se vuelva a detectar o no (20-12).
+ *  La usa la cola de instalaciones para lanzar la siguiente. */
+export const INSTALL_FINISHED_EVENT = 'wterminal-install-finished';
+/** Evento de ventana: terminó una instalación y se volvió a detectar. */
+export const INSTALL_REDETECTED_EVENT = 'wterminal-install-redetected';
 
 /** Lee el catálogo ltools-actions-v1 del CLI instalado, sin instalar ni
  * ejecutar nada. Si no existe, devuelve `available: false`. */
@@ -853,9 +965,23 @@ export const checkForUpdate = () => invokeLogged<UpdateStatus>('update_check');
 export const checkForUpdateOnStartup = () =>
     invokeLogged<UpdateStatus>('update_check_on_startup');
 
-/** Busca actualizaciones de aplicaciones con el gestor nativo, sin instalarlas. */
+/** Releases nuevas de los proyectos descargados y commits nuevos de los
+ *  clonados, sin descargar nada (21-12). */
+export const checkProjectUpdatesOnStartup = () =>
+    invokeLogged<ProjectUpdates>('projects_updates_check');
+
+/** Baja los adjuntos emparejados de la release nueva de un proyecto vigilado. */
+export const downloadProjectUpdate = (tabId: string, fullName: string) =>
+    invokeLogged<DownloadResult>('projects_updates_download', { tabId, fullName });
+
+/** Busca actualizaciones de programas en todos los orígenes, sin instalarlas. */
 export const checkPackageUpdatesOnStartup = () =>
     invokeLogged<PackageUpdateStatus>('package_updates_check');
+
+/** Los orígenes de programas de este equipo (sin preguntarles nada), para
+ *  elegir en Ajustes de cuáles avisa el aviso de actualizaciones (23-12). */
+export const packageUpdateSources = () =>
+    invokeLogged<PackageUpdateSourceInfo[]>('package_update_sources');
 
 /** Descarga la versión nueva DONDE la app está instalada, la aplica y reinicia.
  *  Si va bien no devuelve nada: el proceso muere durante la llamada. */
@@ -946,17 +1072,14 @@ export const onExit = (callback: (tabId: string, code: number | null) => void): 
 /** La shell acaba de ejecutar clear/cls: hay que vaciar de verdad la pestaña
  *  (pantalla + historial), algo que las secuencias que emite ConPTY no
  *  consiguen por sí solas. */
-export const onClear = (callback: (tabId: string) => void): Promise<UnlistenFn> =>
-    listen<TabIdEvent>('pty-clear', (event) => callback(event.payload.tabId));
+export const onClear = (callback: (tabId: string, newSession: boolean) => void): Promise<UnlistenFn> =>
+    listen<ClearEvent>('pty-clear', (event) => callback(event.payload.tabId, event.payload.newSession));
 
 /** Confirma que una pestaña se cerró de verdad en el backend, con el id de la
  *  que debería pasar a estar activa. */
 export const onTabClosed = (
-    callback: (tabId: string, activeTabId: string | null) => void
-): Promise<UnlistenFn> =>
-    listen<TabClosedEvent>('tab-closed', (event) =>
-        callback(event.payload.tabId, event.payload.activeTabId)
-    );
+    callback: (event: TabClosedEvent) => void
+): Promise<UnlistenFn> => listen<TabClosedEvent>('tab-closed', (event) => callback(event.payload));
 
 /** El entorno de una pestaña ha cambiado de verdad, con la etiqueta real que
  *  devuelve el backend. */
@@ -973,6 +1096,10 @@ export const onAgentControl = (callback: (request: AgentControlRequest) => void)
 export const onExternalOpen = (callback: (event: ExternalOpenEvent) => void): Promise<UnlistenFn> =>
     listen<ExternalOpenEvent>('external-open', (event) => callback(event.payload));
 /** Lo que se le contesta: hecho, o el motivo. */
+/** Lo marcado en la guía del primer arranque de una copia sin instalar. */
+export const windowsChoicesApply = (path: boolean, explorer: boolean, defaultTerminal: boolean) =>
+    invokeLogged<void>('windows_choices_apply', { path, explorer, defaultTerminal });
+
 export const agentControlReply = (id: number, ok: boolean, text: string) =>
     invokeLogged<void>('agent_control_reply', { id, ok, text });
 export const onEnvironmentsUpdated = (

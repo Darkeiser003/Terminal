@@ -15,7 +15,7 @@ registrado en el log; no se oculta el acceso de recuperación.
 
 La guía inferior del modo limpio muestra el atajo vigente y un botón `Ajustes`
 que abre directamente Preferencias aunque la barra superior esté oculta. Se
-puede desactivar desde `Ajustes → Comportamiento → Guía visible en pantalla
+puede desactivar desde `Ajustes → General → Guía visible en pantalla
 limpia`; el atajo de recuperación sigue funcionando aunque la guía esté oculta.
 
 Los parámetros de `:terminal` usan valores sencillos: colores `#rrggbb`,

@@ -10,7 +10,8 @@ reproducible `.sh`/`.ps1`. El script explica lo que guarda, no incluye
 contraseñas, tokens, claves privadas ni binarios, comprueba el sistema y la
 arquitectura, verifica la descarga cuando GitHub publica `SHA256SUMS.txt` y
 busca una instalación existente antes de instalar la aplicación. Después
-importa la configuración y los manifests de plugins declarativos.
+importa lo que lleve el perfil: ajustes, plugins, la lista de programas,
+los proyectos y la Biblioteca, según las partes elegidas (1.5).
 
 ### 1.1 Su carpeta
 
@@ -39,6 +40,16 @@ Si has cambiado algún ajuste (o tienes plugins) y en la carpeta no hay ningún
 perfil, unos 45 s después de arrancar sale un aviso abajo: «Guardar perfil»,
 «Ahora no» y «No volver a mostrar» (`offerPortableProfile`). No sale en las
 pruebas E2E: el perfil de la prueba siempre trae ajustes propios.
+
+**El perfil automático no cuenta como propio (20-12).** WTerminal guarda solo
+un perfil automático que se reescribe con cada cambio de ajustes. Antes el
+aviso decía que no había ninguno aunque ese estuviera en la carpeta, y
+parecía que no existía (Romen: el aviso «debe explicar que el perfil
+automático existe»). Ahora, si solo está el automático, el aviso lo nombra:
+ya existe y se reescribe solo, pero no hay ninguno propio, y conviene guardar
+uno para tener una copia fija que no cambie (`profile-offer-auto` en
+`App.svelte`). Si ya hay uno propio, no sale. La prueba `notices` lo fuerza
+con `portableProfileAuto` y comprueba el texto.
 
 ### 1.3 Guardar los ajustes que cambias (21-11)
 
@@ -129,6 +140,63 @@ guardar llegó a tardar 6,6 s y el aviso no salía (build 81, 22-11).
   cuántos hay) hace que la página de confirmación lo diga en la misma casilla
   de la carpeta propia, o en una nota aparte si esa casilla no sale. Al
   reinstalar, «Importar perfil» abre ya en esa carpeta.
+
+### 1.5 Qué guarda un perfil: por partes (20-12)
+
+Romen, 20-12: «modularizar los perfiles… que el usuario elija qué
+guardará». Un perfil ya no es solo «ajustes y plugins». Tiene cinco partes, y
+en **Sistema › Perfiles portables › Qué guarda un perfil** se marcan las que
+se quieren (`profileParts`). De fábrica van todas y siempre queda al menos
+una.
+
+| Parte | Qué lleva | Al importar |
+| --- | --- | --- |
+| **Ajustes** | Todos, o solo los apartados elegidos (los mismos de «Restablecer»; se guardan sus claves en `profileSettingsKeys`, y vacío quiere decir todos, también los de versiones futuras) y los [temas instalables](../configuracion/temas-instalables.md) que tengas. | Solo cambian los ajustes que trae el perfil. Lo demás se queda como está (antes, lo que faltaba volvía al valor de fábrica). |
+| **Plugins** | Los manifiestos de los plugins declarativos. | Igual que antes. |
+| **Programas** | Los ids de lo instalado desde Entorno y dependencias (la misma lista que «Exportar la lista» de la carpeta propia). No lleva los programas en sí. | Dice cuáles faltan aquí, cada uno con «Instalar», y «Instalar todos» los lanza de uno en uno. |
+| **Proyectos de GitHub** | Perfiles y repositorios anclados, y los nombres de los repositorios descargados o importados. | Los añade a los anclados (sin quitar los que ya hay). Los que no están descargados se ven en Proyectos › Anclados para clonarlos. |
+| **Biblioteca** | Los scripts de texto de la Biblioteca: hasta 512 KiB cada uno, 8 MiB y 2000 archivos en total. Se saltan los binarios, los enlaces y `.git`, `node_modules`, `__pycache__`, `.venv` y `target`. | No se pisa ninguno. Si ya hay otro distinto con ese nombre, se guarda al lado como `nombre.perfil.ext` (`.perfil-2`…). Si el mismo ya está, no se escribe otra vez. |
+
+Las partes elegidas valen para «Guardar perfil ahora», «Exportar perfil»,
+«Guardar en el perfil actual» y el perfil automático.
+
+**Importar.** «Importar perfil» primero enseña qué trae el archivo
+(`profile_inspect`), con cuántos elementos tiene cada parte, y se marcan las que
+se restauran. Al terminar:
+
+- **Programas.** Si la comprobación de Entorno y dependencias aún no ha
+  terminado, no se sabe qué falta. Se ofrece abrir ese panel y «Comprobar otra
+  vez» (`profile_missing_programs`). Con la lista, «Instalar todos» los instala
+  de uno en uno en una pestaña propia, a la vista, con la misma cola que [lo
+  marcado en el instalador](../instalacion/instalador-modular.md). Nada se
+  instala sin pulsar.
+- **Proyectos** y **Biblioteca**: dicen cuántos se añadieron, qué queda por
+  clonar y qué scripts se guardaron al lado.
+
+**Con el script, en otro equipo.** El `.ps1`/`.sh` instala WTerminal y llama a
+`--import-profile`, que restaura todas las partes que trae. Los programas no se
+pueden ofrecer sin ventana, así que quedan apuntados en
+`perfil-programas-pendientes.json` (en la configuración de la app). Al abrir
+WTerminal se va a Ajustes › Perfiles, donde salen para instalarlos, hasta
+cerrar esa lista.
+
+**Formato.** `schemaVersion: 2` con `parts` (las partes que lleva) y un campo
+por parte: `preferences` y `skins` (los temas), `plugins`, `programs.installed`,
+`projects.pinnedOwners/pinnedRepos/repositories` y
+`library.files[{path, content}]`. Un perfil de antes (`schemaVersion: 1`) se
+sigue importando: trae los ajustes y, si los tiene, los plugins. El límite de
+tamaño sube de 1 MiB a 16 MiB por la Biblioteca. Las rutas de los scripts se
+validan: sin `..`, sin rutas absolutas y sin unidades.
+
+**Si los programas no se saben al guardar** (la comprobación de Dependencias no
+ha terminado), se espera hasta 30 s. El perfil automático no espera: reusa la
+lista que ya tenía ese archivo. Si no hay ninguna, se guarda lo demás y un aviso
+lo dice.
+
+El código está en `src-tauri/src/app/profile_parts.rs` (las partes: recoger,
+fusionar y restaurar, con sus pruebas) y en `app/commands.rs`
+(`profile_document`, `apply_profile`). En la interfaz, en
+`src/lib/profile-parts.ts` y `src/components/ProfileImport.svelte`.
 
 ---
 

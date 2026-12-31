@@ -33,11 +33,16 @@ Copy-Item -LiteralPath $offline -Destination (Join-Path $unpacked 'MicrosoftEdge
 
 Push-Location $projectRoot
 try {
-    & node scripts/create-single-file-portable.mjs --input $unpacked --output $portable
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudo recrear el portable de un solo archivo.' }
+    # El .exe único solo está si la build lo pidió (-SingleFile).
+    $artifacts = @($zip)
+    if (Test-Path -LiteralPath $portable -PathType Leaf) {
+        & node scripts/create-single-file-portable.mjs --input $unpacked --output $portable
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo recrear el portable de un solo archivo.' }
+        $artifacts += $portable
+    }
     Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $unpacked '*') -DestinationPath $zip -Force
-    foreach ($artifact in @($zip, $portable)) {
+    foreach ($artifact in $artifacts) {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $artifact).Hash.ToLowerInvariant()
         & node scripts/update-release-hash.mjs --manifest $manifest --artifact (Split-Path -Leaf $artifact) --hash $hash
         if ($LASTEXITCODE -ne 0) { throw "No se pudo actualizar SHA256SUMS.txt para $artifact" }
@@ -83,4 +88,4 @@ try {
 
 Write-Output "WebView2 offline incluido: $((Get-Item -LiteralPath $offline).Length) bytes."
 Write-Output "Unpacked: $zip"
-Write-Output "Portable: $portable"
+if ($artifacts.Count -gt 1) { Write-Output "Portable: $portable" }

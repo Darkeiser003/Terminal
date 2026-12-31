@@ -391,7 +391,10 @@ const CACHES: &[CacheDef] = &[
     // Junto a las demás cachés: Ajustes pinta una cabecera cada vez que
     // cambia la categoría respecto a la fila anterior, y detrás de las
     // toolchains salía una segunda «Cachés» solo con pub.
-    entry("pub", "Dart y Flutter (pub)", "PUB_CACHE", "pub", Category::Caches),
+    // 20-12, instalación real: `dart pub global activate` dejaba melos o
+    // mason en `<pub>\bin` y avisaba «which is not on your path». Su `bin`
+    // va al PATH como el de las herramientas nuevas.
+    CacheDef { bin: Bin::Sub("bin"), ..entry("pub", "Dart y Flutter (pub)", "PUB_CACHE", "pub", Category::Caches) },
     entry("downloads", "Descargas del panel", "WTERMINAL_DOWNLOADS", "panel", Category::Downloads),
     entry("huggingface", "Hugging Face", "HF_HOME", "huggingface", Category::AiModels),
     entry(OLLAMA_ENTRY, "Ollama (modelos)", "OLLAMA_MODELS", "ollama", Category::AiModels),
@@ -409,11 +412,15 @@ const CACHES: &[CacheDef] = &[
     toolchain("gradle", "Gradle", "GRADLE_USER_HOME", "gradle", Bin::None),
     toolchain("dotnet-home", ".NET (dotnet)", "DOTNET_CLI_HOME", "dotnet", Bin::None),
     toolchain("android-user", "Android (AVD y ajustes)", "ANDROID_USER_HOME", "android", Bin::None),
-    // Haskell y Elixir: paquetes, índices y compiladores descargados. Sin
-    // `bin` en el PATH: cada una lo gestiona con su propia configuración.
+    // Haskell: paquetes, índices y compiladores descargados. Sin `bin` en el
+    // PATH: lo gestiona con su propia configuración.
     toolchain("cabal", "Haskell (cabal)", "CABAL_DIR", "cabal", Bin::None),
     toolchain("stack", "Haskell (Stack)", "STACK_ROOT", "stack", Bin::None),
-    toolchain("mix", "Elixir (Mix)", "MIX_HOME", "mix", Bin::None),
+    // Lean: cada versión descargada ocupa unos 3,6 GB.
+    toolchain("elan", "Lean (elan)", "ELAN_HOME", "elan", Bin::None),
+    // Los escripts de Mix (credo, ex_doc…) van a `<mix>\escripts`: «you must
+    // append … to your PATH» (20-12, instalación real).
+    toolchain("mix", "Elixir (Mix)", "MIX_HOME", "mix", Bin::Sub("escripts")),
     // Configuración de los REPL: solo si aún no existía (como las
     // toolchains), para no dejar de ver la que ya tienes.
     entry("ipython", "IPython (configuración y perfiles)", "IPYTHONDIR", "ipython", Category::Config),
@@ -465,6 +472,11 @@ const PROJECTS_ENTRY: &str = "projects";
 const BIN_REQUIRES: &[(&str, &[&str])] = &[
     ("pip-user", &["PYTHONUSERBASE"]),
     ("cargo-home", &["CARGO_HOME", "RUSTUP_HOME"]),
+    // Los `.bat` de pub llaman a `dart pub global run`, que busca el paquete
+    // en PUB_CACHE: fuera de WTerminal también hace falta.
+    ("pub", &["PUB_CACHE"]),
+    // `lean` y `lake` son enlaces a elan, que busca ahí las versiones.
+    ("elan", &["ELAN_HOME"]),
 ];
 
 /// Una ubicación que Ajustes mide y explica.
@@ -1136,8 +1148,16 @@ fn extra_path_dirs(
     let Some(root) = root else {
         return Vec::new();
     };
-    active_entries(categories, false)
+    // 21-12, E2E «Entornos y descargas»: el `bin` de pub (una caché) salía
+    // el primero del PATH porque las cachés van antes en `CACHES`. Las
+    // herramientas nuevas (npm, cargo, pip…) tienen que ir delante: son las
+    // que instala WTerminal y las que se esperan al teclear su nombre.
+    let (caches, tools): (Vec<&CacheDef>, Vec<&CacheDef>) = active_entries(categories, false)
         .filter(|cache| !user_defined(cache.variable))
+        .partition(|cache| cache.category == Category::Caches);
+    tools
+        .into_iter()
+        .chain(caches)
         .flat_map(|cache| bin_dirs(cache, &cache_path(root, cache), windows))
         .collect()
 }
@@ -1168,6 +1188,21 @@ fn bin_dirs(cache: &CacheDef, base: &Path, windows: bool) -> Vec<PathBuf> {
     }
 }
 
+/// Las carpetas por las que una entrada necesita su variable fuera de WTerminal:
+/// las `bin` que publica o, en elan, las versiones descargadas (WinGet ya deja
+/// sus órdenes en el PATH).
+fn dirs_in_use(cache: &CacheDef, path: &Path, windows: bool) -> Vec<PathBuf> {
+    if cache.id == "elan" {
+        let toolchains = path.join("toolchains");
+        return toolchains
+            .is_dir()
+            .then_some(toolchains)
+            .into_iter()
+            .collect();
+    }
+    bin_dirs(cache, path, windows)
+}
+
 /// De las variables que inyecta WTerminal (`overrides`), las que necesitan las
 /// carpetas `bin` publicadas (`BIN_REQUIRES`). Una entrada sin carpetas (p. ej.
 /// `pip --user` antes de instalar nada) no publica su variable: así no cambia
@@ -1187,8 +1222,12 @@ fn required_variables(
         let Some(cache) = active_entries(categories, false).find(|cache| cache.id == *id) else {
             continue;
         };
+        let dirs = dirs_in_use(cache, &cache_path(root, cache), windows);
+        // pub: hasta que haya algo en su `bin` (un `pub global activate`),
+        // PUB_CACHE no sale de WTerminal: no cambia dónde guarda pub fuera.
         if user_defined(cache.variable)
-            || bin_dirs(cache, &cache_path(root, cache), windows).is_empty()
+            || dirs.is_empty()
+            || (cache.id == "pub" && !dirs.iter().any(|dir| dir.is_dir()))
         {
             continue;
         }
@@ -1237,7 +1276,7 @@ fn is_disk_root(path: &Path) -> bool {
 /// para comparar carpetas que quizá aún no existen: se resuelve la parte que
 /// ya existe y se le añade el resto tal cual. Sin el prefijo `\\?\` que pone
 /// Windows. Si no existe nada de la ruta, la devuelve igual.
-fn resolved(path: &Path) -> PathBuf {
+pub(super) fn resolved(path: &Path) -> PathBuf {
     let mut existing = path;
     let mut rest = Vec::new();
     loop {
@@ -1379,6 +1418,7 @@ fn system_location(
         ("cabal", false) => home(&[".cabal"]),
         ("stack", true) => roaming(&["stack"]),
         ("stack", false) => home(&[".stack"]),
+        ("elan", _) => home(&[".elan"]),
         ("mix", _) => home(&[".mix"]),
         ("pub", true) => local(&["Pub", "Cache"]),
         ("pub", false) => home(&[".pub-cache"]),
@@ -1450,6 +1490,22 @@ pub fn published_bin_dirs() -> Vec<PathBuf> {
         cfg!(windows),
         &user_defined,
     )
+}
+
+/// Vuelve a calcular solo las carpetas `bin` que van delante del PATH de lo
+/// que lanza la app, sin tocar variables ni crear carpetas. 21-12, repetición
+/// de la instalación real: `pip --user` crea `Python312\Scripts` con lo
+/// primero que instala; si eso pasa con la app ya abierta, la carpeta no
+/// entraba en el PATH hasta reiniciarla y cada instalación de pip avisaba
+/// «… is installed in '…\Scripts' which is not on PATH». Se llama tras
+/// instalar o quitar algo desde el panel.
+pub fn refresh_bin_dirs() {
+    crate::process::set_extra_path(
+        published_bin_dirs()
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect(),
+    );
 }
 
 /// Variables que la integración con el PATH publica junto a esas carpetas
@@ -2281,6 +2337,27 @@ mod tests {
         assert_eq!(measure_path(&file, true), 10);
     }
 
+    /// Cada casilla de la carpeta propia apaga su categoría y ninguna otra.
+    #[test]
+    fn cada_casilla_de_la_carpeta_propia_es_la_de_su_categoria() {
+        for category in Category::ALL {
+            let id = category.id();
+            let key = format!("toolchainStore{}{}", id[..1].to_uppercase(), &id[1..]);
+            let with = |on: bool| {
+                let preferences = crate::preferences::sanitize_preferences(
+                    &serde_json::json!({ key.as_str(): on }),
+                );
+                Categories::from_preferences(&preferences)
+            };
+            for other in Category::ALL {
+                let changes = with(true).includes(other) != with(false).includes(other);
+                // Las cachés no tienen casilla: van con el interruptor general.
+                let expected = other == category && category != Category::Caches;
+                assert_eq!(changes, expected, "{key} y {}", other.id());
+            }
+        }
+    }
+
     const CATEGORIAS_DE_FABRICA: Categories = Categories {
         caches: true,
         downloads: true,
@@ -2303,8 +2380,8 @@ mod tests {
             .filter(|cache| cache.category == Category::Toolchains)
             .collect();
         // rustup, cargo, GOPATH, Gradle, .NET, Android y, desde el 09-11,
-        // cabal, Stack y Mix.
-        assert_eq!(toolchains.len(), 9);
+        // cabal, Stack y Mix; desde el 25-12, elan (Lean).
+        assert_eq!(toolchains.len(), 10);
         // cabal y Stack viven en %APPDATA% en Windows: la prueba da las tres
         // carpetas del perfil, como las da el sistema.
         let local = Path::new("C:/Users/ana/AppData/Local");
@@ -2403,13 +2480,16 @@ mod tests {
         // PATH nunca va como variable: las carpetas bin se publican aparte.
         assert!(value("PATH").is_none());
         assert!(!extra_path_dirs(Some(&root), CATEGORIAS_DE_FABRICA, true, &|_| false).is_empty());
-        // Apagando herramientas e historial vuelve lo de antes: nada en el PATH.
+        // Apagando herramientas e historial vuelve lo de antes: en el PATH
+        // solo queda el `bin` de pub (20-12: lo que deja `dart pub global
+        // activate` en la caché reubicada).
         let solo = overrides_for(Some(&root), SOLO_CACHES_DESCARGAS_E_IA, false, &|_| false);
         assert!(solo
             .iter()
             .all(|(key, _)| key != "npm_config_prefix" && key != "NODE_REPL_HISTORY"));
-        assert!(
-            extra_path_dirs(Some(&root), SOLO_CACHES_DESCARGAS_E_IA, true, &|_| false).is_empty()
+        assert_eq!(
+            extra_path_dirs(Some(&root), SOLO_CACHES_DESCARGAS_E_IA, true, &|_| false),
+            vec![root.join("cache").join("pub").join("bin")]
         );
     }
 
@@ -2463,15 +2543,19 @@ mod tests {
                 root.join("herramientas").join("npm"),
                 root.join("herramientas").join("cargo").join("bin"),
                 scripts,
+                // Las cachés, detrás de las herramientas (21-12).
+                root.join("cache").join("pub").join("bin"),
             ]
         );
         let unix = extra_path_dirs(Some(root), todo, false, &|_| false);
         assert!(unix.contains(&root.join("herramientas").join("npm").join("bin")));
         assert!(unix.contains(&root.join("herramientas").join("go-bin")));
         assert!(unix.contains(&root.join("herramientas").join("python").join("bin")));
-        // Sin la categoría no se añade nada al PATH.
-        assert!(
-            extra_path_dirs(Some(root), SOLO_CACHES_DESCARGAS_E_IA, true, &|_| false).is_empty()
+        // Sin la categoría no se añade nada de herramientas al PATH (solo el
+        // `bin` de pub, que va con las cachés).
+        assert_eq!(
+            extra_path_dirs(Some(root), SOLO_CACHES_DESCARGAS_E_IA, true, &|_| false),
+            vec![root.join("cache").join("pub").join("bin")]
         );
     }
 
@@ -2520,6 +2604,20 @@ mod tests {
         )
         .iter()
         .all(|(name, _)| name != "PYTHONUSERBASE"));
+    }
+
+    #[test]
+    fn lean_encuentra_sus_versiones_fuera_de_wterminal() {
+        assert!(BIN_REQUIRES.contains(&("elan", &["ELAN_HOME"])));
+        let dir = tempfile::tempdir().unwrap();
+        let elan = CACHES.iter().find(|cache| cache.id == "elan").unwrap();
+        let home = cache_path(dir.path(), elan);
+        // Sin versiones descargadas no cambia nada fuera.
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(dirs_in_use(elan, &home, true).is_empty());
+        let versions = home.join("toolchains");
+        std::fs::create_dir_all(&versions).unwrap();
+        assert_eq!(dirs_in_use(elan, &home, true), [versions]);
     }
 
     #[test]

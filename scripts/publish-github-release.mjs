@@ -118,7 +118,6 @@ if (extra.length) fail(`la carpeta tiene archivos que no están en el manifiesto
 const required = [
     ...(platforms.includes('windows') ? [
         `WTerminal-${version}-x64-setup.exe`,
-        `WTerminal-${version}-Portable.exe`,
         `WTerminal-Unpacked-${version}.zip`,
     ] : []),
     ...(platforms.includes('linux') ? [`LTerminal-${version}-x86_64.AppImage`] : []),

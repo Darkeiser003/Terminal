@@ -1,0 +1,14 @@
+# Reglas de fábrica, menos las claves inventadas de las pruebas. Se declara cada
+# cadena entera, no el archivo: una clave de verdad en el mismo sitio avisa.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Claves inventadas que las pruebas escriben para comprobar que se ocultan"
+regexTarget = "match"
+regexes = [
+    '''sk-proj-abcdefghijklmnop1234''',
+    '''abcdefghijklmnopqrstuvwx\.yz''',
+    '''xai-e2e-clave-de-prueba-123''',
+    '''valor-secreto-e2e-0911''',
+]

@@ -4,7 +4,7 @@
 //! `programs.rs`, cada valor se guarda donde lo lee el propio programa.
 //!
 //! WTools/LTools no tienen un archivo de ajustes propio: su integración está
-//! en Ajustes › Sistema y sus acciones fijadas en la Biblioteca.
+//! en Ajustes › Integración y sus acciones fijadas en la Biblioteca.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,14 +13,14 @@ use serde_json::{Map, Value};
 
 use super::programs::{ProgramSection, ProgramSetting, SettingKind, SettingOption};
 
-fn option(value: &str, label: &str) -> SettingOption {
+pub(super) fn option(value: &str, label: &str) -> SettingOption {
     SettingOption {
         value: value.to_string(),
         label: label.to_string(),
     }
 }
 
-fn setting(
+pub(super) fn setting(
     id: &str,
     label: &str,
     description: &str,
@@ -36,10 +36,16 @@ fn setting(
         value: String::new(),
         default_value: default_value.to_string(),
         options,
+        range: None,
     }
 }
 
-fn toggle(id: &str, label: &str, description: &str, default_value: &str) -> ProgramSetting {
+pub(super) fn toggle(
+    id: &str,
+    label: &str,
+    description: &str,
+    default_value: &str,
+) -> ProgramSetting {
     setting(
         id,
         label,
@@ -50,7 +56,7 @@ fn toggle(id: &str, label: &str, description: &str, default_value: &str) -> Prog
     )
 }
 
-fn section(
+pub(super) fn section(
     id: &str,
     name: &str,
     source: &str,
@@ -70,7 +76,7 @@ fn section(
 
 /// Las secciones nuevas, sin valores.
 pub fn sections_template() -> Vec<ProgramSection> {
-    vec![
+    let mut sections = vec![
         section(
             "gitbash",
             "Git Bash",
@@ -182,12 +188,12 @@ pub fn sections_template() -> Vec<ProgramSection> {
                     "El modelo con el que arranca.",
                     SettingKind::Choice,
                     "",
-                    vec![option("opus", "Opus"), option("sonnet", "Sonnet"), option("haiku", "Haiku")],
+                    vec![option("fable", "Fable"), option("opus", "Opus"), option("sonnet", "Sonnet"), option("haiku", "Haiku")],
                 ),
                 setting(
                     "permissions.defaultMode",
                     "Modo de permisos",
-                    "Qué puede hacer sin preguntar. «Omitir permisos» no se ofrece aquí: es peligroso de fábrica.",
+                    "Qué puede hacer sin preguntar. «Acceso completo» no se ofrece aquí: es peligroso de fábrica.",
                     SettingKind::Choice,
                     "default",
                     vec![
@@ -213,7 +219,7 @@ pub fn sections_template() -> Vec<ProgramSection> {
                     "Cuánto piensa antes de contestar.",
                     SettingKind::Choice,
                     "",
-                    vec![option("low", "Baja"), option("medium", "Media"), option("high", "Alta")],
+                    vec![option("low", "Baja"), option("medium", "Media"), option("high", "Alta"), option("xhigh", "Muy alta")],
                 ),
                 setting(
                     "approval_policy",
@@ -222,9 +228,8 @@ pub fn sections_template() -> Vec<ProgramSection> {
                     SettingKind::Choice,
                     "",
                     vec![
-                        option("untrusted", "Casi siempre"),
                         option("on-request", "Cuando lo crea necesario"),
-                        option("on-failure", "Solo si algo falla"),
+                        option("never", "Nunca: lo que pida permiso falla"),
                     ],
                 ),
                 setting(
@@ -237,7 +242,9 @@ pub fn sections_template() -> Vec<ProgramSection> {
                 ),
             ],
         ),
-    ]
+    ];
+    sections.extend(super::programs_catalog::more_sections());
+    sections
 }
 
 /// Rango de los ajustes numéricos de estas secciones.
@@ -248,6 +255,140 @@ pub fn number_range(program: &str, id: &str) -> Option<(u32, u32)> {
         ("claude", "cleanupPeriodDays") => Some((1, 365)),
         _ => None,
     }
+}
+
+// ------------------------------------------------ INI y propiedades --
+
+/// Valor de una clave de un archivo `clave=valor`, dentro de `[section]` o,
+/// sin sección, antes de la primera (`gradle.properties`, `.npmrc`).
+pub fn ini_get(text: &str, section: &str, key: &str) -> String {
+    let mut current = "";
+    let mut found = String::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.split(']').next())
+        {
+            current = name.trim();
+        } else if current.eq_ignore_ascii_case(section) && !line.starts_with(['#', ';']) {
+            if let Some((name, value)) = line.split_once('=') {
+                if name.trim().eq_ignore_ascii_case(key) {
+                    found = value.trim().trim_matches('"').to_string();
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Pone o quita esa clave en su sección; lo demás, comentarios incluidos,
+/// queda igual.
+pub fn ini_set(text: &str, section: &str, key: &str, value: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    // Tras la última línea con algo de su sección.
+    let mut place = section.is_empty().then_some(0);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.split(']').next())
+        {
+            current = name.trim().to_string();
+        }
+        let inside = current.eq_ignore_ascii_case(section);
+        let same = inside
+            && !trimmed.starts_with(['#', ';'])
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(key));
+        if !same {
+            lines.push(line.to_string());
+            if trimmed.is_empty() {
+                continue;
+            }
+        }
+        if inside {
+            place = Some(lines.len());
+        }
+    }
+    if !value.is_empty() {
+        let at = place.unwrap_or_else(|| {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{section}]"));
+            lines.len()
+        });
+        lines.insert(at, format!("{key}={value}"));
+    }
+    let mut out = lines.join(newline);
+    if !out.is_empty() {
+        out.push_str(newline);
+    }
+    out
+}
+
+/// El archivo `clave=valor` de un programa y dónde va un ajuste en él.
+fn ini_place(program: &str, id: &str) -> Option<(PathBuf, String, String)> {
+    let set = |name: &str| {
+        std::env::var_os(name)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    };
+    let (path, section, key) = match program {
+        "wsl" => {
+            let (section, key) = id.split_once('.')?;
+            (home()?.join(".wslconfig"), section, key)
+        }
+        "gradle" => (
+            set("GRADLE_USER_HOME")
+                .or_else(|| Some(home()?.join(".gradle")))?
+                .join("gradle.properties"),
+            "",
+            id,
+        ),
+        "aws" => (
+            set("AWS_CONFIG_FILE").or_else(|| Some(home()?.join(".aws").join("config")))?,
+            "default",
+            id,
+        ),
+        "npm" => (
+            set("NPM_CONFIG_USERCONFIG").or_else(|| Some(home()?.join(".npmrc")))?,
+            "",
+            id,
+        ),
+        _ => return None,
+    };
+    Some((path, section.to_string(), key.to_string()))
+}
+
+/// El texto de un archivo que se va a reescribir. Sin archivo, vacío; uno que
+/// no se puede leer entero es un error: tomarlo por vacío lo borraría.
+pub(super) fn text_to_edit(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| {
+            format!(
+                "{} no está en UTF-8. Guárdalo como UTF-8 y vuelve a intentarlo: no se ha tocado.",
+                path.display()
+            )
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("No se pudo leer {}: {error}", path.display())),
+    }
+}
+
+/// Copia un archivo del usuario antes de su primer cambio.
+fn backup_once(path: &std::path::Path) -> Result<(), String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".wterminal-bak");
+    let copy = path.with_file_name(name);
+    if path.exists() && !copy.exists() {
+        std::fs::copy(path, &copy)
+            .map_err(|error| format!("No se pudo copiar {}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------- bloques marcados (Git Bash) --
@@ -323,7 +464,15 @@ pub fn with_block(
 
 /// `~/.bashrc` (la línea) o `~/.inputrc` (el editor de línea).
 fn gitbash_file(id: &str) -> &'static str {
-    if matches!(id, "historySize" | "ignoreDups") {
+    if matches!(
+        id,
+        "historySize"
+            | "ignoreDups"
+            | "historyFileSize"
+            | "historyAppend"
+            | "historyTime"
+            | "autocd"
+    ) {
         ".bashrc"
     } else {
         ".inputrc"
@@ -345,6 +494,19 @@ pub fn gitbash_line(id: &str, value: &str) -> Option<String> {
             Some(format!("set bell-style {value}"))
         }
         "completionIgnoreCase" if value == "true" => Some("set completion-ignore-case on".into()),
+        "historyFileSize" => value
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (100..=1_000_000).contains(n))
+            .map(|n| format!("export HISTFILESIZE={n}")),
+        "historyAppend" if value == "true" => Some("shopt -s histappend".into()),
+        "historyTime" if value == "true" => Some("export HISTTIMEFORMAT='%F %T  '".into()),
+        "autocd" if value == "true" => Some("shopt -s autocd".into()),
+        "showAllIfAmbiguous" if value == "true" => Some("set show-all-if-ambiguous on".into()),
+        "coloredStats" if value == "true" => Some("set colored-stats on".into()),
+        "historySearchArrows" if value == "true" => {
+            Some("\"\\e[A\": history-search-backward\n\"\\e[B\": history-search-forward".into())
+        }
         _ => None,
     }
 }
@@ -446,7 +608,7 @@ pub fn toml_get(text: &str, key: &str) -> String {
 }
 
 /// Pone o quita una clave de primer nivel, sin tocar tablas ni comentarios.
-pub fn toml_set(text: &str, key: &str, value: Option<&str>) -> String {
+pub fn toml_set(text: &str, key: &str, value: Option<Value>) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let first_table = lines
@@ -458,12 +620,8 @@ pub fn toml_set(text: &str, key: &str, value: Option<&str>) -> String {
             .split_once('=')
             .is_some_and(|(name, _)| name.trim() == key)
     });
-    let rendered = value.map(|value| {
-        format!(
-            "{key} = \"{}\"",
-            value.replace('\\', "\\\\").replace('"', "\\\"")
-        )
-    });
+    // Un texto JSON entrecomillado vale igual en TOML.
+    let rendered = value.map(|value| format!("{key} = {value}"));
     match (existing, rendered) {
         (Some(index), Some(line)) => lines[index] = line,
         (Some(index), None) => {
@@ -494,32 +652,22 @@ fn winget_settings_path() -> Option<PathBuf> {
     })
 }
 
-fn read_json(path: &PathBuf) -> Result<Value, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let clean = strip_line_comments(text.trim_start_matches('\u{feff}'));
-            if clean.trim().is_empty() {
-                Ok(Value::Object(Map::new()))
-            } else {
-                serde_json::from_str(&clean)
-                    .map_err(|error| format!("No se pudo leer {}: {error}", path.display()))
-            }
-        }
-        Err(_) => Ok(Value::Object(Map::new())),
+fn read_json(path: &std::path::Path) -> Result<Value, String> {
+    let text = text_to_edit(path)?;
+    let clean = strip_line_comments(text.trim_start_matches('\u{feff}'));
+    if clean.trim().is_empty() {
+        Ok(Value::Object(Map::new()))
+    } else {
+        serde_json::from_str(&clean)
+            .map_err(|error| format!("No se pudo leer {}: {error}", path.display()))
     }
 }
 
-fn write_json(path: &PathBuf, value: &Value, backup: bool) -> Result<(), String> {
+fn write_json(path: &std::path::Path, value: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    if backup && path.exists() {
-        let copy = path.with_extension("json.wterminal-bak");
-        if !copy.exists() {
-            std::fs::copy(path, &copy)
-                .map_err(|error| format!("No se pudo copiar {}: {error}", path.display()))?;
-        }
-    }
+    backup_once(path)?;
     let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
     std::fs::write(path, text + "\n")
         .map_err(|error| format!("No se pudo guardar {}: {error}", path.display()))
@@ -538,17 +686,7 @@ fn typed_json(kind: SettingKind, value: &str) -> Value {
 }
 
 fn kind_of(program: &str, id: &str) -> SettingKind {
-    sections_template()
-        .into_iter()
-        .find(|section| section.id == program)
-        .and_then(|section| {
-            section
-                .settings
-                .into_iter()
-                .find(|setting| setting.id == id)
-        })
-        .map(|setting| setting.kind)
-        .unwrap_or(SettingKind::Text)
+    super::programs::find_setting(program, id).map_or(SettingKind::Text, |setting| setting.kind)
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
@@ -561,8 +699,10 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
+    // `hidden_command` tira los errores, y aquí son lo que se enseña.
     let output = crate::process::hidden_command(program)
         .args(args)
+        .stderr(std::process::Stdio::piped())
         .output()
         .map_err(|error| format!("No se pudo ejecutar {program}: {error}"))?;
     if output.status.success() {
@@ -588,10 +728,43 @@ pub fn available(program: &str) -> bool {
         "pip" | "python" => which("python"),
         "winget" => cfg!(windows) && which("winget"),
         "node" => which("node"),
-        "claude" => which("claude") || home().is_some_and(|dir| dir.join(".claude").exists()),
-        "codex" => which("codex") || home().is_some_and(|dir| dir.join(".codex").exists()),
+        "claude" | "codex" | "gemini" => {
+            which(program) || home().is_some_and(|dir| dir.join(format!(".{program}")).exists())
+        }
+        "wsl" => cfg!(windows) && which("wsl"),
+        "gh" | "docker" | "uv" | "cargo" | "go" | "dotnet" | "gradle" | "aws" | "az" | "ollama"
+        | "deno" | "bat" | "eza" | "fzf" | "zoxide" => which(program),
         _ => false,
     }
+}
+
+/// Todo lo guardado de un programa con una sola orden: `pip config get` y
+/// `gh config get` arrancan un proceso por ajuste.
+pub fn read_all(program: &str) -> BTreeMap<String, String> {
+    let (text, separator) = match program {
+        "pip" => (
+            command_output("python", &["-m", "pip", "config", "--user", "list"]),
+            '\'',
+        ),
+        "gh" => (command_output("gh", &["config", "list"]), '"'),
+        _ => (None, '"'),
+    };
+    text.unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| {
+            (
+                key.trim().to_string(),
+                value.trim().trim_matches(separator).to_string(),
+            )
+        })
+        // gh enseña también lo de fábrica: eso no es un cambio.
+        .filter(|(key, value)| {
+            program != "gh"
+                || super::programs::find_setting(program, key)
+                    .map_or(true, |setting| setting.default_value != *value)
+        })
+        .collect()
 }
 
 pub fn read(program: &str, id: &str) -> String {
@@ -600,18 +773,24 @@ pub fn read(program: &str, id: &str) -> String {
             .and_then(|dir| std::fs::read_to_string(dir.join(gitbash_file(id))).ok())
             .and_then(|text| block_values(&text).remove(id))
             .unwrap_or_default(),
-        "npm" => command_output(npm(), &["config", "get", id, "--location=user"])
-            .filter(|value| value != "undefined")
+        // Leer el archivo es inmediato; `npm config get` tardaba más de un
+        // segundo por ajuste y contaba lo de fábrica como cambiado.
+        "npm" | "wsl" | "gradle" | "aws" => ini_place(program, id)
+            .and_then(|(path, section, key)| {
+                Some(ini_get(
+                    &std::fs::read_to_string(path).ok()?,
+                    &section,
+                    &key,
+                ))
+            })
             .unwrap_or_default(),
-        "pip" => command_output("python", &["-m", "pip", "config", "--user", "get", id])
-            .unwrap_or_default(),
+        "pip" | "gh" => read_all(program).remove(id).unwrap_or_default(),
         "winget" => winget_settings_path()
             .and_then(|path| read_json(&path).ok())
             .map(|json| json_get(&json, id))
             .unwrap_or_default(),
-        "python" | "node" => user_env_get(id),
-        "claude" => home()
-            .and_then(|dir| read_json(&dir.join(".claude").join("settings.json")).ok())
+        "claude" | "gemini" => home()
+            .and_then(|dir| read_json(&dir.join(format!(".{program}")).join("settings.json")).ok())
             .map(|json| json_get(&json, id))
             .unwrap_or_default(),
         "codex" => home()
@@ -628,7 +807,7 @@ pub fn write(program: &str, id: &str, value: &str) -> Result<(), String> {
             let path = home()
                 .ok_or("No se encontró la carpeta del usuario.")?
                 .join(gitbash_file(id));
-            let current = std::fs::read_to_string(&path).unwrap_or_default();
+            let current = text_to_edit(&path)?;
             let mut values = block_values(&current);
             if value.is_empty() {
                 values.remove(id);
@@ -672,21 +851,34 @@ pub fn write(program: &str, id: &str, value: &str) -> Result<(), String> {
                 id,
                 (!value.is_empty()).then(|| typed_json(kind_of(program, id), value)),
             );
-            write_json(&path, &json, true)
+            write_json(&path, &json)
         }
-        "python" | "node" => {
-            // PYTHONUTF8 y compañía: «1» encendido, sin variable apagado.
-            let stored = match kind_of(program, id) {
-                SettingKind::Toggle if value == "true" => "1".to_string(),
-                SettingKind::Toggle => String::new(),
-                _ => value.to_string(),
+        "wsl" | "gradle" | "aws" => {
+            let (path, section, key) =
+                ini_place(program, id).ok_or("No se encontró la carpeta del usuario.")?;
+            let next = ini_set(&text_to_edit(&path)?, &section, &key, value);
+            backup_once(&path)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&path, next)
+                .map_err(|error| format!("No se pudo guardar {}: {error}", path.display()))
+        }
+        "gh" => {
+            // gh no tiene «quitar»: lo de fábrica se vuelve a poner.
+            let value = if value.is_empty() {
+                super::programs::find_setting(program, id)
+                    .map(|setting| setting.default_value)
+                    .unwrap_or_default()
+            } else {
+                value.to_string()
             };
-            user_env_set(id, &stored)
+            run("gh", &["config", "set", id, &value])
         }
-        "claude" => {
+        "claude" | "gemini" => {
             let path = home()
                 .ok_or("No se encontró la carpeta del usuario.")?
-                .join(".claude")
+                .join(format!(".{program}"))
                 .join("settings.json");
             let mut json = read_json(&path)?;
             json_set(
@@ -694,18 +886,23 @@ pub fn write(program: &str, id: &str, value: &str) -> Result<(), String> {
                 id,
                 (!value.is_empty()).then(|| typed_json(kind_of(program, id), value)),
             );
-            write_json(&path, &json, true)
+            write_json(&path, &json)
         }
         "codex" => {
             let path = home()
                 .ok_or("No se encontró la carpeta del usuario.")?
                 .join(".codex")
                 .join("config.toml");
-            let current = std::fs::read_to_string(&path).unwrap_or_default();
+            let current = text_to_edit(&path)?;
+            backup_once(&path)?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
-            let next = toml_set(&current, id, (!value.is_empty()).then_some(value));
+            let next = toml_set(
+                &current,
+                id,
+                (!value.is_empty()).then(|| typed_json(kind_of(program, id), value)),
+            );
             std::fs::write(&path, next)
                 .map_err(|error| format!("No se pudo guardar {}: {error}", path.display()))
         }
@@ -713,21 +910,48 @@ pub fn write(program: &str, id: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// ¿Es una variable de usuario? Lo son los ajustes con el id en mayúsculas.
+pub fn is_env_id(id: &str) -> bool {
+    id.contains(|c: char| c.is_ascii_uppercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Lo leído de una variable de usuario, como lo enseña Ajustes.
-fn user_env_get(id: &str) -> String {
-    let raw = read_user_env(id);
-    match kind_of(
-        if id == "NODE_REPL_HISTORY_SIZE" {
-            "node"
-        } else {
-            "python"
-        },
-        id,
-    ) {
-        SettingKind::Toggle if raw.is_empty() => String::new(),
-        SettingKind::Toggle => (raw == "1").to_string(),
-        _ => raw,
+pub fn env_shown(kind: SettingKind, raw: &str) -> String {
+    match kind {
+        SettingKind::Toggle if !raw.is_empty() => matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+        .to_string(),
+        _ => raw.to_string(),
     }
+}
+
+/// Lo que se guarda en la variable; vacío la quita. El valor de fábrica es
+/// quitarla: muchos programas solo miran si existe (`DENO_NO_PROMPT`).
+pub fn env_stored(id: &str, kind: SettingKind, default_value: &str, value: &str) -> String {
+    if value == default_value || kind != SettingKind::Toggle || value.is_empty() {
+        return if value == default_value { "" } else { value }.to_string();
+    }
+    // Cargo solo entiende true y false; los demás, 1 y 0.
+    match (id.starts_with("CARGO_"), value == "true") {
+        (true, on) => on.to_string(),
+        (false, true) => "1".into(),
+        (false, false) => "0".into(),
+    }
+}
+
+pub fn user_env_get(program: &str, id: &str) -> String {
+    env_shown(kind_of(program, id), &read_user_env(id))
+}
+
+pub fn user_env_write(program: &str, id: &str, value: &str) -> Result<(), String> {
+    let known = super::programs::find_setting(program, id)
+        .ok_or_else(|| format!("Ajuste desconocido: {id}"))?;
+    user_env_set(id, &env_stored(id, known.kind, &known.default_value, value))
 }
 
 #[cfg(windows)]
@@ -745,7 +969,7 @@ fn read_user_env(_id: &str) -> String {
 }
 
 #[cfg(windows)]
-pub fn user_env_set(id: &str, value: &str) -> Result<(), String> {
+fn user_env_set(id: &str, value: &str) -> Result<(), String> {
     use winreg::enums::HKEY_CURRENT_USER;
     let (env, _) = winreg::RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey("Environment")
@@ -764,13 +988,118 @@ pub fn user_env_set(id: &str, value: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn user_env_set(_id: &str, _value: &str) -> Result<(), String> {
+fn user_env_set(_id: &str, _value: &str) -> Result<(), String> {
     Err("Solo en Windows por ahora.".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_archivo_ini_cambia_solo_su_clave() {
+        let text =
+            "# mío\r\n[wsl2]\r\nmemory=4GB\r\n; nota\r\n\r\n[experimental]\r\nsparseVhd=true\r\n";
+        assert_eq!(ini_get(text, "wsl2", "memory"), "4GB");
+        assert_eq!(ini_get(text, "wsl2", "sparseVhd"), "");
+        let more = ini_set(text, "wsl2", "processors", "2");
+        assert_eq!(
+            more,
+            "# mío\r\n[wsl2]\r\nmemory=4GB\r\n; nota\r\nprocessors=2\r\n\r\n[experimental]\r\nsparseVhd=true\r\n"
+        );
+        let changed = ini_set(&more, "WSL2", "memory", "8GB");
+        assert_eq!(ini_get(&changed, "wsl2", "memory"), "8GB");
+        assert_eq!(changed.matches("emory=").count(), 1);
+        assert_eq!(ini_set(&more, "wsl2", "processors", ""), text);
+        // Sin sección (gradle.properties, .npmrc) y con la sección por crear.
+        assert_eq!(
+            ini_set("", "", "org.gradle.parallel", "true"),
+            "org.gradle.parallel=true\n"
+        );
+        assert_eq!(ini_get("#a=1\na=\"x y\"\n[s]\na=2\n", "", "a"), "x y");
+        let aws = ini_set(
+            "[profile obra]\nregion=eu-west-1\n",
+            "default",
+            "output",
+            "table",
+        );
+        assert_eq!(
+            aws,
+            "[profile obra]\nregion=eu-west-1\n\n[default]\noutput=table\n"
+        );
+        assert_eq!(ini_get(&aws, "default", "region"), "");
+    }
+
+    #[test]
+    fn un_archivo_que_no_es_utf8_no_se_pisa() {
+        let dir = std::env::temp_dir().join(format!("wt-programas-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(&path, b"nombre=Garc\xEDa\n").unwrap();
+        assert!(text_to_edit(&path).unwrap_err().contains("UTF-8"));
+        assert_eq!(text_to_edit(&dir.join("no-existe")).unwrap(), "");
+        // La copia es la de antes del primer cambio, no la del último.
+        backup_once(&path).unwrap();
+        std::fs::write(&path, "otra=1\n").unwrap();
+        backup_once(&path).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("config.wterminal-bak")).unwrap(),
+            b"nombre=Garc\xEDa\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn las_variables_se_guardan_como_las_lee_cada_programa() {
+        use SettingKind::{Choice, Toggle};
+        assert!(is_env_id("PYTHONUTF8") && is_env_id("_ZO_ECHO") && is_env_id("DIRCMD"));
+        assert!(!is_env_id("prompt") && !is_env_id("core.editor") && !is_env_id("editMode"));
+        assert_eq!(env_stored("DENO_NO_PROMPT", Toggle, "false", "true"), "1");
+        assert_eq!(env_stored("DENO_NO_PROMPT", Toggle, "false", "false"), "");
+        assert_eq!(env_stored("CGO_ENABLED", Toggle, "true", "false"), "0");
+        assert_eq!(env_stored("CGO_ENABLED", Toggle, "true", "true"), "");
+        assert_eq!(
+            env_stored("CARGO_BUILD_INCREMENTAL", Toggle, "true", "false"),
+            "false"
+        );
+        assert_eq!(
+            env_stored("CARGO_NET_OFFLINE", Toggle, "false", "true"),
+            "true"
+        );
+        assert_eq!(env_stored("BAT_PAGING", Choice, "auto", "never"), "never");
+        assert_eq!(env_stored("BAT_PAGING", Choice, "auto", "auto"), "");
+        assert_eq!(env_stored("BAT_PAGING", Choice, "auto", ""), "");
+        assert_eq!(env_shown(Toggle, "0"), "false");
+        assert_eq!(env_shown(Toggle, "True"), "true");
+        assert_eq!(env_shown(Toggle, ""), "");
+    }
+
+    #[test]
+    fn las_lineas_nuevas_de_git_bash_van_a_su_archivo() {
+        for (id, file) in [
+            ("historyFileSize", ".bashrc"),
+            ("historyAppend", ".bashrc"),
+            ("historyTime", ".bashrc"),
+            ("autocd", ".bashrc"),
+            ("showAllIfAmbiguous", ".inputrc"),
+            ("coloredStats", ".inputrc"),
+            ("historySearchArrows", ".inputrc"),
+        ] {
+            assert_eq!(gitbash_file(id), file, "{id}");
+            let value = if id == "historyFileSize" {
+                "5000"
+            } else {
+                "true"
+            };
+            let line = gitbash_line(id, value).unwrap_or_else(|| panic!("{id} sin línea"));
+            assert_eq!(
+                line.starts_with("set ") || line.starts_with('"'),
+                file == ".inputrc",
+                "{line}"
+            );
+        }
+        assert!(gitbash_line("historyFileSize", "1; rm -rf ~").is_none());
+    }
 
     #[test]
     fn el_bloque_de_git_bash_no_toca_lo_demas() {
@@ -822,10 +1151,10 @@ mod tests {
     fn el_toml_de_codex_cambia_solo_su_clave() {
         let text = "model = \"gpt-5\"\n# nota\n\n[mcp_servers.x]\ncommand = \"y\"\n";
         assert_eq!(toml_get(text, "model"), "gpt-5");
-        let changed = toml_set(text, "approval_policy", Some("on-request"));
+        let changed = toml_set(text, "approval_policy", Some("on-request".into()));
         assert!(changed.starts_with("approval_policy = \"on-request\"\n"));
         assert!(changed.contains("[mcp_servers.x]\ncommand = \"y\""));
-        let replaced = toml_set(&changed, "model", Some("o4"));
+        let replaced = toml_set(&changed, "model", Some("o4".into()));
         assert_eq!(toml_get(&replaced, "model"), "o4");
         // Una clave igual dentro de una tabla no cuenta como la de arriba.
         assert_eq!(toml_get("[t]\nmodel = \"x\"\n", "model"), "");

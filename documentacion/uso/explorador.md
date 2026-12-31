@@ -26,7 +26,7 @@ archivos**, que abre el del sistema en la misma carpeta ([§ 8](#9-abrir-en-el-g
 | `Ctrl+Shift+E` (`shortcutToggleExplorer`) | Lo mismo, desde el teclado y aunque el foco esté en la terminal |
 | `:panel explorer` / `:panel close` | Lo abre o cierra todo desde la terminal |
 | La paleta (`Ctrl+Shift+P`) › «Mostrar explorador» | Lo mismo, buscando |
-| Ajustes › Comportamiento › «Explorador de archivos» (`showExplorerPanel`) | Apagado, desaparece el botón y el atajo no hace nada; `:panel explorer` dice que está oculto y cómo encenderlo |
+| Ajustes › Personalización › «Explorador de archivos» (`showExplorerPanel`) | Apagado, desaparece el botón y el atajo no hace nada; `:panel explorer` dice que está oculto y cómo encenderlo |
 
 Abrir un panel grande (Ajustes, Entorno y dependencias…) oculta el explorador,
 y al cerrarlo la terminal recupera el ancho.
@@ -189,7 +189,7 @@ falle (`explorer/viewers.rs`).
 | La carpeta de cada pestaña | `TabRegistry` (`cwd_of`, `explorer_dir`) en `src-tauri/src/terminal/tabs.rs` |
 
 ```mermaid
-flowchart LR
+flowchart TD
     Shell["La shell de la pestaña<br/>publica su carpeta (OSC 7)"] --> Tabs["tabs.rs cwd_of"]
     Tabs -->|"evento current-directory-changed"| Follow{"¿«Seguir la ruta<br/>de la terminal» activo?"}
     Follow -->|"no"| Stay["el panel se queda<br/>en la carpeta que se eligió"]

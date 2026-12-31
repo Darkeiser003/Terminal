@@ -65,10 +65,11 @@ da `session_files::e2e_powershell_history_line` y se aplica dos veces:
 | `USER_DATA_DIR/logs/main.log` | Arranque, PTY, errores y métricas | `infrastructure/logger.rs`, E2E |
 | `USER_DATA_DIR/install-actions-cache.json` | Estado conocido por ID de acción | `packages/commands.rs` |
 | `USER_DATA_DIR/install-actions-snapshot.json` | Catálogo entero (órdenes incluidas) con esquema, idioma y sello de la build que lo escribió | `packages/commands.rs`; se descarta si cambia el esquema, el idioma o la build (22-11) |
+| `USER_DATA_DIR/wsl-distros.json` | Lo último que se supo de cada distro (shells, herramientas), para el selector mientras llega la detección | `environments/wsl.rs`; solo se usan las que siguen instaladas |
 | `LEGACY_USER_DATA_DIR` | Datos antiguos bajo el nombre visible | `config/migration.rs` los migra al slug estable |
 | `documents/<nombre de proyectos>` | Carpeta inicial de repositorios descargados | `projects/commands.rs`, ajustable por usuario |
 | `temp/<slug>/<pid>/` | Archivos de inicialización, banner y ayuda de esta sesión | `terminal/session_files.rs`; cada proceso usa su PID |
-| `release/` | Solo lo que se sube a GitHub: instalador, portable de un solo archivo, ZIP desempaquetado y `SHA256SUMS.txt` con sus firmas `.sig`/`.sshsig`; con validaciones pendientes, también `NO-PUBLICAR.txt` | `windows/build.ps1`; la build completa aparta lo demás a `src-tauri/target/dist/release-anterior/` |
+| `release/` | Solo lo que se sube a GitHub: instalador, ZIP desempaquetado, informe y `SHA256SUMS.txt` con sus firmas `.sig`/`.sshsig`; con validaciones pendientes, también `NO-PUBLICAR.txt` | `windows/build.ps1`; la build completa aparta lo demás a `src-tauri/target/dist/release-anterior/` |
 | `src-tauri/target/dist/` | Carpeta desempaquetada (`WTerminal-<versión>`), salidas de las builds rápidas (`dev/`, `-dev`) y release anterior apartada | `windows/build.ps1`; ignorada por git |
 | Directorio `E2E_CAPTURE_DIR` | Capturas, vídeo, segmentos nativos y frames de checkpoints | `tests/e2e/smoke.mjs` |
 | `tests/e2e/fake-ai-tui.mjs` | Simulador de una IA de terminal (como `gh.cmd` para GitHub): caja del ancho que anuncia la PTY, spinner redibujado unas 20 veces por segundo con salida sincronizada, modo en línea o `--alt`, eco de lo escrito y respuesta; anota en `FAKE_AI_REPORT` las columnas y filas que vio. Lo usa el escenario `E2E_AI_TUI_ONLY`. |

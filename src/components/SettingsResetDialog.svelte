@@ -5,7 +5,8 @@
     import { onMount } from 'svelte';
     import * as api from '../lib/api';
     import { app } from '../lib/appState.svelte';
-    import { dangerousGroups, keysForGroups, RESET_GROUPS, RESET_TABS, tabState, type ResetRisk, type ResetTab } from '../lib/settings-reset';
+    import { changedCount, dangerousGroups, keysForGroups, RESET_GROUPS, RESET_TABS, tabState, type ResetRisk, type ResetTab } from '../lib/settings-reset';
+    import { settingsTabLabel } from '../lib/settings-tabs';
     import type { ProfileStatus } from '../lib/types';
 
     let { busy = false, onCancel, onConfirm }: {
@@ -17,15 +18,19 @@
     let selected = $state<string[]>([]);
     let cancelButton = $state<HTMLButtonElement | undefined>(undefined);
 
+    /** Ver solo los apartados con algo cambiado; lo marcado no depende de ello. */
+    let onlyChanged = $state(false);
+    const changed = $derived(new Map(RESET_GROUPS.map((group) => [
+        group.id,
+        app.preferences && app.defaults ? changedCount(group, app.preferences, app.defaults) : 0,
+    ])));
+    const shown = $derived(onlyChanged ? RESET_GROUPS.filter((group) => changed.get(group.id)) : RESET_GROUPS);
+
     const chosen = $derived(new Set(selected));
     const allChosen = $derived(selected.length === RESET_GROUPS.length);
     const dangerous = $derived(dangerousGroups(selected));
 
-    function tabLabel(tab: ResetTab): string {
-        if (tab === 'appearance') return app.t('settings.appearance', 'Apariencia');
-        if (tab === 'terminal') return app.t('settings.terminal', 'Terminal');
-        return app.t('settings.behavior', 'Comportamiento');
-    }
+    const tabLabel = (tab: ResetTab): string => settingsTabLabel(tab, (key, fallback) => app.t(key, fallback));
 
     function riskLabel(risk: ResetRisk): string {
         if (risk === 'danger') return app.t('settings.resetDialog.riskDanger', 'Borra cosas tuyas');
@@ -90,6 +95,7 @@
 >
     <div
         class="reset-dialog"
+        data-protected
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="settings-reset-title"
@@ -126,8 +132,12 @@
             </div>
         {/if}
 
+        <label class="only-changed">
+            <input type="checkbox" data-testid="settings-reset-only-changed" bind:checked={onlyChanged} />
+            {app.t('settings.resetDialog.onlyChanged', 'Ver solo lo que has cambiado')}
+        </label>
         <div class="tabs">
-            {#each RESET_TABS as tab (tab)}
+            {#each RESET_TABS.filter((tab) => shown.some((group) => group.tab === tab)) as tab (tab)}
                 {@const state = tabState(tab, chosen)}
                 <fieldset>
                     <legend>
@@ -142,7 +152,7 @@
                             {tabLabel(tab)}
                         </label>
                     </legend>
-                    {#each RESET_GROUPS.filter((group) => group.tab === tab) as group (group.id)}
+                    {#each shown.filter((group) => group.tab === tab) as group (group.id)}
                         <label class="group" data-risk={group.risk}>
                             <input
                                 type="checkbox"
@@ -153,6 +163,7 @@
                             <span class="text">
                                 <span class="title">
                                     <span>{app.t(`settings.reset.${group.id}`, group.label)}</span>
+                                    {#if changed.get(group.id)}<span class="changed" data-testid={`settings-reset-changed-${group.id}`}>{app.t('settings.programsChanged', '{count} cambiados').replace('{count}', String(changed.get(group.id)))}</span>{/if}
                                     <span class="risk">{riskLabel(group.risk)}</span>
                                 </span>
                                 <small>{app.t(`settings.reset.${group.id}Hint`, group.hint)}</small>
@@ -160,6 +171,8 @@
                         </label>
                     {/each}
                 </fieldset>
+            {:else}
+                <p class="intro">{app.t('settings.resetDialog.nothingChanged', 'No has cambiado nada: todo está como viene de fábrica.')}</p>
             {/each}
         </div>
 
@@ -225,6 +238,22 @@
         color: var(--muted);
     }
 
+    .only-changed {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+    }
+
+    .changed {
+        padding: 0 6px;
+        border-radius: 8px;
+        background: var(--accent-soft);
+        color: var(--accent-on-soft);
+        font-size: 11px;
+        white-space: nowrap;
+    }
+
     /* Los perfiles portables, antes de las casillas (17-11). */
     .profiles {
         display: flex;
@@ -273,7 +302,7 @@
     legend {
         padding: 6px 0 2px;
         color: var(--muted);
-        font-size: 10.5px;
+        font-size: 11px;
         font-weight: 600;
         letter-spacing: 0.05em;
         text-transform: uppercase;
@@ -330,7 +359,7 @@
 
     .risk {
         color: var(--muted);
-        font-size: 10.5px;
+        font-size: 11px;
     }
 
     .group[data-risk='danger'] .risk {

@@ -4,18 +4,16 @@ import type { InstallAction } from './types';
  *  `install_check` para una herramienta. Vive aparte del componente para que
  *  `scripts/test-frontend-logic.mjs` lo pruebe con casos reales. */
 
-/** «Instalar»: la acción sin verbo o con el verbo «Instalar»/«Install». */
-export function isInstallAction(action: Pick<InstallAction, 'verb'>): boolean {
-    return action.verb === null
-        || /^(?:Instalar|Install)$/i.test(action.verb ?? '');
+/** «Instalar»: la acción sin verbo o con ese verbo, en cualquier idioma. */
+export function isInstallAction(action: Pick<InstallAction, 'verb' | 'verbKey'>): boolean {
+    return !action.verb || action.verbKey === 'verb.install';
 }
 
 /** Diagnóstico: estado, versión, listas, dispositivos o reiniciar un
  *  servicio, por su verbo o por el final de su id. Una sonda tardía no debe
  *  convertirlos en tarjetas desaparecidas. */
-export function isDiagnosticAction(action: Pick<InstallAction, 'verb' | 'id'>): boolean {
-    return /^(?:Comprobar|Check|Ver(?:\s+versión)?|Mostrar|View|Listar|List|Reiniciar|Restart)$/i
-        .test(action.verb ?? '')
+export function isDiagnosticAction(action: Pick<InstallAction, 'verbKey' | 'id'>): boolean {
+    return ['deps.check', 'verb.view', 'verb.restart'].includes(action.verbKey ?? '')
         || /(?:-check|-version|-list|-devices|-restart)$/i.test(action.id);
 }
 
@@ -28,7 +26,7 @@ export function isDiagnosticAction(action: Pick<InstallAction, 'verb' | 'id'>): 
  *  devuelve ya (`is_version_action`). La lista de WSL o la comprobación de CrossOver
  *  no llevan `requires` y siguen. Los timeouts no pasan por aquí: vuelven
  *  como `unknown` y los resuelve `finalizeUnknownActions`. */
-export function keepsWhenAbsent(action: Pick<InstallAction, 'verb' | 'id' | 'requiresCmd'>): boolean {
+export function keepsWhenAbsent(action: Pick<InstallAction, 'verbKey' | 'id' | 'requiresCmd'>): boolean {
     return isDiagnosticAction(action) && !action.requiresCmd;
 }
 

@@ -16,7 +16,7 @@
 > la carpeta que el explorador está enseñando o ser una ruta que el panel
 > acaba de mostrar. Una ruta suelta se rechaza.
 
-*Rust · 1317 líneas*
+*Rust · 1417 líneas*
 
 ## Comandos IPC
 
@@ -44,22 +44,23 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `scripts_pick_target` | `mode: String` | `pickTarget` | — | `scripts:pickTarget`. Elegir el archivo o la carpeta sobre la que actuará un script: muchas de las utilidades importadas esperan una ruta como argumento y sin ella no hacen nada útil. |
 | `scripts_pin` | `item_path: String, pinned: bool` | `pinScript` | [`src/components/ScriptsPanel.svelte`](../../../src/components/ScriptsPanel.svelte.md) | `scripts:pin` |
 | `scripts_run` | `tab_id: String, path: String, as_admin: Option<bool>, args: Option<String>` | `runScript` | [`src/components/ScriptsPanel.svelte`](../../../src/components/ScriptsPanel.svelte.md) | `scripts:run` |
-| `system_drive_free_bytes` | `—` | `systemDriveFreeBytes` | [`src/components/DependenciesPanel.svelte`](../../../src/components/DependenciesPanel.svelte.md) | Bytes libres en la unidad del sistema, o `None` si no se puede medir. |
+| `system_drive_free_bytes` | `—` | `systemDriveFreeBytes` | [`src/lib/low-disk.ts`](../../../src/lib/low-disk.ts.md) | Bytes libres en la unidad del sistema, o `None` si no se puede medir. |
 | `terminal_save_output` | `file_name: String, text: String` | `saveTerminalOutput` | [`src/components/TerminalPane.svelte`](../../../src/components/TerminalPane.svelte.md) | Guarda el historial de una terminal. La ruta sale del diálogo nativo y no de la interfaz: así un comando IPC no puede escribir en una ruta sin que nadie la haya elegido. El E2E, que no puede pulsar el diálogo, usa su propia ruta. |
-| `window_request_attention` | `—` | `requestWindowAttention` | [`src/components/TerminalPane.svelte`](../../../src/components/TerminalPane.svelte.md) | Una orden larga terminó con la ventana en segundo plano: la barra de tareas avisa sin robar el foco. |
+| `window_request_attention` | `—` | `requestWindowAttention` | [`src/components/TerminalPane.svelte`](../../../src/components/TerminalPane.svelte.md), [`src/lib/install-queue.svelte.ts`](../../../src/lib/install-queue.svelte.ts.md) | Una orden larga terminó con la ventana en segundo plano: la barra de tareas avisa sin robar el foco. |
 
 ## Lo que expone
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
 | `launch_context` | función | — |
-| `FilterOption` | estructura | — |
 | `ScriptsPanel` | estructura | — |
+| `e2e_save_output_path` | función | — |
 | `ActionResult` | estructura | — |
 | `ActionResult::ok` | función | — |
 | `ActionResult::failed` | función | — |
 | `ActionResult::failed_t` | función | Errores fijos que se muestran directamente en los paneles. Se resuelven antes de cruzar IPC; los diagnósticos de procesos externos siguen viajando tal cual porque no son frases del catálogo. |
 | `preferred_script_environment` | función | Entorno preferido para ejecutar un script shell cuando hay que abrir una pestaña nueva. Si el usuario eligió uno en Ajustes, se respeta. Si no, y el script pide una familia unix (bash/sh/zsh), se prefieren las distribuciones WSL sobre Git Bash (Msys): así Git Bash no es el por defecto en Windows y el usuario trabaja en la distro que usa de verdad. Wine queda excluido: su aislamiento de filesystem lo hace inadecuado como opción por defecto. |
+| `program_environment` | función | El entorno para lo que se ejecuta con un programa y no con una shell concreta (`scripts/runners.rs`): el que el usuario eligió para los scripts; si no, el suyo de siempre, y si ese es una distro o un REPL, PowerShell o cmd: los programas que instala WTerminal están en Windows. |
 | `OpenDirectoryResult` | estructura | — |
 
 ## Ajustes que lee
@@ -72,15 +73,15 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 **Usa:** [`src-tauri/src/app/state.rs`](state.rs.md), [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md), [`src-tauri/src/config/settings.rs`](../config/settings.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/explorer/files.rs`](../explorer/files.rs.md), [`src-tauri/src/explorer/mod.rs`](../explorer/mod.rs.md), [`src-tauri/src/explorer/viewers.rs`](../explorer/viewers.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/scripts/mod.rs`](../scripts/mod.rs.md), [`src-tauri/src/terminal/console_ui.rs`](../terminal/console_ui.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/external_open.rs`](external_open.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md)
+**Lo usan:** [`src-tauri/src/app/external_open.rs`](external_open.rs.md), [`src-tauri/src/config/skins.rs`](../config/skins.rs.md), [`src-tauri/src/projects/commands.rs`](../projects/commands.rs.md), [`src-tauri/src/terminal/tabs.rs`](../terminal/tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 
 6 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - La profundidad pedida manda sobre la preferencia
-- Los filtros conservan los identificadores del original
 - El entorno de scripts no elige wine ni entornos no automaticos
+- Un programa se abre en la shell elegida la de siempre o una del equipo
 - Un panel vacio lleva los topes de profundidad
 - El resultado de una accion viaja con los nombres esperados
 - La biblioteca no inyecta operaciones de la release
@@ -91,6 +92,6 @@ Usa 13 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`console.asAdmin` · `error.folderNotInView` · `error.noFolderOpen` · `error.noShell` · `error.noTab` · `error.notAuthorised` · `error.notInView` · `error.nothingCopied` · `error.replNotShell` · `error.writeFailed` · `explorer.noManager` · `scripts.openFailed` · `verb.run`
+`console.asAdmin` · `error.folderNotInView` · `error.noFolderOpen` · `error.noShell` · `error.noTab` · `error.notAuthorised` · `error.notInView` · `error.nothingCopied` · `error.replNotShell` · `error.writeFailed` · `explorer.unknownManager` · `scripts.openFailed` · `verb.run`
 
 </details>

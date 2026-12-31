@@ -49,7 +49,7 @@ etc.), una shell distinta o argumentos no compatibles se excluyen del panel de
 botones seguros para no inventar parámetros; las que modifican el sistema piden
 confirmación. La E2E optativa comprueba también
 que la selección sobrevive a cerrar y reabrir la Biblioteca. También puedes
-abrir esta misma configuración desde **Ajustes → Comportamiento** o escribiendo
+abrir esta misma configuración desde **Ajustes → Sistema** o escribiendo
 `:ltools` / `:tools`; ambos accesos llevan al único selector compartido.
 
 ### 6.2 Al pulsar una acción

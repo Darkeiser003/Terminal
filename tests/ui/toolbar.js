@@ -12,7 +12,7 @@ app.environmentsLoaded = true;
 app.createTab = async (id) => { window.lastReplId = id; return 'created-tab'; };
 
 window.configureToolbar = async ({ favorites = 0, refresh = true, selector = true, language = 'es' }) => {
-    app.environments = [
+    app.detectedEnvironments = [
         { id: 'bash', label: 'Docker container with a very long environment name to check truncation', group: 'Shells', available: true },
         ...Array.from({ length: favorites }, (_, index) => ({
             id: `repl-${index}`, label: `Example language ${index} · REPL`,
@@ -21,7 +21,8 @@ window.configureToolbar = async ({ favorites = 0, refresh = true, selector = tru
     ];
     app.preferences = {
         language, showEnvironmentSelector: selector, showRefreshButton: refresh,
-        favoriteReplIds: app.environments.slice(1).map(env => env.id).join(','),
+        favoriteReplIds: app.detectedEnvironments.slice(1).map(env => env.id).join(','),
+        hiddenEnvironmentIds: '',
     };
     app.catalog = { language, strings: catalogs[`../../src-tauri/locales/${language}.json`] };
     window.lastReplId = null;

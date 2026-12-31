@@ -12,23 +12,23 @@ CLI (`Mode` en `agent_chat.rs`):
 
 | Modo | Qué hace | Claude Code | Codex | Gemini | Qwen | Copilot |
 |---|---|---|---|---|---|---|
-| Manual | lo que pida permiso se le niega (el chat no puede preguntarte): lee, no cambia nada | de serie con `-p` | `-s read-only` | — | — | `--deny-tool shell --deny-tool write` |
+| Solicitar aprobación | lo que pida permiso se le niega (el chat no puede preguntarte): lee, no cambia nada | de serie con `-p` | `-s read-only` | — | — | `--deny-tool shell --deny-tool write` |
 | Plan | solo lee y propone | `--permission-mode plan` | — | `--approval-mode plan` | `--approval-mode plan` | — |
 | Aceptar ediciones | cambia archivos de la carpeta de la pestaña sin preguntarte | `--permission-mode acceptEdits` | `-s workspace-write` | `--approval-mode auto_edit` | `--approval-mode auto-edit` | `--deny-tool shell` |
-| Auto | el propio agente decide qué es seguro y lo hace; lo arriesgado lo frena | `--permission-mode auto` | `--approve-for-me` | — | `--approval-mode auto` | — |
-| Omitir permisos | hace todo sin preguntarte, también ejecutar órdenes y borrar archivos | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | `--approval-mode yolo` | `--approval-mode yolo` | sin denegar nada |
+| Aprobar automáticamente | el propio agente decide qué es seguro y lo hace; lo arriesgado lo frena | `--permission-mode auto` | `--approve-for-me` | — | `--approval-mode auto` | — |
+| Acceso completo | hace todo sin preguntarte, también ejecutar órdenes y borrar archivos | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | `--approval-mode yolo` | `--approval-mode yolo` | sin denegar nada |
 
-- El de fábrica de cada agente es el primero de su fila (Manual o Plan): **solo
+- El de fábrica de cada agente es el primero de su fila (Solicitar aprobación o Plan): **solo
   lee**.
 - Crush (`crush run` no tiene `--yolo`) y los que solo contestan texto (llm,
   ShellGPT, mods, AIChat, Ollama) no tienen modos: el selector no sale.
 - **Continue y opencode:** Plan (de fábrica: `--readonly` y `--agent plan`) y
-  Omitir permisos (`--auto` en los dos).
+  Acceso completo (`--auto` en los dos).
 - **Amp solo tiene «Aceptar ediciones»** (14-11): en `-x` edita archivos sin
   preguntar y deniega las órdenes que no tenga permitidas; no tiene modo de
   solo leer. Sin `agentChatCanEdit` no se lanza y sale en «Solo en su
   pestaña» con ese motivo.
-- **Grok solo tiene «Omitir permisos»** (14-11): con `-p` aprueba él solo todas
+- **Grok solo tiene «Acceso completo»** (14-11): con `-p` aprueba él solo todas
   sus operaciones (`allOperations`: órdenes y cambios de archivos) y no puede
   quedarse en solo leer (`--max-tool-rounds 0` vale 400 en su código). Sin los
   dos ajustes no se lanza aunque no se elija nada, y sale en «Solo en su
@@ -43,16 +43,16 @@ CLI (`Mode` en `agent_chat.rs`):
 
 | Ajuste | Apagado (de fábrica) | Encendido |
 |---|---|---|
-| `agentChatCanEdit`, «Dejar que los agentes del chat editen archivos» | solo Manual y Plan; los demás salen en gris con «actívalo en Ajustes» | también «Aceptar ediciones» (pasa a ser el de fábrica) y «Auto» |
-| `agentChatAllowBypass`, «Dejar elegir «Omitir permisos» en el chat» | «Omitir permisos» en gris | se puede elegir a mano; pide también el de arriba |
+| `agentChatCanEdit`, «Dejar que los agentes del chat editen archivos» | solo Solicitar aprobación y Plan; los demás salen en gris con «actívalo en Ajustes» | también «Aceptar ediciones» (pasa a ser el de fábrica) y «Aprobar automáticamente» |
+| `agentChatAllowBypass`, «Dejar elegir «Acceso completo» en el chat» | «Acceso completo» en gris | se puede elegir a mano; pide también el de arriba |
 
 - **Lo comprueba también el backend:** un modo que edita sin el ajuste da
-  `mode-needs-edit`, y «Omitir permisos» sin los dos, `mode-needs-bypass`.
+  `mode-needs-edit`, y «Acceso completo» sin los dos, `mode-needs-bypass`.
   Nunca se cambia por otro en silencio.
-- «Omitir permisos» **nunca es el de fábrica**, con ningún ajuste; una prueba
+- «Acceso completo» **nunca es el de fábrica**, con ningún ajuste; una prueba
   comprueba que `yolo`, `bypass` y `dangerously…` solo están en ese modo.
-- La cabecera del chat enseña el modo cuando edita (en rojo si es «Omitir
-  permisos»), y con «Omitir permisos» sale además un aviso debajo de los
+- La cabecera del chat enseña el modo cuando edita (en rojo si es «Acceso
+  completo»), y con «Acceso completo» sale además un aviso debajo de los
   selectores.
 - Si apagas un ajuste, el modo elegido que ya no vale vuelve al de fábrica.
 

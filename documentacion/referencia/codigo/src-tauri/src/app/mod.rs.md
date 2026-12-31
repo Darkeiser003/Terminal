@@ -8,4 +8,4 @@
 
 > Coordinación de la aplicación y comandos Tauri generales.
 
-*Rust · 9 líneas*
+*Rust · 12 líneas*

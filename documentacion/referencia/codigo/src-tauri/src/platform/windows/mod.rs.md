@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../../../../arquitectura/mapa-del-codigo/README.md)): Adaptador Windows.
 
-*Rust · 227 líneas*
+*Rust · 234 líneas*
 
 ## Lo que expone
 

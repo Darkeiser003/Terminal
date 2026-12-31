@@ -1,8 +1,8 @@
 //! Programas que su instalador deja fuera del PATH.
 //!
 //! WinGet instala MariaDB, PostgreSQL, R, OpenVPN, QEMU, MySQL, Make,
-//! Maxima, SWI-Prolog o 7-Zip con su instalador de siempre, y ninguno añade
-//! su carpeta `bin` al PATH. Con la carpeta propia acaban en
+//! Maxima, SWI-Prolog, 7-Zip, GNU Octave, LLVM o SuperCollider con su
+//! instalador de siempre, y ninguno añade su carpeta `bin` al PATH. Con la carpeta propia acaban en
 //! `<carpeta propia>\programas\<id>` y sin ella en Program Files, pero en los
 //! dos casos `mariadb`, `psql` o `R` no se encontraban: «Ver versión» daba
 //! «no se reconoce», sus entornos (`lang:mariadb`, `lang:r`…) no salían y la
@@ -103,7 +103,86 @@ pub const PROGRAM_BINS: &[ProgramBin] = &[
         sub: "",
         exe: "7z.exe",
     },
+    // 20-12, instalación real: «Ver versión» de Octave daba «no se reconoce».
+    // Se registra como «Octave 11.3.0 (Local)» con su carpeta versionada en
+    // `InstallLocation`; sus ejecutables están en `mingw64\bin`.
+    ProgramBin {
+        display_prefix: "Octave ",
+        store_dir: "GNU.Octave",
+        program_files_dir: None,
+        sub: "mingw64\\bin",
+        exe: "octave.exe",
+    },
+    ProgramBin {
+        display_prefix: "AutoHotkey",
+        store_dir: "AutoHotkey.AutoHotkey",
+        program_files_dir: Some("AutoHotkey"),
+        sub: "v2",
+        exe: "AutoHotkey64.exe",
+    },
+    ProgramBin {
+        display_prefix: "Oracle VirtualBox",
+        store_dir: "Oracle.VirtualBox",
+        program_files_dir: Some("Oracle\\VirtualBox"),
+        sub: "",
+        exe: "VBoxManage.exe",
+    },
+    // Git solo deja `git` en el PATH. Su `sh` hace falta para lo que lo busca
+    // por su nombre, como las recetas de `just` (25-12).
+    ProgramBin {
+        display_prefix: "Git",
+        store_dir: "Git.Git",
+        program_files_dir: Some("Git"),
+        sub: "bin",
+        exe: "sh.exe",
+    },
+    // Su carpeta lleva la versión; se registra solo con el icono, que es sclang.
+    ProgramBin {
+        display_prefix: "SuperCollider",
+        store_dir: "SuperCollider.SuperCollider",
+        program_files_dir: None,
+        sub: "",
+        exe: "sclang.exe",
+    },
+    // LLVM, en silencio, no se añade al PATH (su instalador lo pregunta).
+    ProgramBin {
+        display_prefix: "LLVM",
+        store_dir: "LLVM.LLVM",
+        program_files_dir: Some("LLVM"),
+        sub: "bin",
+        exe: "clang.exe",
+    },
 ];
+
+/// Los que en «Aplicaciones instaladas» no dicen su carpeta ni su icono, y la
+/// clave propia (en `HKLM\Software`) y el valor donde la dejan. Sin esto, al
+/// cambiar o restablecer la carpeta propia dejaban de encontrarse (27-12).
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+const OWN_KEYS: &[(&str, &str, &str)] = &[
+    ("OpenVPN", "OpenVPN", ""),
+    ("7-Zip", "7-Zip", "Path"),
+    ("Oracle VirtualBox", r"Oracle\VirtualBox", "InstallDir"),
+];
+
+/// La carpeta de un programa: la que registró o, si no registró ninguna, la de
+/// su clave propia, que lee `read(clave, valor)`.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+fn location_or_own_key(
+    name: &str,
+    location: String,
+    read: &dyn Fn(&str, &str) -> Option<String>,
+) -> String {
+    if !location.trim().is_empty() {
+        return location;
+    }
+    OWN_KEYS
+        .iter()
+        .find(|(prefix, _, _)| name.trim_start().starts_with(prefix))
+        .and_then(|(_, key, value)| read(key, value))
+        .unwrap_or_default()
+}
 
 /// Una entrada de «Aplicaciones instaladas»: nombre, `InstallLocation` y
 /// `DisplayIcon` (sin el `,0` del final).
@@ -197,6 +276,12 @@ fn registered_programs() -> Vec<RegisteredProgram> {
     };
     use winreg::RegKey;
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    let own_key = |key: &str, value: &str| {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(format!(r"Software\{key}"), KEY_READ | KEY_WOW64_64KEY)
+            .and_then(|key| key.get_value::<String, _>(value))
+            .ok()
+    };
     let mut programs = Vec::new();
     for (hive, flags) in [
         (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY),
@@ -217,9 +302,10 @@ fn registered_programs() -> Vec<RegisteredProgram> {
             {
                 continue;
             }
+            let location = key.get_value("InstallLocation").unwrap_or_default();
             programs.push(RegisteredProgram {
+                location: location_or_own_key(&display, location, &own_key),
                 name: display,
-                location: key.get_value("InstallLocation").unwrap_or_default(),
                 icon: key.get_value("DisplayIcon").unwrap_or_default(),
             });
         }
@@ -236,7 +322,11 @@ fn registered_programs() -> Vec<RegisteredProgram> {
 /// WTerminal. Se llama al arrancar, al guardar Ajustes y cada vez que una
 /// acción del panel instala o quita algo (`invalidate_detection_caches`).
 pub fn refresh() {
-    if !cfg!(windows) {
+    // Solo E2E: en un equipo que ya los tiene, la prueba de la cola necesita
+    // programas que falten.
+    let e2e_hidden = std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1")
+        && std::env::var("LTERMINAL_E2E_NO_PROGRAM_DIRS").as_deref() == Ok("1");
+    if !cfg!(windows) || e2e_hidden {
         crate::process::set_extra_path_tail(Vec::new());
         return;
     }
@@ -274,6 +364,32 @@ mod tests {
             location: location.into(),
             icon: icon.into(),
         }
+    }
+
+    /// 20-12: Octave (carpeta versionada, registrada) y LLVM (por la carpeta
+    /// propia) quedaban fuera del PATH y su «Ver versión» fallaba.
+    #[test]
+    fn octave_y_llvm_entran_por_su_registro_o_su_carpeta_propia() {
+        let octave = r"C:\Users\u\AppData\Local\Programs\GNU Octave\Octave-11.3.0";
+        let files = [
+            format!(r"{octave}\mingw64\bin\octave.exe"),
+            r"D:\wt\programas\LLVM.LLVM\bin\clang.exe".to_string(),
+        ];
+        let is_file = |path: &Path| files.iter().any(|file| Path::new(file) == path);
+        let registered = vec![entry("Octave 11.3.0 (Local)", octave, "")];
+        let dirs = program_bin_dirs_from(
+            &registered,
+            Some(Path::new(r"D:\wt\programas")),
+            &[PathBuf::from(r"C:\Program Files")],
+            &is_file,
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from(format!(r"{octave}\mingw64\bin")),
+                PathBuf::from(r"D:\wt\programas\LLVM.LLVM\bin"),
+            ]
+        );
     }
 
     #[test]
@@ -335,6 +451,64 @@ mod tests {
                 r"C:\Program Files\7-Zip",
             ]
         );
+    }
+
+    #[test]
+    fn git_deja_su_sh_y_los_que_empiezan_igual_no() {
+        let sh = r"C:\Program Files\Git\bin\sh.exe";
+        let dirs = program_bin_dirs_from(
+            &[
+                entry("GitHub CLI", r"C:\Program Files\GitHub CLI", ""),
+                entry("Git", r"C:\Program Files\Git\", ""),
+            ],
+            None,
+            &[],
+            &|path: &Path| path == Path::new(sh),
+        );
+        assert_eq!(dirs, vec![PathBuf::from(r"C:\Program Files\Git\bin")]);
+    }
+
+    #[test]
+    fn supercollider_entra_por_el_icono_de_su_carpeta_con_version() {
+        let dir = r"C:\Program Files\SuperCollider-3.14.1";
+        let sclang = format!(r"{dir}\sclang.exe");
+        let dirs = program_bin_dirs_from(
+            &[entry("SuperCollider Version 3.14.1", "", &sclang)],
+            Some(Path::new(r"D:\wt\programas")),
+            &[PathBuf::from(r"C:\Program Files")],
+            &|path: &Path| path == Path::new(&sclang),
+        );
+        assert_eq!(dirs, vec![PathBuf::from(dir)]);
+    }
+
+    #[test]
+    fn el_que_no_registra_su_carpeta_la_dice_en_su_clave() {
+        let read = |key: &str, value: &str| Some(format!(r"E:\p\{key}|{value}"));
+        for (name, expected) in [
+            ("OpenVPN", r"E:\p\OpenVPN|"),
+            ("7-Zip 26.06 (x64 edition)", r"E:\p\7-Zip|Path"),
+            (
+                "Oracle VirtualBox 7.2.24",
+                r"E:\p\Oracle\VirtualBox|InstallDir",
+            ),
+            ("QEMU", ""),
+        ] {
+            assert_eq!(location_or_own_key(name, String::new(), &read), expected);
+        }
+        // La que registró manda, y sin clave no hay nada que añadir.
+        assert_eq!(
+            location_or_own_key("OpenVPN", "D:\\a".into(), &read),
+            "D:\\a"
+        );
+        assert_eq!(
+            location_or_own_key("OpenVPN", String::new(), &|_, _| None),
+            ""
+        );
+        for (prefix, _, _) in OWN_KEYS {
+            assert!(PROGRAM_BINS
+                .iter()
+                .any(|program| program.display_prefix == *prefix));
+        }
     }
 
     #[test]

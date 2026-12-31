@@ -61,7 +61,7 @@ sequenceDiagram
     end
     U->>G: Subir (push)
     G->>T: github_git_terminal: git push, a la vista
-    Note over T: si pide credenciales o falla,<br/>se ve en la pestaña, como tecleado a mano
+    Note over T: si pide credenciales<br/>o falla, se ve en la<br/>pestaña, como tecleado<br/>a mano
 ```
 
 ## Si algo falla

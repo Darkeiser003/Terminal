@@ -2,7 +2,7 @@
 
 [Documentación](../../../../../README.md) › [Referencia del código](../../../README.md) › `src-tauri/src/terminal/spawn_cwd.rs`
 
-**Qué es** (del [mapa del código](../../../../../arquitectura/mapa-del-codigo/README.md)): Selección segura del cwd de una sesión nueva.
+**Qué es** (del [mapa del código](../../../../../arquitectura/mapa-del-codigo/README.md)): Selección segura del cwd de una sesión nueva, y `wsl --cd` para una carpeta de la distro.
 
 **Lo que dice el propio archivo:**
 
@@ -13,28 +13,31 @@
 > Cada shell traduce sola el directorio del proceso a su propia convención
 > (cmd y PowerShell lo usan tal cual, Git Bash lo ve como `/c/...`, WSL como
 > `/mnt/c/...`), así que heredar la carpeta es simplemente lanzar el pty ahí.
-> No hace falta escribir ningún `cd` en la terminal ni usar `wsl --cd`.
+> No hace falta escribir ningún `cd` en la terminal. Solo una carpeta de
+> dentro de la distro, que no puede ser la del proceso, va con `wsl --cd`.
 
-*Rust · 115 líneas*
+*Rust · 183 líneas*
 
 ## Lo que expone
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
 | `usable_spawn_cwd` | función | Devuelve el directorio heredado si de verdad sirve para este entorno, o `None` para que el llamante caiga al home: - los contenedores y los dispositivos ADB no comparten el sistema de archivos del host (Docker monta una carpeta fija en `/workspace`), - las rutas UNC (`\\wsl$\...`, unidades de red) no valen como directorio actual: cmd.exe no las admite y CreateProcess puede fallar, - y la carpeta tiene que existir todavía. |
+| `insert_wsl_folder` | función | Añade a `wsl.exe -d <distro> …` la carpeta de la distro en la que empezar. Dice si lo ha hecho. |
 | `resolve_spawn_cwd` | función | Directorio definitivo: el heredado si sirve, el propio del entorno (Docker monta el home del usuario) y, como último recurso, la carpeta personal. |
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md)
+**Usa:** [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/terminal/shell_paths.rs`](shell_paths.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-6 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+7 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - Una carpeta existente se hereda
 - Una carpeta que ya no existe no se hereda
 - Los contenedores y los dispositivos no heredan el host
 - Una ruta unc no vale como directorio actual
+- Una carpeta de la misma distro va con wsl cd
 - Sin candidato util manda el directorio propio del entorno
 - Sin nada util se cae al home

@@ -15,11 +15,12 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
+use super::run_rule::RunRule;
 use crate::environments::{Environment, ShellKind, Transport};
 use crate::file_explorer::{self, EntryKind};
 use crate::file_viewers;
 use crate::preferences;
-use crate::scripts::{self, FileCategory, LaunchContext, ScanOptions, Scope, ScriptEntry};
+use crate::scripts::{self, FileGroup, FileTypes, LaunchContext, ScanOptions, Scope, ScriptEntry};
 use crate::state::AppState;
 
 /// Tope de la cadena de argumentos que el usuario escribe para un script.
@@ -32,45 +33,14 @@ pub(crate) fn launch_context(env: &Environment) -> LaunchContext {
         container_root: env.container_root.clone(),
         // En producción manda el sistema donde se compiló.
         windows_host: None,
-    }
-}
-
-fn categories_from(raw: Option<Vec<String>>) -> Vec<FileCategory> {
-    scripts::normalize_categories(raw.as_deref())
-}
-
-fn categories_from_here(raw: Option<Vec<String>>) -> Vec<FileCategory> {
-    match raw {
-        None => scripts::default_here_categories(),
-        Some(ref values) => scripts::normalize_categories(Some(values)),
+        // Desde Git Bash también: su consola de administrador es un cmd.
+        git_bash: matches!(env.transport, Transport::Native | Transport::Msys)
+            .then(crate::environments::git_bash_behind_wsl)
+            .flatten(),
     }
 }
 
 // ---- Panel de scripts ----
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FilterOption {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub default: bool,
-}
-
-fn filter_options(is_here: bool) -> Vec<FilterOption> {
-    let defaults = if is_here {
-        scripts::default_here_categories()
-    } else {
-        scripts::default_categories()
-    };
-    scripts::file_filters()
-        .into_iter()
-        .map(|filter| FilterOption {
-            id: filter.id.id(),
-            label: filter.label,
-            default: defaults.contains(&filter.id),
-        })
-        .collect()
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +49,8 @@ pub struct ScriptsPanel {
     pub mode: &'static str,
     pub dir: String,
     pub scripts: Vec<ScriptEntry>,
-    pub filters: Vec<FilterOption>,
+    /// Los tipos de archivo que se pueden marcar, por grupos.
+    pub filters: Vec<FileGroup>,
     /// Solo en modo «Aquí»: hasta dónde se ha bajado y los topes del control.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u32>,
@@ -98,13 +69,14 @@ pub struct ScriptsPanel {
 /// Los anclados que siguen existiendo. De paso poda de `settings.json` los que
 /// ya no están: un script borrado no tiene por qué sobrevivir en la lista para
 /// siempre.
-fn pinned_scripts(state: &AppState) -> Vec<ScriptEntry> {
+fn pinned_scripts(state: &AppState, types: &FileTypes) -> Vec<ScriptEntry> {
     let guardados = scripts::pins::load(&crate::settings::load_settings());
     if guardados.is_empty() {
         return Vec::new();
     }
-    let (entradas, vivas) =
-        scripts::pins::resolve(&guardados, &|ruta| scripts::scan::describe_path(ruta));
+    let (entradas, vivas) = scripts::pins::resolve(&guardados, &|ruta| {
+        scripts::scan::describe_path(ruta, types)
+    });
     if vivas.len() != guardados.len() {
         crate::settings::save_settings(&scripts::pins::patch(&vivas));
     }
@@ -115,13 +87,17 @@ fn pinned_scripts(state: &AppState) -> Vec<ScriptEntry> {
 }
 
 impl ScriptsPanel {
-    fn empty(mode: &'static str, dir: &str, error: Option<String>) -> ScriptsPanel {
-        let is_here = mode == "here";
+    fn empty(
+        mode: &'static str,
+        dir: &str,
+        types: &FileTypes,
+        error: Option<String>,
+    ) -> ScriptsPanel {
         ScriptsPanel {
             mode,
             dir: dir.to_string(),
             scripts: Vec::new(),
-            filters: filter_options(is_here),
+            filters: types.groups.clone(),
             depth: None,
             min_depth: scripts::MIN_HERE_DEPTH,
             max_depth: scripts::MAX_HERE_DEPTH,
@@ -133,20 +109,21 @@ impl ScriptsPanel {
     }
 }
 
-fn library_panel(state: &AppState, categories: &[FileCategory]) -> ScriptsPanel {
+fn library_panel(state: &AppState, categories: Option<Vec<String>>) -> ScriptsPanel {
+    let types = FileTypes::here();
     let folder = crate::tabs::scripts_folder();
     // Las operaciones de sistema pertenecen al catálogo declarativo de LTools.
     // La Biblioteca de LTerminal solo muestra scripts del usuario; así una
     // release no duplica ni conserva una copia antigua de cada herramienta.
-    let found = scripts::list_all_scripts(&folder, categories);
+    let found = scripts::list_all_scripts(&folder, &types, &types.chosen(categories));
     state.remember_visible_items(&found);
     ScriptsPanel {
         dir: folder.to_string_lossy().to_string(),
         scripts: found,
         // Después de `remember_visible_items`, que vacía la lista blanca: los
         // anclados se añaden encima para poder lanzarse desde cualquier modo.
-        pinned: pinned_scripts(state),
-        ..ScriptsPanel::empty("library", "", None)
+        pinned: pinned_scripts(state, &types),
+        ..ScriptsPanel::empty("library", "", &types, None)
     }
 }
 
@@ -156,19 +133,21 @@ pub fn scripts_list(
     state: State<'_, Arc<AppState>>,
     categories: Option<Vec<String>>,
 ) -> ScriptsPanel {
-    library_panel(&state, &categories_from(categories))
+    library_panel(&state, categories)
 }
 
 fn here_panel(
     state: &AppState,
     tab_id: &str,
-    categories: &[FileCategory],
+    categories: Option<Vec<String>>,
     depth: u32,
 ) -> ScriptsPanel {
+    let types = FileTypes::here();
     let Some(dir) = state.tabs.here_dir(tab_id) else {
         return ScriptsPanel::empty(
             "here",
             "",
+            &types,
             Some(
                 "No se pudo traducir el directorio actual a una carpeta del host. \
                  Puedes usar el Explorador para revisar la ruta disponible."
@@ -180,10 +159,11 @@ fn here_panel(
         state.remember_visible_items(&[]);
         return ScriptsPanel {
             depth: Some(depth),
-            pinned: pinned_scripts(state),
+            pinned: pinned_scripts(state, &types),
             ..ScriptsPanel::empty(
                 "here",
                 &dir,
+                &types,
                 Some(
                     "No se pudo traducir el directorio actual a una carpeta del host. \
                      Puedes usar el Explorador para revisar la ruta disponible."
@@ -202,7 +182,7 @@ fn here_panel(
     if !state.script_scan_is_current(scan_request) {
         return ScriptsPanel {
             depth: Some(depth),
-            ..ScriptsPanel::empty("here", &dir, None)
+            ..ScriptsPanel::empty("here", &dir, &types, None)
         };
     }
     let total_started = std::time::Instant::now();
@@ -211,7 +191,8 @@ fn here_panel(
         Path::new(&dir),
         &ScanOptions {
             scope: Scope::Here,
-            categories,
+            types: &types,
+            wanted: &types.chosen(categories),
             max_depth: depth,
             source: "Aquí".to_string(),
             cancel_generation: Some((state.script_scan_generation(), scan_request)),
@@ -220,7 +201,7 @@ fn here_panel(
     if !state.script_scan_is_current(scan_request) {
         return ScriptsPanel {
             depth: Some(depth),
-            ..ScriptsPanel::empty("here", &dir, None)
+            ..ScriptsPanel::empty("here", &dir, &types, None)
         };
     }
     let scan_ms = scan_started.elapsed().as_millis() as u64;
@@ -228,7 +209,7 @@ fn here_panel(
     state.remember_visible_items(&result.scripts);
     let whitelist_ms = whitelist_started.elapsed().as_millis() as u64;
     let pinned_started = std::time::Instant::now();
-    let pinned = pinned_scripts(state);
+    let pinned = pinned_scripts(state, &types);
     let pinned_ms = pinned_started.elapsed().as_millis() as u64;
     log_info!(
         "Escaneo de scripts Aquí completado",
@@ -252,7 +233,7 @@ fn here_panel(
         depth: Some(depth),
         scan: Some(result.info),
         pinned,
-        ..ScriptsPanel::empty("here", "", None)
+        ..ScriptsPanel::empty("here", "", &types, None)
     }
 }
 
@@ -274,15 +255,11 @@ pub fn scripts_list_here(
         return ScriptsPanel::empty(
             "here",
             "",
+            &FileTypes::here(),
             Some(translator.t("error.noTab", "No hay una pestaña activa.")),
         );
     }
-    here_panel(
-        &state,
-        &tab_id,
-        &categories_from_here(categories),
-        selected_here_depth(depth),
-    )
+    here_panel(&state, &tab_id, categories, selected_here_depth(depth))
 }
 
 /// Diálogo nativo de carpeta. El plugin de Tauri es asíncrono con callback;
@@ -370,7 +347,7 @@ pub fn system_drive_free_bytes() -> Option<u64> {
         .map(|disk| disk.available_space())
 }
 
-fn e2e_save_output_path() -> Option<String> {
+pub(crate) fn e2e_save_output_path() -> Option<String> {
     if std::env::var("LTERMINAL_E2E_TESTING").as_deref() != Ok("1") {
         return None;
     }
@@ -602,7 +579,7 @@ pub fn scripts_pin(
     }
     // Solo cambia la colección de anclados. Devolver un ScriptsPanel completo
     // reconstruía la Biblioteca y pisaba falsamente una vista de Ruta actual.
-    pinned_scripts(&state)
+    pinned_scripts(&state, &FileTypes::here())
 }
 
 /// Busca una pestaña abierta con una shell de una de las familias pedidas, o
@@ -619,6 +596,22 @@ fn tab_for_kinds(state: &AppState, kinds: &[ShellKind]) -> Option<(String, Envir
         }
     }
     None
+}
+
+/// Una pestaña abierta con ese entorno exacto.
+fn tab_of_environment(state: &AppState, env_id: &str) -> Option<String> {
+    state
+        .tabs
+        .list()
+        .tabs
+        .into_iter()
+        .map(|summary| summary.id)
+        .find(|id| {
+            state
+                .tabs
+                .environment_of(id)
+                .is_some_and(|env| env.id == env_id)
+        })
 }
 
 /// `noAutoSelect` deja fuera entornos que hablan la misma familia pero no
@@ -678,6 +671,48 @@ pub(crate) fn preferred_script_environment(
     environment_for_kinds(state, kinds)
 }
 
+/// El entorno para lo que se ejecuta con un programa y no con una shell
+/// concreta (`scripts/runners.rs`): el que el usuario eligió para los scripts;
+/// si no, el suyo de siempre, y si ese es una distro o un REPL, PowerShell o
+/// cmd: los programas que instala WTerminal están en Windows.
+pub(crate) fn program_environment(state: &AppState, only_windows: bool) -> Option<Environment> {
+    let envs = state.environments();
+    let preference = preferences::current().default_script_environment_id;
+    pick_program_environment(
+        &envs,
+        configured_script_environment(&envs, &preference),
+        state.default_environment(),
+        only_windows,
+    )
+}
+
+fn pick_program_environment(
+    envs: &[Environment],
+    configured: Option<Environment>,
+    usual: Option<Environment>,
+    only_windows: bool,
+) -> Option<Environment> {
+    let on_host = |env: &Environment| {
+        env.available
+            && !env.repl
+            && !env.no_auto_select
+            && matches!(env.transport, Transport::Native | Transport::Msys)
+            && !matches!(env.kind, ShellKind::Repl | ShellKind::Android)
+    };
+    configured
+        .filter(|env| !only_windows || on_host(env))
+        .or_else(|| usual.filter(on_host))
+        .or_else(|| {
+            [ShellKind::Powershell, ShellKind::Cmd]
+                .iter()
+                .find_map(|kind| {
+                    envs.iter()
+                        .find(|env| env.kind == *kind && on_host(env))
+                        .cloned()
+                })
+        })
+}
+
 fn configured_script_environment(envs: &[Environment], preference: &str) -> Option<Environment> {
     if preference.is_empty() {
         return None;
@@ -722,8 +757,15 @@ pub fn scripts_run(
         return ActionResult::failed_t("error.noTab", "La pestaña activa ya no está disponible.");
     };
 
+    let Some(rule) = RunRule::of(&script.path) else {
+        return ActionResult::failed_t(
+            "error.notInView",
+            "El script ya no pertenece a la vista actual.",
+        );
+    };
+
     // Un REPL no puede lanzar el script: hace falta una shell de verdad.
-    let preferred = scripts::environment_kinds_for_script(&script);
+    let preferred = rule.shells();
     let mut target_tab = tab_id.clone();
     let mut env = current_env;
 
@@ -779,10 +821,20 @@ pub fn scripts_run(
         }
     }
 
-    let Some(command) =
-        scripts::build_launch_command(&script, env.kind, as_admin, &args, &launch_context(&env))
-            .map(|command| scripts::with_active_language(env.kind, command))
-    else {
+    // Lo que solo existe en Windows no se puede lanzar desde una distro.
+    if let RunRule::Table(row) = &rule {
+        if rule.command(&script.path, &env, &args, as_admin).is_none() {
+            if let Some(shell_env) = program_environment(&state, row.only_windows) {
+                target_tab = match tab_of_environment(&state, &shell_env.id) {
+                    Some(found) => found,
+                    None => state.tabs.create_tab(&app, &shell_env, None).id,
+                };
+                env = shell_env;
+            }
+        }
+    }
+
+    let Some(command) = rule.command(&script.path, &env, &args, as_admin) else {
         return ActionResult::failed_t(
             "error.notAuthorised",
             "Este script no se puede lanzar desde el entorno de esta pestaña.",
@@ -809,14 +861,16 @@ pub fn scripts_run(
                 )
             }),
         );
-    let decorated =
-        crate::console_ui::decorate(&command, &notice, env.kind, env.transport, false, &t);
+    let decorated = crate::console_ui::decorate(&command, &notice, &env, false, &t);
 
     if !state
         .tabs
         .write_command_shown(&target_tab, &decorated, &command)
     {
         return ActionResult::failed_t("error.writeFailed", "No se pudo escribir en la terminal.");
+    }
+    if let Some(program) = rule.missing_program(&script.path, &env) {
+        state.tabs.suggest_missing(&app, &target_tab, program);
     }
     ActionResult {
         ok: true,
@@ -1229,7 +1283,7 @@ pub fn explorer_open_directory_with(
             ok: false,
             error: Some(
                 crate::i18n::Translator::new(&crate::i18n::active_language()).t(
-                    "explorer.noManager",
+                    "explorer.unknownManager",
                     "Ese gestor de archivos no está en la lista.",
                 ),
             ),
@@ -1271,14 +1325,6 @@ mod tests {
     }
 
     #[test]
-    fn los_filtros_conservan_los_identificadores_del_original() {
-        let ids: Vec<&str> = filter_options(false).iter().map(|f| f.id).collect();
-        assert!(ids.contains(&"other-script"));
-        assert!(ids.contains(&"powershell"));
-        assert_eq!(ids.len(), scripts::file_filters().len());
-    }
-
-    #[test]
     fn el_entorno_de_scripts_no_elige_wine_ni_entornos_no_automaticos() {
         let mut wine = Environment::new("wine-cmd", "Wine", ShellKind::Cmd, "wine", &[]);
         wine.no_auto_select = true;
@@ -1286,11 +1332,65 @@ mod tests {
     }
 
     #[test]
+    fn un_programa_se_abre_en_la_shell_elegida_la_de_siempre_o_una_del_equipo() {
+        let env = |id: &str, kind: ShellKind, transport: Transport| {
+            let mut env = Environment::new(id, id, kind, id, &[]);
+            env.available = true;
+            env.transport = transport;
+            env
+        };
+        let cmd = env("cmd", ShellKind::Cmd, Transport::Native);
+        let pwsh = env("pwsh", ShellKind::Powershell, Transport::Native);
+        let wsl = env("wsl:Ubuntu", ShellKind::Bash, Transport::Wsl);
+        let bash = env("git-bash", ShellKind::Bash, Transport::Msys);
+        let envs = [cmd.clone(), wsl.clone(), pwsh.clone(), bash.clone()];
+        let pick = |configured: Option<&Environment>, usual: Option<&Environment>, only_windows| {
+            pick_program_environment(&envs, configured.cloned(), usual.cloned(), only_windows)
+                .map(|env| env.id)
+        };
+        // La elegida en Ajustes, también si es de WSL…
+        assert_eq!(
+            pick(Some(&wsl), Some(&cmd), false).as_deref(),
+            Some("wsl:Ubuntu")
+        );
+        // …salvo para lo que solo existe en Windows.
+        assert_eq!(
+            pick(Some(&wsl), Some(&bash), true).as_deref(),
+            Some("git-bash")
+        );
+        // Sin elegir, la de siempre si es del equipo; si no, PowerShell y luego cmd.
+        assert_eq!(pick(None, Some(&cmd), false).as_deref(), Some("cmd"));
+        assert_eq!(pick(None, Some(&wsl), false).as_deref(), Some("pwsh"));
+        assert_eq!(pick(None, None, false).as_deref(), Some("pwsh"));
+        let mut missing = pwsh.clone();
+        missing.available = false;
+        assert_eq!(
+            pick_program_environment(&[missing, cmd.clone()], None, None, false).map(|env| env.id),
+            Some("cmd".to_string())
+        );
+        // Una consola de otro lenguaje o una que no se elige sola no valen.
+        let mut repl = cmd.clone();
+        repl.repl = true;
+        assert_eq!(pick(None, Some(&repl), false).as_deref(), Some("pwsh"));
+        assert!(pick_program_environment(&[wsl], None, None, false).is_none());
+    }
+
+    #[test]
     fn un_panel_vacio_lleva_los_topes_de_profundidad() {
-        let panel = ScriptsPanel::empty("here", "/x", None);
+        let types = FileTypes::new(true, "", &|_, text| text.to_string());
+        let panel = ScriptsPanel::empty("here", "/x", &types, None);
         assert_eq!(panel.min_depth, scripts::MIN_HERE_DEPTH);
         assert_eq!(panel.max_depth, scripts::MAX_HERE_DEPTH);
         assert!(panel.scripts.is_empty());
+        // Y los tipos que se pueden marcar, aunque no haya nada que enseñar.
+        let value = serde_json::to_value(&panel).unwrap();
+        assert_eq!(value["filters"][0]["id"], serde_json::json!("shells"));
+        assert_eq!(
+            value["filters"][0]["types"][0],
+            serde_json::json!({
+                "id": "bat", "label": "CMD", "extensions": [".bat", ".cmd"], "default": true
+            })
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ La sonda rápida solo identifica la
 distro; al abrir Dependencias se enumeran también `/usr/local/bin`, las rutas de
 usuario, `~/.cargo/bin`, `~/.local/bin`, npm global, nvm, asdf/mise, Volta, Bun y
 Deno. Así los lenguajes instalados con gestores de versiones no vuelven a
-aparecer como faltantes. Si `wsl.exe -d <distro> -- printenv SHELL` no responde,
+aparecer como faltantes. Si la sonda rápida (`SHELL_PROBE`) no responde,
 la distro aparece igualmente en el selector como «(sin comprobar)».
 
 Si una distro que ya se inventarió bien en esta sesión falla después (no

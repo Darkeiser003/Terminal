@@ -9,14 +9,14 @@ sequenceDiagram
     autonumber
     participant Panel as DependenciesPanel.svelte
     participant Cmd as packages/commands.rs
-    participant Cat as packages/actions.rs get_install_actions
-    participant Probe as sondas (path_env, winget_probe, ecosystem_probe)
+    participant Cat as packages/actions.rs<br/>get_install_actions
+    participant Probe as sondas<br/>path_env · winget_probe<br/>ecosystem_probe
     participant Tabs as terminal/tabs.rs
-    participant UI as terminal/console_ui.rs decorate
+    participant UI as terminal/<br/>console_ui.rs<br/>decorate
     Panel->>Cmd: install_list
     Cmd->>Cat: install_context + get_install_actions
     Cat-->>Cmd: catálogo con check_cmd y requires_cmd
-    Cmd->>Probe: filter_available_actions_with_depth Fast
+    Cmd->>Probe: check_actions, DetectionDepth Fast
     Probe-->>Cmd: lo rápido: PATH, registro, carpetas conocidas
     Cmd-->>Panel: InstallList (build_list), ya se puede usar
     Cmd->>Probe: la pasada Full, por partes
@@ -44,7 +44,7 @@ sequenceDiagram
         UI-->>Cmd: cabecera, orden y pausa al terminar
     end
     Cmd->>Tabs: write_command en la pestaña visible
-    Note over Tabs: si la shell aún arranca,<br/>la orden espera en pending_commands
+    Note over Tabs: si la shell aún arranca,<br/>la orden espera<br/>en pending_commands
 ```
 
 En cmd la orden visible es una sola línea:

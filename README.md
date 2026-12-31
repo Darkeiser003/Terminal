@@ -35,25 +35,29 @@ Cada función tiene su página en la [guía de uso](documentacion/uso/README.md)
 | [Explorador de archivos](documentacion/uso/explorador.md) | La carpeta de la pestaña, que sigue al `cd`, con las operaciones de archivo de cada día. |
 | [Terminal predeterminada de Windows](documentacion/sistema/integracion-con-windows/terminal-predeterminada-el-traspaso-de-consolas.md) | cmd, PowerShell y cualquier consola de Windows se abren en una pestaña de WTerminal, con su banner (Windows 11 22H2+; también las de administrador, con UAC). Se pone y se quita desde Ajustes. |
 | [Inteligencia artificial](documentacion/uso/inteligencia-artificial/README.md) | Chat con los agentes instalados, modo consejero cuando falla una orden y una guía para que las IA usen WTerminal. |
-| [Paleta de comandos](documentacion/uso/paleta-de-comandos.md) y [órdenes `:`](documentacion/uso/ordenes-y-alias/README.md) | Todo lo que la aplicación sabe hacer, buscando (`Ctrl+Shift+P`) o tecleando (`:theme`, `:panel`, `:set`…). |
+| [Paleta de comandos](documentacion/uso/paleta-de-comandos.md) y [órdenes `:`](documentacion/uso/ordenes-y-alias/README.md) | Todo lo que la aplicación sabe hacer, buscando (`Ctrl+Shift+P`) o tecleando (`:style`, `:theme`, `:panel`, `:set`…). |
 | [Marcas de orden](documentacion/uso/marcas-de-orden.md) | Saltar entre órdenes, ver las que fallan con su código y copiar la salida de la última. |
-| [Atajos](documentacion/uso/atajos/README.md), [configuración](documentacion/uso/configuracion/README.md) e [idiomas](documentacion/uso/idiomas.md) | Todo se cambia desde Ajustes, sin reiniciar, con buscador; 15 idiomas y temas propios. |
+| [Atajos](documentacion/uso/atajos/README.md), [configuración](documentacion/uso/configuracion/README.md) e [idiomas](documentacion/uso/idiomas.md) | Todo se cambia desde Ajustes, sin reiniciar, con buscador; 15 idiomas, 15 [estilos](documentacion/uso/configuracion/estilos.md) de color y los que guardes, y diez [temas](documentacion/uso/configuracion/temas-instalables.md) que cambian qué botones hay, dónde van y qué forma tienen; se hacen más en un editor con vista previa de cada parte y se comparten en un archivo. |
+| [Ajustes de tus programas](documentacion/uso/configuracion/programas-cmd-powershell-y-git.md) | 259 ajustes de 29 programas de la terminal (cmd, PowerShell, Git, WSL, Docker, npm, Python, Rust…) desde la misma ventana, con «Deshacer». |
 | [Perfiles portables y plugins](documentacion/uso/perfiles-y-plugins/README.md) | Llevar tu configuración a otro equipo y ampliar lo que se detecta. |
 
 ## Descargar
 
 Cada [release](https://github.com/Darkeiser003/Terminal/releases) trae, para
-Windows, el instalador (`WTerminal-<versión>-x64-setup.exe`), el portable de un
-solo archivo (`WTerminal-<versión>-Portable.exe`) y la carpeta desempaquetada
-(`WTerminal-Unpacked-<versión>.zip`); para Linux, LTerminal. Ver
-[Instalación](documentacion/uso/instalacion/README.md).
+Windows, el instalador (`WTerminal-<versión>-x64-setup.exe`) y la aplicación
+sin instalar (`WTerminal-Unpacked-<versión>.zip`: se extrae y se abre); para
+Linux, LTerminal. El instalador deja
+elegir la integración con Windows, más de cien ajustes de partida y cualquiera
+de los 513 programas del catálogo (shells, lenguajes, frameworks, herramientas,
+IA y distribuciones de WSL); el desinstalador, qué quitar además de
+WTerminal. Ver [Instalación](documentacion/uso/instalacion/README.md).
 
 - **Comprobar lo descargado:** cada archivo está en `SHA256SUMS.txt`, firmado
   con Ed25519 y con OpenSSH; su cabecera dice qué sistemas cubre. La app solo
   se actualiza sola si las dos firmas son válidas.
 - **El informe de la versión:** `WTerminal-<versión>-informe-windows-x64.zip`
   cuenta qué es la versión, cada función y cada ajuste explicados, cómo se ha
-  probado y el resultado de cada prueba. Extráelo entero y abre `Informe.html`:
+  probado, en cifras, y el resultado de cada prueba. Extráelo entero y abre `Informe.html`:
   los vídeos de las pruebas, con sus marcas de tiempo, se abren desde él
   porque van al lado, en `Adjuntos/`. Linux trae el suyo.
 
@@ -62,11 +66,12 @@ solo archivo (`WTerminal-<versión>-Portable.exe`) y la carpeta desempaquetada
 Cada build se valida entera antes de publicarse: las comprobaciones del código
 (`npm run check`: tipos, formato, clippy, más de 1200 pruebas de Rust y los
 contratos), y después la aplicación de verdad, abierta, tecleada y pulsada como
-lo haría una persona, en 14 suites: regresiones enfocadas, el recorrido
-completo con vídeo, el catálogo de dependencias entero, el instalador, cada
-forma de distribución, acciones de administrador reales, los entornos
+lo haría una persona: el recorrido completo, grabado en vídeo, y lo demás
+en 9 suites: regresiones enfocadas, el catálogo de dependencias, el instalador y lo que
+deja instalado, acciones de administrador reales, los entornos
 opcionales y, con todo verde, las pruebas que alguna vez fallaron a ratos,
-tres veces cada una. Ver [Probar](documentacion/desarrollo/pruebas/README.md)
+tres veces cada una. Antes de cada commit, `npm run ci:github` ensaya en el PC
+las comprobaciones de GitHub. Ver [Probar](documentacion/desarrollo/pruebas/README.md)
 y [Versiones](documentacion/versiones/README.md).
 
 ## Documentación

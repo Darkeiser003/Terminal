@@ -67,11 +67,26 @@ fn current_path() -> String {
     process::path_with_extra(&std::env::var("PATH").unwrap_or_default())
 }
 
+/// El PATH sin las carpetas cuyos programas solo ofrecen instalar el de verdad:
+/// VS Code trae así `copilot`, y salía como IA instalada (26-12).
+fn without_placeholders(path_value: &str) -> String {
+    split_path(path_value)
+        .into_iter()
+        .filter(|entry| {
+            !entry
+                .trim_end_matches(['\\', '/'])
+                .to_lowercase()
+                .ends_with("copilot-shim")
+        })
+        .collect::<Vec<_>>()
+        .join(&path_separator().to_string())
+}
+
 /// Busca un ejecutable en el PATH actual del proceso. Devuelve la ruta
 /// completa o `None`. El resultado se cachea unos segundos: la detección de
 /// entornos pregunta por decenas de comandos seguidos.
 pub fn which(cmd: &str) -> Option<PathBuf> {
-    let path_value = current_path();
+    let path_value = without_placeholders(&current_path());
     let cache_key = format!("{path_value}\0{cmd}");
     {
         let cache = WHICH_CACHE.lock();
@@ -94,6 +109,18 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
         },
     );
     value
+}
+
+/// Dónde está un programa que no encuentra el PATH con el que se abrió
+/// WTerminal, sino solo sus propias carpetas.
+pub fn outside_process_path(cmd: &str) -> Option<PathBuf> {
+    let found = which(cmd)?;
+    let folder = path_key(&found.parent()?.to_string_lossy());
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    (!split_path(&inherited)
+        .iter()
+        .any(|entry| path_key(entry) == folder))
+    .then_some(found)
 }
 
 /// Herramientas que suelen instalarse FUERA del PATH. La CLI de Claude Code
@@ -215,10 +242,11 @@ fn desktop_bundled_claude(root: &std::path::Path) -> Option<PathBuf> {
 /// casi siempre "existen" en el PATH vía el alias de ejecución de la Microsoft
 /// Store aunque no haya ningún Python real instalado (el alias solo abre la
 /// Store al ejecutarse). Por eso, solo para esos dos, se comprueba que
-/// `--version` responda de verdad.
+/// `--version` responda de verdad. El alias contesta al momento; un Python de
+/// verdad, en frío y con el equipo cargado, puede tardar varios segundos.
 pub fn is_tool_installed(cmd: &str) -> bool {
     if cmd == "python" || cmd == "python3" {
-        return process::output_text(cmd, &["--version"], Duration::from_secs(2))
+        return process::output_text(cmd, &["--version"], Duration::from_secs(10))
             .map(|out| out.contains("Python 3."))
             .unwrap_or(false);
     }
@@ -226,6 +254,22 @@ pub fn is_tool_installed(cmd: &str) -> bool {
         Some(path) => !launcher_interpreter_missing(&path),
         None => false,
     }
+}
+
+/// Como `is_tool_installed`, pero si no lo encuentra vuelve a leer el PATH
+/// persistente y lo busca otra vez antes de darlo por ausente. Para lo que se
+/// le dice al usuario como «no está instalado»: lo que se acaba de instalar
+/// por fuera de la app (o desde ella, en otra pestaña) entra en el PATH
+/// persistente pero no en el que la app heredó al arrancar (20-12, Romen:
+/// «a falta de git, aunque lo instales, no lo usará la terminal hasta que no
+/// repitas la detección»).
+pub fn is_tool_installed_fresh(cmd: &str) -> bool {
+    if is_tool_installed(cmd) {
+        return true;
+    }
+    refresh_system_path();
+    clear_which_cache();
+    is_tool_installed(cmd)
 }
 
 /// Intérprete que invoca un lanzador `.bat`/`.cmd` sencillo, como los que
@@ -323,7 +367,18 @@ pub struct PathRefresh {
 /// primera, al arrancar).
 static PERSISTENT_SEEN: Lazy<Mutex<Option<Vec<String>>>> = Lazy::new(|| Mutex::new(None));
 
-/// El PATH del proceso con lo nuevo del persistente añadido al final y, sin
+/// Los accesos de la Microsoft Store (`…\Microsoft\WindowsApps`): `python.exe`
+/// ahí solo abre la tienda. Lo nuevo del PATH va delante de esa carpeta.
+fn is_store_aliases_dir(entry: &str) -> bool {
+    entry
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase()
+        .replace('/', "\\")
+        .ends_with("\\microsoft\\windowsapps")
+}
+
+/// El PATH del proceso con lo nuevo del persistente añadido al final (o
+/// delante de los accesos de la Microsoft Store, si están: 20-12) y, sin
 /// tocar lo que la app heredó de su lanzador, sin lo que estaba en el
 /// persistente la vez anterior (`previous`) y ya no está. Devuelve el PATH, lo
 /// añadido y lo quitado.
@@ -362,8 +417,12 @@ fn sync_path(
         }
         known.push(normalized);
         added.push(dir.clone());
-        entries.push(dir.clone());
     }
+    let at = entries
+        .iter()
+        .position(|entry| is_store_aliases_dir(entry))
+        .unwrap_or(entries.len());
+    entries.splice(at..at, added.iter().cloned());
     (entries.join(&separator.to_string()), added, removed)
 }
 
@@ -398,6 +457,12 @@ pub fn refresh_system_path() -> PathRefresh {
         std::env::set_var("PATH", path);
         clear_which_cache();
     }
+    // Las variables nuevas que deja un instalador (Swift:
+    // `MIMALLOC_DISABLE_REDIRECT`), para las pestañas que se abran. Nunca
+    // se cambia una que el proceso ya tenga.
+    for (name, value) in crate::platform::host().persistent_new_variables() {
+        std::env::set_var(name, value);
+    }
 
     PathRefresh {
         changed: !added.is_empty() || !removed.is_empty(),
@@ -409,6 +474,34 @@ pub fn refresh_system_path() -> PathRefresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lo_nuevo_del_path_va_delante_de_los_accesos_de_la_store() {
+        let store = r"C:\Users\yo\AppData\Local\Microsoft\WindowsApps";
+        let process = format!(r"C:\Windows\system32;{store};C:\otra");
+        let persistent = vec![
+            r"E:\WTerminal\entornos\programas\Python.Python.3.12".to_string(),
+            store.to_string(),
+        ];
+        let (path, added, _) = sync_path(&process, None, &persistent, &[], ';');
+        assert_eq!(added, vec![persistent[0].clone()]);
+        assert_eq!(
+            path,
+            format!(
+                r"C:\Windows\system32;E:\WTerminal\entornos\programas\Python.Python.3.12;{store};C:\otra"
+            )
+        );
+        // Sin la carpeta de la Store, al final como siempre.
+        let (path, _, _) = sync_path(r"C:\a", None, &persistent[..1], &[], ';');
+        assert_eq!(
+            path,
+            r"C:\a;E:\WTerminal\entornos\programas\Python.Python.3.12"
+        );
+        assert!(is_store_aliases_dir(
+            r"c:\users\x\appdata\local\microsoft\windowsapps\"
+        ));
+        assert!(!is_store_aliases_dir(r"C:\Program Files\WindowsApps"));
+    }
 
     #[test]
     fn reconoce_el_interprete_de_un_lanzador_sencillo() {
@@ -434,6 +527,7 @@ mod tests {
         assert_eq!(simple_launcher_interpreter("@ECHO OFF\n").as_deref(), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn un_lanzador_cuyo_interprete_falta_no_cuenta_como_instalado() {
         let dir = std::env::temp_dir().join(format!("wterminal-launcher-{}", std::process::id()));
@@ -500,6 +594,21 @@ mod tests {
     #[test]
     fn en_windows_la_clave_de_comparacion_ignora_mayusculas() {
         assert_eq!(path_key("C:\\Foo"), path_key("c:\\foo"));
+    }
+
+    #[test]
+    fn el_copilot_que_trae_vs_code_no_cuenta_como_instalado() {
+        let separator = path_separator().to_string();
+        let path = [
+            "uno",
+            "vscode/bin/copilot-shim",
+            "vscode/bin/Copilot-Shim/",
+            "dos",
+        ];
+        assert_eq!(
+            without_placeholders(&path.join(&separator)),
+            ["uno", "dos"].join(&separator)
+        );
     }
 
     #[test]

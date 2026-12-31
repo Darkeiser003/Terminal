@@ -4,4 +4,4 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Completa recursos offline WebView2 en un artefacto Windows.
 
-*PowerShell · 87 líneas*
+*PowerShell · 92 líneas*

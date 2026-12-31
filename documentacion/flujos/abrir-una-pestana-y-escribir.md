@@ -60,7 +60,7 @@ sequenceDiagram
         T->>S: spawn_pty (cmd, pwsh, wsl.exe…)
         alt la shell no arranca
             T-->>TP: pty-data «[No se pudo iniciar …]» en rojo
-            Note over T: log_warn «No se pudo spawnear el pty»
+            Note over T: log_warn<br/>«No se pudo spawnear el pty»
         else arranca
             T-->>AS: TabSummary
             AS->>TP: monta xterm en su casilla
@@ -101,7 +101,7 @@ sequenceDiagram
 
 ## Qué lo prueba
 
-Casi toda la suite `focused`: arranque, `new-tab-echo` (el eco de la primera orden pegado al prompt, también forzando la carrera), `horizontal`, `long-input`, `input-follow`, `scrollback-output`, `tiny-grow`, `command-marks` y el recorrido completo de cada entorno en la etapa de compilar (ver [pruebas](../desarrollo/pruebas/README.md)).
+Casi toda la suite `focused`: arranque, `new-tab-echo` (el eco de la primera orden pegado al prompt, también forzando la carrera), `banner-before-prompt` (suite `nuevas`: la cabecera encima del prompt donde la pone el backend), `horizontal`, `horizontal-read` (leer una línea larga sin que la vista se mueva sola, y sin barra al volver), `long-input`, `input-follow`, `scrollback-output`, `tiny-grow`, `command-marks` y el recorrido completo de cada entorno en la etapa de compilar (ver [pruebas](../desarrollo/pruebas/README.md)).
 
 ## Para profundizar
 

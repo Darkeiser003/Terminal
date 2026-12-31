@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Existencia de enlaces y rutas locales documentadas.
 
-*JavaScript (Node) · 118 líneas · lo ejecuta `npm run check:docs`*
+*JavaScript (Node) · 120 líneas · lo ejecuta `npm run check:docs`*
 
 ## Funciones
 
@@ -13,3 +13,7 @@
 | `isIgnored` | función | linux/build.sh aparta temporalmente la instalación Windows en un directorio `.node_modules.windows.<pid>`. No forma parte del árbol fuente y contiene README de terceros con enlaces relativos que no son responsabilidad del proyecto; ignorarlo evita falsos positivos durante la build cruzada. |
 | `walk` | función | — |
 | `headingAnchors` | función | Anclas de los encabezados con el mismo criterio que GitHub: minúsculas, fuera la puntuación (se conservan letras con tilde, números, `_` y `-`), espacios a guiones y `-1`, `-2`… para los repetidos. |
+
+## Relaciones
+
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

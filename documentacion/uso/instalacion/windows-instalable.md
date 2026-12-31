@@ -19,8 +19,9 @@ bienvenida y final, cabeceras del instalador y del desinstalador, en
 `scripts/generate-installer-art.ps1`) y pregunta el idioma al empezar, en los
 mismos 15 de la app: español, inglés, francés, alemán, italiano, portugués,
 ruso, ucraniano, polaco, rumano, árabe, japonés, coreano, chino e hindi. La CLI
-de Tauri no trae polaco, rumano ni hindi: sus textos van en
-`src-tauri/windows/installer/{Polish,Romanian,Hindi}.nsh`
+de Tauri no trae polaco, rumano ni hindi, y en su alemán dos cadenas no tienen
+el nombre que busca la plantilla: esos cuatro van en
+`src-tauri/windows/installer/{German,Polish,Romanian,Hindi}.nsh`
 (`customLanguageFiles`).
 
 ---

@@ -1,0 +1,790 @@
+{
+  "schemaVersion": 1,
+  "id": "compacto",
+  "name": "Compacto",
+  "version": "1.0.0",
+  "author": "WTerminal",
+  "description": "Barras finas, iconos y letra pequeña, en pizarra y turquesa. Para pantallas pequeñas o ventanas a media pantalla.",
+  "colors": {
+    "accentColor": "#56d9cf",
+    "accentSoftColor": "#0a3835",
+    "uiBackgroundColor": "#0d181c",
+    "uiSurfaceColor": "#1d282d",
+    "uiSurfaceAltColor": "#152024",
+    "uiBorderColor": "#38474e",
+    "uiTextColor": "#e3edf1",
+    "uiMutedColor": "#a6b3b9",
+    "uiDangerColor": "#f77fa1",
+    "uiWarningColor": "#dfc85c",
+    "uiSuccessColor": "#60d99d",
+    "uiFavoriteColor": "#dad862",
+    "uiOnlineColor": "#5dcfeb",
+    "terminalBackground": "#071115",
+    "terminalForeground": "#d9e3e7",
+    "terminalCursorColor": "#56d9cf",
+    "terminalSelectionColor": "#144c48"
+  },
+  "ansi": [
+    "#2b3538",
+    "#ee6e91",
+    "#53c88a",
+    "#d3c357",
+    "#63a9f3",
+    "#cd8ee6",
+    "#5fc9d8",
+    "#c9d3d7",
+    "#7d888d",
+    "#fe91ac",
+    "#69e8a3",
+    "#e2dd72",
+    "#8bc2ff",
+    "#e5aafd",
+    "#7de7f6",
+    "#f0f6f9"
+  ],
+  "styles": [
+    {
+      "id": "cobalto",
+      "name": "Cobalto",
+      "colors": {
+        "accentColor": "#8ac3fe",
+        "accentSoftColor": "#1e3246",
+        "uiBackgroundColor": "#0e1624",
+        "uiSurfaceColor": "#1e2635",
+        "uiSurfaceAltColor": "#161e2c",
+        "uiBorderColor": "#3a4559",
+        "uiTextColor": "#e7ebf3",
+        "uiMutedColor": "#a8b1c1",
+        "uiDangerColor": "#f87f99",
+        "uiWarningColor": "#ffb57a",
+        "uiSuccessColor": "#55daa4",
+        "uiFavoriteColor": "#d3da66",
+        "uiOnlineColor": "#61ceef",
+        "terminalBackground": "#080f1c",
+        "terminalForeground": "#dde1ea",
+        "terminalCursorColor": "#8ac3fe",
+        "terminalSelectionColor": "#2c445d"
+      },
+      "ansi": [
+        "#2c333f",
+        "#ef6e89",
+        "#46c992",
+        "#cdc65a",
+        "#6ca7f5",
+        "#d28ce1",
+        "#60c8dc",
+        "#cdd1d9",
+        "#7e8795",
+        "#ff92a5",
+        "#5ce8ac",
+        "#dcdf75",
+        "#92c1ff",
+        "#eaa8f8",
+        "#7fe6fa",
+        "#f2f5fa"
+      ]
+    },
+    {
+      "id": "lima",
+      "name": "Lima",
+      "colors": {
+        "accentColor": "#c0e160",
+        "accentSoftColor": "#293406",
+        "uiBackgroundColor": "#13160f",
+        "uiSurfaceColor": "#23261f",
+        "uiSurfaceAltColor": "#1b1e17",
+        "uiBorderColor": "#40453b",
+        "uiTextColor": "#e9ede4",
+        "uiMutedColor": "#acb1a6",
+        "uiDangerColor": "#fa8468",
+        "uiWarningColor": "#edc15a",
+        "uiSuccessColor": "#7bd688",
+        "uiFavoriteColor": "#ecd05a",
+        "uiOnlineColor": "#56d2df",
+        "terminalBackground": "#0d1009",
+        "terminalForeground": "#dfe3db",
+        "terminalCursorColor": "#c0e160",
+        "terminalSelectionColor": "#3a470f"
+      },
+      "ansi": [
+        "#30332d",
+        "#f07553",
+        "#6fc576",
+        "#e2bc53",
+        "#4aaeed",
+        "#ea84bc",
+        "#5ecbcc",
+        "#cfd3ca",
+        "#83887e",
+        "#fe987b",
+        "#86e48d",
+        "#f3d66c",
+        "#78c7fd",
+        "#ffa2d3",
+        "#7de9e9",
+        "#f4f6f1"
+      ]
+    }
+  ],
+  "layout": {
+    "toolbar": "top",
+    "tabs": "top",
+    "explorer": "left",
+    "chat": "right",
+    "buttons": "icon"
+  },
+  "bars": {
+    "tabs": {
+      "start": [
+        "explorer-toggle",
+        "tab-list",
+        "new-tab",
+        "running"
+      ],
+      "center": [],
+      "end": [
+        "split",
+        "unsplit",
+        "chat-toggle"
+      ]
+    },
+    "explorer": {
+      "start": [
+        "explorer-up",
+        "explorer-refresh",
+        "menu:carpeta"
+      ],
+      "center": [],
+      "end": [
+        "explorer-close"
+      ]
+    }
+  },
+  "menus": {
+    "carpeta": {
+      "label": "Carpeta",
+      "icon": "folder",
+      "items": [
+        "explorer-follow",
+        "explorer-cd"
+      ]
+    }
+  },
+  "parts": {
+    "explorer-up": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "arrow-up",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "explorer-follow": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "target",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "explorer-refresh": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "refresh",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "explorer-cd": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "terminal",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "explorer-close": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "close",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "new-folder": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 2,
+      "fontSize": 11,
+      "paddingX": 6,
+      "paddingY": 2
+    },
+    "new-file": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 2,
+      "fontSize": 11,
+      "paddingX": 6,
+      "paddingY": 2
+    },
+    "open-system": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "chat-new": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "plus",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "chat-close": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "radius": 3,
+      "icon": "close",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "chat-history": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "radius": 3,
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12
+    },
+    "explorer": {
+      "radius": 0,
+      "background": "uiSurfaceAltColor"
+    },
+    "explorer-bar": {
+      "borderBottom": 0,
+      "paddingX": 4,
+      "paddingY": 3,
+      "gap": 2
+    },
+    "explorer-path": {
+      "paddingX": 8,
+      "fontSize": 11,
+      "paddingY": 2
+    },
+    "explorer-actions": {
+      "paddingX": 4,
+      "paddingY": 3,
+      "gap": 2
+    },
+    "explorer-item": {
+      "radius": 2,
+      "paddingX": 8,
+      "fontSize": 11,
+      "paddingY": 1
+    },
+    "chat": {
+      "radius": 0,
+      "background": "uiSurfaceAltColor",
+      "fontSize": 12,
+      "borderWidth": 0,
+      "borderLeft": 1
+    },
+    "chat-tab": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "uiSurfaceColor",
+      "activeColor": "uiTextColor",
+      "activeBorderColor": "transparent",
+      "color": "uiMutedColor",
+      "radius": 2
+    },
+    "chat-select": {
+      "radius": 2,
+      "background": "uiSurfaceColor",
+      "borderColor": "transparent"
+    },
+    "chat-question": {
+      "radius": 3,
+      "background": "accentSoftColor",
+      "paddingX": 8,
+      "paddingY": 4
+    },
+    "chat-code": {
+      "radius": 2,
+      "background": "uiBackgroundColor"
+    },
+    "chat-field": {
+      "radius": 3,
+      "background": "uiSurfaceColor",
+      "borderColor": "uiBorderColor"
+    },
+    "chat-button": {
+      "radius": 2
+    },
+    "panel": {
+      "radius": 6,
+      "background": "uiSurfaceAltColor"
+    },
+    "panel-header": {
+      "background": "uiSurfaceColor",
+      "paddingX": 10,
+      "paddingY": 6,
+      "fontSize": 12
+    },
+    "panel-button": {
+      "radius": 2,
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "accentColor",
+      "fontSize": 11,
+      "paddingX": 8,
+      "paddingY": 3
+    },
+    "panel-field": {
+      "radius": 2,
+      "background": "uiBackgroundColor",
+      "fontSize": 11
+    },
+    "refresh": {
+      "icon": "refresh",
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiTextColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "size": 24,
+      "width": 30,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 14
+    },
+    "language": {
+      "icon": "globe",
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiTextColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 30,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 14
+    },
+    "menu": {
+      "radius": 4,
+      "background": "uiSurfaceColor",
+      "paddingX": 3,
+      "paddingY": 3
+    },
+    "menu-item": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "hoverBackground": "accentSoftColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "uiTextColor",
+      "activeBorderColor": "transparent",
+      "radius": 2,
+      "fontSize": 12,
+      "paddingY": 3
+    },
+    "menu-separator": {
+      "background": "uiBorderColor",
+      "marginTop": 2,
+      "marginBottom": 2
+    },
+    "dialog": {
+      "radius": 6,
+      "background": "uiSurfaceAltColor"
+    },
+    "dialog-field": {
+      "background": "uiSurfaceColor"
+    },
+    "dialog-item": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "uiTextColor",
+      "activeBorderColor": "transparent",
+      "radius": 2,
+      "paddingY": 4
+    },
+    "notice": {
+      "background": "uiSurfaceColor"
+    },
+    "notice-button": {
+      "radius": 2
+    },
+    "search": {
+      "radius": 3,
+      "background": "uiSurfaceColor"
+    },
+    "scrollbar": {
+      "thickness": 7,
+      "radius": 9,
+      "background": "uiBorderColor",
+      "hoverBackground": "uiMutedColor"
+    },
+    "toolbar": {
+      "size": 30,
+      "paddingX": 4,
+      "gap": 2,
+      "fontSize": 11,
+      "borderBottom": 0,
+      "background": "uiSurfaceColor"
+    },
+    "environment": {
+      "width": 250,
+      "size": 22,
+      "radius": 3,
+      "paddingX": 8,
+      "paddingY": 0,
+      "fontSize": 12,
+      "background": "uiBackgroundColor",
+      "borderColor": "transparent"
+    },
+    "projects": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiTextColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 30,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 14
+    },
+    "library": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiTextColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 30,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 14
+    },
+    "dependencies": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiTextColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 30,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 14
+    },
+    "settings": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiTextColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 30,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 14
+    },
+    "tabs": {
+      "size": 28,
+      "paddingX": 0,
+      "gap": 0,
+      "fontSize": 11
+    },
+    "tab": {
+      "background": "transparent",
+      "borderColor": "uiBorderColor",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "uiBorderColor",
+      "size": 28,
+      "radius": 0,
+      "paddingX": 10,
+      "paddingY": 0,
+      "gap": 6,
+      "fontSize": 11,
+      "borderWidth": 0,
+      "borderRight": 1,
+      "activeBorderColor": "uiBorderColor",
+      "activeBackground": "uiBackgroundColor",
+      "activeColor": "uiTextColor"
+    },
+    "new-tab": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 28,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 13
+    },
+    "explorer-toggle": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 28,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 13
+    },
+    "split": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 28,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 13
+    },
+    "unsplit": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 28,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 13
+    },
+    "chat-toggle": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "width": 28,
+      "radius": 3,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 13
+    },
+    "running": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "size": 24,
+      "radius": 3,
+      "fontSize": 11
+    },
+    "workspace": {
+      "paddingX": 0,
+      "paddingY": 0
+    },
+    "terminals": {
+      "gap": 1,
+      "background": "uiBorderColor"
+    },
+    "terminal": {
+      "radius": 0,
+      "borderWidth": 0
+    },
+    "menu:carpeta": {
+      "background": "transparent",
+      "borderColor": "transparent",
+      "color": "uiMutedColor",
+      "hoverBackground": "uiSurfaceColor",
+      "hoverColor": "uiTextColor",
+      "hoverBorderColor": "transparent",
+      "activeBackground": "accentSoftColor",
+      "activeColor": "accentColor",
+      "activeBorderColor": "transparent",
+      "content": "icon",
+      "size": 22,
+      "width": 24,
+      "paddingX": 0,
+      "paddingY": 0,
+      "iconSize": 12,
+      "radius": 3
+    },
+    "chat-options": {
+      "paddingX": 6,
+      "paddingY": 4,
+      "gap": 4
+    },
+    "chat-footer": {
+      "paddingX": 6,
+      "paddingY": 4
+    }
+  },
+  "css": "[data-part='panel'] [data-part='panel-header'] button { font-size: 17px; }\n[data-part='tab'] { max-width: 160px; }\n[data-part='tab'][aria-selected='true'] { box-shadow: inset 0 2px 0 var(--accent); }\n[data-part='chat'] { margin: 0; }"
+}

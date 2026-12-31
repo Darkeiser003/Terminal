@@ -1,7 +1,8 @@
-//! Integración de WTerminal con Windows, siempre por usuario (HKCU).
-//! Nunca escribe HKLM ni suplanta los CLSID de delegación de consola: Windows
-//! solo admite como terminal predeterminada moderna a hosts que implementan su
-//! servidor de delegación. Sí registra App Paths, protocolo y menús de carpeta.
+//! Integración de WTerminal con Windows, siempre por usuario (HKCU): el estado
+//! que ve Ajustes, cada interruptor y lo que se hace al arrancar y al
+//! desinstalar. Los menús y App Paths están en `explorer_menus`; las
+//! extensiones, en `script_associations`; el buscador y lo de fábrica, en
+//! `windows_shell_extras`; la terminal predeterminada, en `default_terminal`.
 
 use serde::Serialize;
 
@@ -14,8 +15,6 @@ pub struct WindowsIntegrationStatus {
     pub app_path_registered: bool,
     pub nsudo_available: bool,
     pub nsudo_path: Option<String>,
-    pub modern_default_terminal_supported: bool,
-    pub note: String,
     /// WTerminal se está ejecutando como administrador.
     pub elevated: bool,
     /// Cómo se abrirá NSudo: `direct`, `gsudo`, `windows-sudo` o
@@ -28,9 +27,8 @@ pub struct WindowsIntegrationStatus {
     /// Este ejecutable lleva la marca de compatibilidad RUNASADMIN (escudo en
     /// el icono y UAC antes de abrirse). Solo la pone el usuario desde Ajustes.
     pub run_as_admin_flag: bool,
-    /// Abrir aquí como administrador, «terminal» en el buscador, las
-    /// asociaciones de scripts y la terminal predeterminada (11-12,
-    /// `platform/windows_shell_extras.rs`).
+    /// Abrir aquí como administrador, el buscador, las extensiones y la
+    /// terminal predeterminada (`platform/windows_shell_extras.rs`).
     pub extras: super::windows_shell_extras::ShellExtrasStatus,
 }
 
@@ -38,9 +36,6 @@ pub struct WindowsIntegrationStatus {
 #[cfg(windows)]
 const LAYERS_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
 const RUN_AS_ADMIN: &str = "RUNASADMIN";
-#[cfg(windows)]
-const APP_PATH_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\wterminal.exe";
-
 /// Valor de `Layers` con la marca RUNASADMIN puesta o quitada, conservando las
 /// demás marcas (`~ WIN8RTM RUNASADMIN`). `None` si no queda ninguna: entonces
 /// el valor se borra en vez de dejarlo vacío.
@@ -103,58 +98,26 @@ pub fn set_run_as_admin_flag(enabled: bool) -> Result<WindowsIntegrationStatus, 
 }
 
 #[cfg(windows)]
-fn command_value(exe: &std::path::Path, placeholder: &str) -> String {
-    format!("\"{}\" \"--open-path\" \"{placeholder}\"", exe.display())
-}
-
-/// El menú de las carpetas lo puso este ejecutable (no otra copia, como un
-/// portable): solo entonces se reescribe al arrancar.
-#[cfg(windows)]
-fn registered_by_this_copy() -> bool {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Classes\Directory\shell\WTerminal\command")
-        .and_then(|key| key.get_value::<String, _>(""))
-        .ok()
-        .is_some_and(|command| {
-            super::windows_shell_extras::command_points_to(&command, &exe.to_string_lossy())
-        })
-}
-
-#[cfg(windows)]
-fn key_exists(path: &str) -> bool {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    RegKey::predef(HKEY_CURRENT_USER).open_subkey(path).is_ok()
-}
-
-#[cfg(windows)]
-fn context_menu_keys_registered() -> bool {
-    [
-        r"Software\Classes\Directory\Background\shell\WTerminal",
-        r"Software\Classes\Directory\shell\WTerminal",
-        r"Software\Classes\*\shell\WTerminal",
-    ]
-    .into_iter()
-    .all(key_exists)
-}
-
-#[cfg(windows)]
 pub fn status() -> WindowsIntegrationStatus {
+    use super::explorer_menus::Menus;
     let nsudo_path = super::nsudo_path();
+    let hive = super::registry_hive::Hive::system();
+    let menus = Menus::of_this_copy(&hive).ok();
     WindowsIntegrationStatus {
         supported: true,
-        context_menu_registered: context_menu_keys_registered(),
-        protocol_registered: key_exists(r"Software\Classes\wterminal\shell\open\command"),
-        app_path_registered: key_exists(APP_PATH_KEY),
+        context_menu_registered: menus.as_ref().is_some_and(|menus| menus.verbs_registered()),
+        protocol_registered: menus
+            .as_ref()
+            .is_some_and(|menus| menus.protocol_registered()),
+        app_path_registered: menus
+            .as_ref()
+            .is_some_and(|menus| menus.app_path_registered()),
         nsudo_available: nsudo_path.is_some(),
         nsudo_path,
-        modern_default_terminal_supported: false,
-        note: "WTerminal recibe consolas traspasadas (wterminal adopt) y pestañas de otros programas (wterminal open); el traspaso directo desde el host de consola de Windows lo conecta la parte del sistema. Todo se registra solo para tu usuario (HKCU).".into(),
         elevated: super::is_process_elevated(),
-        nsudo_launcher: crate::environments::current_nsudo_launcher().as_str().to_string(),
+        nsudo_launcher: crate::environments::current_nsudo_launcher()
+            .as_str()
+            .to_string(),
         gsudo_path: super::gsudo_path().map(|path| path.to_string_lossy().into_owned()),
         windows_sudo: super::windows_sudo().as_str().to_string(),
         run_as_admin_flag: run_as_admin_flag_set(),
@@ -171,8 +134,6 @@ pub fn status() -> WindowsIntegrationStatus {
         app_path_registered: false,
         nsudo_available: false,
         nsudo_path: None,
-        modern_default_terminal_supported: false,
-        note: "Integración disponible únicamente en Windows.".into(),
         elevated: false,
         nsudo_launcher: "direct".into(),
         gsudo_path: None,
@@ -182,17 +143,16 @@ pub fn status() -> WindowsIntegrationStatus {
     }
 }
 
-/// Lo que quiere el usuario de los menús, App Paths y `wterminal://` (04-12,
-/// Romen: «¿por qué esto está apagado? Debería ser de fábrica»). Como el PATH:
-/// se activan solos la primera vez; si se apagan (Ajustes o la casilla del
+/// Lo que quiere el usuario de los menús, App Paths y `wterminal://`. Como el
+/// PATH: se activan solos la primera vez; si se apagan (Ajustes o la casilla del
 /// instalador) se apunta y ya no vuelven solos. Desinstalar lo olvida.
 #[cfg(windows)]
-const STATE: &str = r"Software\WTerminal\WindowsIntegration";
+const AUTO_ENABLE: &str = "AutoEnable";
 
 /// Las pruebas (E2E y el smoke de la build) nunca registran su ejecutable
 /// temporal en el perfil real del usuario.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn automated() -> bool {
+pub fn automated() -> bool {
     std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1")
         || std::env::var("LTERMINAL_E2E_DISABLE_PATH_AUTO").as_deref() == Ok("1")
 }
@@ -203,59 +163,28 @@ pub fn should_auto_enable(preference: Option<bool>, registered: bool, automated:
     !automated && preference != Some(false) && !registered
 }
 
-#[cfg(windows)]
-fn auto_enable_preference() -> Option<bool> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(STATE)
-        .ok()?
-        .get_value::<u32, _>("AutoEnable")
-        .ok()
-        .map(|value| value != 0)
-}
-
-#[cfg(windows)]
-fn save_auto_enable_preference(enabled: bool) {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    if automated() {
-        return;
-    }
-    let saved = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(STATE)
-        .and_then(|(state, _)| state.set_value("AutoEnable", &u32::from(enabled)));
-    if let Err(error) = saved {
-        log_warn!(
-            "No se pudo guardar la preferencia de los menús de WTerminal",
-            serde_json::json!({ "enabled": enabled, "error": error.to_string() })
-        );
-    }
-}
-
-/// Al arrancar: los menús «Abrir con WTerminal», App Paths y `wterminal://`
-/// se registran solos salvo que el usuario los haya apagado.
+/// Al arrancar: los menús, App Paths, `wterminal://`, el buscador y las
+/// extensiones se registran solos salvo que el usuario los haya apagado, y lo
+/// registrado se pone al día.
 #[cfg(windows)]
 pub fn ensure_default_enabled() -> Result<(), String> {
-    let current = status();
-    let registered = current.context_menu_registered
-        || current.protocol_registered
-        || current.app_path_registered;
-    let preference = auto_enable_preference();
-    // Lo de 11-12 (administrador, buscador y scripts), una vez y con los
-    // menús: si se apagaron, tampoco.
-    if !automated() {
-        super::windows_shell_extras::ensure_defaults_once(preference == Some(false))?;
-    }
-    if !should_auto_enable(preference, registered, automated()) {
-        // Ya puestos por esta copia: se reescriben (cuesta poco) para que
-        // tengan el texto de esta versión y el idioma de ahora, p. ej.
-        // «Abrir WTerminal aquí» en las carpetas (16-12).
-        if current.context_menu_registered && !automated() && registered_by_this_copy() {
-            set_enabled(true)?;
-        }
+    use super::explorer_menus::Menus;
+    use super::registry_hive::{Hive, STATE};
+    if automated() {
         return Ok(());
     }
-    set_enabled(true)?;
-    log_info!("Menús «Abrir con WTerminal», App Paths y wterminal:// activados de fábrica");
+    let hive = Hive::system();
+    let preference = hive
+        .user_number(STATE, AUTO_ENABLE)
+        .map(|enabled| enabled != 0);
+    super::windows_shell_extras::ensure_defaults(preference == Some(false))?;
+    let menus = Menus::of_this_copy(&hive)?;
+    let registered =
+        menus.verbs_registered() || menus.protocol_registered() || menus.app_path_registered();
+    if should_auto_enable(preference, registered, false) {
+        set_menus(true)?;
+        log_info!("Menús «Abrir WTerminal aquí», App Paths y wterminal:// activados de fábrica");
+    }
     Ok(())
 }
 
@@ -264,86 +193,25 @@ pub fn ensure_default_enabled() -> Result<(), String> {
     Ok(())
 }
 
+/// Los menús del Explorador, App Paths y `wterminal://`, y lo que quiere el
+/// usuario de ellos.
+#[cfg(windows)]
+fn set_menus(enabled: bool) -> Result<(), String> {
+    use super::explorer_menus::{Menus, Part};
+    use super::registry_hive::{Hive, STATE};
+    use super::script_associations::notify_association_change;
+    let hive = Hive::system();
+    if !automated() {
+        hive.put_number(STATE, AUTO_ENABLE, u32::from(enabled))?;
+    }
+    Menus::of_this_copy(&hive)?.set(Part::Menus, enabled)?;
+    notify_association_change();
+    Ok(())
+}
+
 #[cfg(windows)]
 pub fn set_enabled(enabled: bool) -> Result<WindowsIntegrationStatus, String> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    save_auto_enable_preference(enabled);
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let directory_command = command_value(&exe, "%V");
-    let file_command = command_value(&exe, "%1");
-    let keys = [
-        (
-            r"Software\Classes\Directory\Background\shell\WTerminal",
-            directory_command.as_str(),
-        ),
-        (
-            r"Software\Classes\Directory\shell\WTerminal",
-            directory_command.as_str(),
-        ),
-        (r"Software\Classes\*\shell\WTerminal", file_command.as_str()),
-    ];
-    if enabled {
-        // Carpetas y fondo de carpeta: «Abrir WTerminal aquí», como el de
-        // administrador; un archivo suelto: «Abrir con WTerminal» (16-12,
-        // Romen: «deberían ser Abrir aquí, no abrir con»). En el idioma de
-        // la interfaz.
-        let t = crate::i18n::Translator::new(&crate::i18n::active_language());
-        let here = t.t("integration.verbHere", "Abrir WTerminal aquí");
-        let open_with = t.t("integration.verbOpen", "Abrir con WTerminal");
-        for (path, command) in keys {
-            let (key, _) = hkcu
-                .create_subkey(path)
-                .map_err(|error| error.to_string())?;
-            let label = if path.starts_with(r"Software\Classes\Directory") {
-                &here
-            } else {
-                &open_with
-            };
-            key.set_value("", label)
-                .map_err(|error| error.to_string())?;
-            key.set_value("Icon", &exe.to_string_lossy().as_ref())
-                .map_err(|error| error.to_string())?;
-            let (command_key, _) = key
-                .create_subkey("command")
-                .map_err(|error| error.to_string())?;
-            command_key
-                .set_value("", &command)
-                .map_err(|error| error.to_string())?;
-        }
-        let (protocol, _) = hkcu
-            .create_subkey(r"Software\Classes\wterminal")
-            .map_err(|error| error.to_string())?;
-        protocol
-            .set_value("", &"URL:WTerminal Protocol")
-            .map_err(|error| error.to_string())?;
-        protocol
-            .set_value("URL Protocol", &"")
-            .map_err(|error| error.to_string())?;
-        let (protocol_command, _) = protocol
-            .create_subkey(r"shell\open\command")
-            .map_err(|error| error.to_string())?;
-        protocol_command
-            .set_value("", &format!("\"{}\" \"%1\"", exe.display()))
-            .map_err(|error| error.to_string())?;
-        let (app_path, _) = hkcu
-            .create_subkey(APP_PATH_KEY)
-            .map_err(|error| error.to_string())?;
-        app_path
-            .set_value("", &exe.to_string_lossy().as_ref())
-            .map_err(|error| error.to_string())?;
-        if let Some(parent) = exe.parent() {
-            app_path
-                .set_value("Path", &parent.to_string_lossy().as_ref())
-                .map_err(|error| error.to_string())?;
-        }
-    } else {
-        for (path, _) in keys {
-            let _ = hkcu.delete_subkey_all(path);
-        }
-        let _ = hkcu.delete_subkey_all(r"Software\Classes\wterminal");
-        let _ = hkcu.delete_subkey_all(APP_PATH_KEY);
-    }
+    set_menus(enabled)?;
     Ok(status())
 }
 
@@ -352,86 +220,76 @@ pub fn set_enabled(_enabled: bool) -> Result<WindowsIntegrationStatus, String> {
     Err("La integración con el Registro solo existe en Windows".into())
 }
 
-/// Desinstalación: quita los menús, el protocolo y App Paths, salvo que los
-/// registrara otra copia de WTerminal. Se escriben juntos, así que App Paths
-/// dice de cuál son.
+/// Desinstalación: quita todo lo que registró esta copia y lo de las que ya no
+/// existen; lo de otra que sigue existiendo se queda.
 #[cfg(windows)]
 pub fn uninstall_cleanup() -> Result<(), String> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let registered = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(APP_PATH_KEY)
-        .and_then(|key| key.get_value::<String, _>(""))
-        .ok();
-    if super::path_integration::owned_by_other_copy(
-        registered.as_deref(),
-        &exe.to_string_lossy(),
-        &|path| std::path::Path::new(path).exists(),
-    ) {
-        // App Paths (y lo que se escribió con él) es de otra copia que sigue
-        // existiendo y se queda. Lo que apunta a esta copia lo escribió ella
-        // (cada copia enciende sus menús y extras por su cuenta) y se va con
-        // ella: si no, quedaría apuntando a un ejecutable borrado.
-        let own = exe.to_string_lossy();
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let command_of = |path: &str| -> Option<String> {
-            hkcu.open_subkey(format!(r"{path}\command"))
-                .and_then(|key| key.get_value::<String, _>(""))
-                .ok()
-        };
-        for path in [
-            r"Software\Classes\Directory\Background\shell\WTerminal",
-            r"Software\Classes\Directory\shell\WTerminal",
-            r"Software\Classes\*\shell\WTerminal",
-            r"Software\Classes\wterminal\shell\open",
-        ] {
-            if command_of(path).is_some_and(|command| {
-                super::windows_shell_extras::command_points_to(&command, &own)
-            }) {
-                let target = if path.ends_with(r"\shell\open") {
-                    r"Software\Classes\wterminal"
-                } else {
-                    path
-                };
-                let _ = hkcu.delete_subkey_all(target);
-            }
-        }
-        super::windows_shell_extras::uninstall_cleanup_pointing_to(&own);
-        return Ok(());
-    }
-    set_enabled(false)?;
-    super::windows_shell_extras::uninstall_cleanup();
-    // Sin la preferencia «apagada» que acaba de apuntar `set_enabled(false)`:
-    // una reinstalación vuelve a activarlos de fábrica, como el PATH.
-    match RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(STATE) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "No se pudo borrar la preferencia de los menús de WTerminal: {error}"
-        )),
-    }
+    use super::{explorer_menus::Menus, script_associations as scripts, windows_shell_extras};
+    let hive = super::registry_hive::Hive::system();
+    let menus = Menus::of_this_copy(&hive)?;
+    windows_shell_extras::remove(&menus, &scripts::Scripts::of_this_copy(&hive)?);
+    windows_shell_extras::remove_shortcut(&menus.exe);
+    scripts::notify_association_change();
+    Ok(())
 }
 
-#[tauri::command]
+/// La primera vez busca en el PATH los programas de todas las extensiones y
+/// puede tardar medio segundo: Ajustes no lo espera para enseñarse.
+#[tauri::command(async)]
 pub fn windows_integration_status() -> WindowsIntegrationStatus {
+    // Solo E2E, hasta 5 s: comprueba que Ajustes se puede usar mientras tanto.
+    let delay = crate::commands::e2e_delay_ms(
+        std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1"),
+        std::env::var("LTERMINAL_E2E_INTEGRATION_DELAY_MS")
+            .ok()
+            .as_deref(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(delay));
     status()
 }
 
+/// «Restablecer › Integración con Windows»: los menús, las extensiones y la
+/// terminal predeterminada de este usuario, como la primera vez.
 #[tauri::command(async)]
-pub fn windows_integration_set(enabled: bool) -> Result<WindowsIntegrationStatus, String> {
-    set_enabled(enabled)
+pub fn windows_integration_reset() -> Result<WindowsIntegrationStatus, String> {
+    #[cfg(windows)]
+    if !automated() {
+        use super::registry_hive::{Hive, STATE};
+        uninstall_cleanup()?;
+        let hive = Hive::system();
+        for name in [AUTO_ENABLE, super::windows_shell_extras::DEFAULTS] {
+            hive.delete_value(STATE, name);
+        }
+        ensure_default_enabled()?;
+        super::default_terminal::enable_by_default()?;
+        log_info!("Integración con Windows restablecida a la de fábrica");
+    }
+    Ok(status())
 }
 
-/// Enciende o apaga un elemento de la integración (11-12): `menus`,
-/// `admin-menu`, `search` o `assoc.<ext>.<run|open|default>`. Es lo mismo que
+/// Enciende o apaga un elemento de la integración: `menus`, `any-file`,
+/// `admin-menu`, `search`, los de la terminal predeterminada, `assoc.<ext>.<run|open|default>`
+/// o `assoc-group.<grupo>.<run|open|default>`. Es lo mismo que
 /// `wterminal integration set <elemento> on|off`.
 #[cfg(windows)]
 pub fn set_item(item: &str, enabled: bool) -> Result<WindowsIntegrationStatus, String> {
-    use super::windows_shell_extras as extras;
+    use super::explorer_menus::{Menus, Part};
+    use super::script_associations as scripts;
+    let hive = super::registry_hive::Hive::system();
     match item {
         "menus" => return set_enabled(enabled),
-        "admin-menu" => extras::set_admin_menu(enabled)?,
-        "search" => extras::set_search(enabled)?,
+        "any-file" => {
+            Menus::of_this_copy(&hive)?.set(Part::AnyFile, enabled)?;
+            // Menos en los que ya tienen «Ejecutar en WTerminal».
+            scripts::Scripts::of_this_copy(&hive)?.refresh_file_verb();
+            scripts::notify_association_change();
+        }
+        "admin-menu" => {
+            Menus::of_this_copy(&hive)?.set(Part::Admin, enabled)?;
+        }
+        "search" => {
+            super::windows_shell_extras::set_search(&Menus::of_this_copy(&hive)?, enabled)?;
+        }
         // La terminal predeterminada de Windows (traspaso de consolas).
         "default-terminal" => {
             super::default_terminal::set_enabled(enabled)?;
@@ -439,18 +297,12 @@ pub fn set_item(item: &str, enabled: bool) -> Result<WindowsIntegrationStatus, S
         "default-terminal-admin" => {
             super::default_terminal::set_admin(enabled)?;
         }
-        "default-terminal-banner" => {
-            super::handoff_banner::set_installed(enabled)?;
-        }
-        other => match extras::parse_association_item(other) {
-            Some((ext, verb)) => extras::set_association(&ext, verb, enabled)?,
-            None => {
-                return Err(format!(
-                    "Elemento desconocido: «{other}». Usa menus, admin-menu, search, default-terminal, default-terminal-admin, default-terminal-banner o assoc.<ext>.<run|open|default> (ext: {}).",
-                    extras::SCRIPT_EXTENSIONS.join(", ")
-                ))
-            }
-        },
+        other => scripts::set_association_item(other, enabled).unwrap_or_else(|| {
+            Err(format!(
+                "Elemento desconocido: «{other}». Usa menus, any-file, admin-menu, search, default-terminal, default-terminal-admin, assoc.<ext>.<run|open|default> o assoc-group.<grupo>.<run|open|default> (grupos: {}).",
+                scripts::group_ids().collect::<Vec<_>>().join(", ")
+            ))
+        })?,
     }
     log_info!(
         "Integración de Windows cambiada",
@@ -473,22 +325,38 @@ pub fn windows_integration_item_set(
     set_item(&item, enabled)
 }
 
-/// `windows:defaultTerminalSettings`: abre el ajuste de Windows de la
-/// terminal predeterminada (Sistema › Para programadores › Terminal).
-#[tauri::command(async)]
-pub fn windows_default_terminal_settings() -> Result<(), String> {
+/// Abre una página de la Configuración de Windows.
+fn open_windows_settings(page: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         crate::process::hidden_command("explorer.exe")
-            .arg("ms-settings:developers")
+            .arg(page)
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
     #[cfg(not(windows))]
     {
+        let _ = page;
         Err("Solo disponible en Windows".into())
     }
+}
+
+/// `windows:defaultTerminalSettings`: abre el ajuste de Windows de la
+/// terminal predeterminada (Sistema › Para programadores › Terminal).
+#[tauri::command(async)]
+pub fn windows_default_terminal_settings() -> Result<(), String> {
+    open_windows_settings("ms-settings:developers")
+}
+
+/// `windows:defaultAppsSettings`: la página de WTerminal en Aplicaciones
+/// predeterminadas, donde Windows deja elegirla para cada extensión.
+#[tauri::command(async)]
+pub fn windows_default_apps_settings() -> Result<(), String> {
+    open_windows_settings(&format!(
+        "ms-settings:defaultapps?registeredAppUser={}",
+        super::script_associations::APP_NAME
+    ))
 }
 
 /// El sudo de Windows (Windows 11 24H2 y posteriores): si existe y en qué
@@ -906,8 +774,6 @@ mod tests {
         assert!(!integration.app_path_registered);
         assert!(!integration.nsudo_available);
         assert_eq!(integration.nsudo_path, None);
-        assert!(!integration.modern_default_terminal_supported);
-        assert!(integration.note.contains("únicamente en Windows"));
     }
 
     #[cfg(not(windows))]

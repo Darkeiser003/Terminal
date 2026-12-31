@@ -15,7 +15,7 @@ Las consultas son las públicas de la API (60 por hora). Cuando se agotan
 WTerminal repite la misma ruta con `gh api --include` y la cabecera dice
 «con tu sesión de GitHub: quedan N» (5.000 por hora; las búsquedas, 30 por
 minuto). WTerminal nunca lee ni guarda el token: la consulta la hace `gh`
-(`github::request_via_gh`). **Ajustes › General › Secciones visibles ›
+(`github::request_via_gh`). **Ajustes › Aplicación › Privacidad y red ›
 Consultas de Explorar GitHub** elige *al agotarse* (de fábrica), *siempre* o
 *nunca* (`githubSessionMode`). En los E2E, que apuntan a una API local, nunca
 se usa `gh`.

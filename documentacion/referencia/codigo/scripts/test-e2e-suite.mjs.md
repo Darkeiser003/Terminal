@@ -10,8 +10,8 @@
 > niveles de validación, argumentos, resumen y la comparación de binarios
 > de la prueba del instalador.
 
-*JavaScript (Node) · 127 líneas · lo ejecuta `npm run test:e2e-suite`*
+*JavaScript (Node) · 241 líneas · lo ejecuta `npm run test:e2e-suite`*
 
 ## Relaciones
 
-**Usa:** [`scripts/run-e2e-suite.mjs`](run-e2e-suite.mjs.md), [`scripts/test-installer.mjs`](test-installer.mjs.md), [`tests/e2e/run-scenario.mjs`](../tests/e2e/run-scenario.mjs.md), [`tests/e2e/suites.mjs`](../tests/e2e/suites.mjs.md), [`tests/e2e/windows-path-guard.mjs`](../tests/e2e/windows-path-guard.mjs.md)
+**Usa:** [`scripts/run-e2e-suite.mjs`](run-e2e-suite.mjs.md), [`scripts/test-installer.mjs`](test-installer.mjs.md), [`tests/e2e/powershell-profile-guard.mjs`](../tests/e2e/powershell-profile-guard.mjs.md), [`tests/e2e/run-scenario.mjs`](../tests/e2e/run-scenario.mjs.md), [`tests/e2e/suites.mjs`](../tests/e2e/suites.mjs.md), [`tests/e2e/windows-path-guard.mjs`](../tests/e2e/windows-path-guard.mjs.md)

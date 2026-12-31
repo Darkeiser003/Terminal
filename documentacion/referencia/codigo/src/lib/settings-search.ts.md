@@ -14,7 +14,7 @@
 > campo) y aquí se decide cuáles se ven: así la lógica se prueba sin DOM y la
 > vista solo tiene que esconder lo que esta función diga.
 
-*TypeScript · 86 líneas*
+*TypeScript · 89 líneas*
 
 ## Lo que expone
 
@@ -25,8 +25,9 @@
 | `foldSearchText` | función | Minúsculas y sin tildes, para que «maximizada» encuentre «Maximizada» y «menu» encuentre «Menú». |
 | `settingsSearchVisibility` | función | Qué bloques se ven para una búsqueda. |
 | `visibleSettingsRows` | función | Cuántas filas de ajuste se ven: lo que cuenta el buscador. |
-| `SETTINGS_INDEX_MIN_HEADINGS` | constante | Apartados a partir de los que una pestaña lleva índice. Solo compensa en las largas (hoy, Comportamiento): Información, con 4 apartados cortos, enseñaba un índice y Apariencia y Terminal no, sin un criterio claro. |
-| `showSettingsIndex` | función | Si la pestaña enseña el índice de sus apartados (nunca mientras se busca). |
+| `SETTINGS_INDEX_MIN_HEADINGS` | constante | Apartados a partir de los que una pestaña lleva índice. En columna no quita sitio y basta con dos; en una fila sobre la lista, solo compensa en las largas y con ventana de sobra: al 137 % en 800×600 dejaba 58 px para los ajustes (28-12). |
+| `SETTINGS_INDEX_MIN_HEIGHT` | constante | — |
+| `showSettingsIndex` | función | Si la pestaña enseña el índice de sus apartados (nunca mientras se busca). `height`: alto de la ventana en píxeles de interfaz. |
 
 ## Relaciones
 

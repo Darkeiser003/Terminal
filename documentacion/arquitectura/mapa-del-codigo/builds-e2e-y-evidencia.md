@@ -5,25 +5,27 @@
 ## Builds, E2E y evidencia
 
 ```mermaid
-flowchart LR
-    SRC[Código fuente] --> CHK{"npm run check"}
+flowchart TD
+    SRC["build-tools/build.ps1<br/>(menú) → windows/build.ps1"] --> CHK{"npm run check"}
     CHK -->|falla| STOP[Se para la build]
-    CHK --> PRE[scripts/prebuild.mjs]
+    CHK -->|pasa| PRE[scripts/prebuild.mjs]
     PRE --> FRONT[scripts/build-frontend.mjs → Vite]
-    FRONT --> WIN[windows/build.ps1 → cargo/Tauri]
-    WIN --> UN[src-tauri/target/dist/.../wterminal.exe unpacked]
+    FRONT --> WIN[Invoke-TauriBuild → cargo/Tauri]
+    WIN --> UN["Carpeta desempaquetada<br/>src-tauri/target/dist"]
     WIN --> INS[Instalador NSIS]
     WIN --> ZIP[ZIP portable]
-    WIN --> ONE[create-single-file-portable.mjs → EXE único]
-    UN --> E2E[tests/e2e/smoke.mjs]
+    WIN -->|"solo con -SingleFile"| ONE["Portable de un solo archivo<br/>create-single-file-portable.mjs"]
+    INS --> DL["windows/test-downloaded-packages.ps1<br/>abrir como recién descargado"]
+    ZIP --> DL
+    UN --> E2E["tests/e2e/smoke.mjs,<br/>directo y desde<br/>run-e2e-suite.mjs"]
     ONE --> E2E
     INS --> E2E
     E2E --> REPORT[Informe JSON y main.log]
     E2E --> MEDIA[Capturas, segmentos y MP4]
-    MEDIA --> FRAMES[audit-video-frames.py / extract-video-frames.py]
+    MEDIA --> FRAMES["audit-video-frames.py<br/>extract-video-frames.py"]
     REPORT --> VERIFY{verify-e2e-report.mjs}
     FRAMES --> BLACK{"¿tramos en negro,<br/>huecos o vídeo cortado?"}
-    VERIFY -->|"fases incompletas o errores en main.log"| FAIL[Suite en rojo y NO-PUBLICAR.txt]
+    VERIFY -->|"fases incompletas, errores o<br/>guardados fallidos en main.log"| FAIL["Suite en rojo:<br/>NO-PUBLICAR.txt se queda"]
     BLACK -->|sí| FAIL
     VERIFY -->|ok| OK[Suite en verde]
     BLACK -->|no| OK
@@ -71,7 +73,9 @@ herramientas de pip, npm, cargo, go, dotnet, gem y cabal):
 - `fastfetch-matrix` da una línea del banner por cortada si llega a las
   columnas visibles de la casilla (`data-display-cols`), no a la fila más larga
   del texto: en la VM nueva «Sistema  Windows 11 IoT Enterprise 24H2» era la
-  más larga y salía cortada en los 32 casos, hasta a 1360 px.
+  más larga y salía cortada en los 32 casos, hasta a 1360 px. Falla también si
+  la shell se queja de la orden de limpiar: en Git Bash llegó un `lear` tras
+  redimensionar y la prueba pasaba porque el banner seguía en su sitio.
 
 `tests/e2e/suites.mjs` es el catálogo único de suites: `focused` (regresiones
 enfocadas: pie de Ajustes, Entornos y descargas, PATH, escribir tras
@@ -82,7 +86,10 @@ selección con el ratón y enlaces clicables con Ctrl+clic, `terminal-links`, qu
 comprueba qué se pide abrir sin lanzar el navegador, y la paleta de comandos,
 `command-palette`, que la maneja con el teclado y comprueba el efecto de cada
 acción, las marcas de orden en cmd, PowerShell y Git Bash, `command-marks`,
-renombrar pestañas y guardar la salida, `tab-tools`, el Intro con la ventana
+renombrar pestañas y guardar la salida, `tab-tools`, preguntar antes de pegar
+varias líneas o de cortar una orden en marcha y recuperar las pestañas al
+abrir, `keep-work` (reinicia la aplicación), el contraste del texto, el lector
+de pantalla y los temas de contraste de Windows, `accessibility`, el Intro con la ventana
 minimizada, `hidden-enter` (una orden larga y una corta de PowerShell se tienen
 que ejecutar aunque la ventana no se vea), y los permisos de administrador, `admin-permissions`, que recorre
 también la ruta de NSudo a través de un gsudo simulado sin pedir nunca el
@@ -102,8 +109,9 @@ por otra build, `stale-catalog` (22-11): antes de abrir la app planta un
 que la app lo tire, lo diga en el registro y no ofrezca esa orden (así se
 coló la orden vieja de VirtualBox en la 82); además la sugerencia de importar repositorios al hacer `cd`,
 `import-suggestion`; el tamaño de la interfaz escrito a mano (80, 137, 150,
-200, 300 y 500 %, con el tope por el ancho de la ventana) y sus atajos,
-`ui-scale`; las IA de terminal a pantalla completa con un simulador
+200, 300 y 500 %, con el tope por el ancho de la ventana), con un control entero a la vista en
+cada panel (también en la ventana mínima), la cabecera quieta al enfocar un
+tema con el teclado y sus atajos, `ui-scale`; las IA de terminal a pantalla completa con un simulador
 (`tests/e2e/fake-ai-tui.mjs`): ancho visible en su pestaña y al redimensionar,
 lanzadas desde cmd en pantalla alternativa y en línea, sin parpadeo ni
 bloqueo, y la shell intacta al salir, `ai-tui`; las IA reales que haya
@@ -115,15 +123,21 @@ mientras corre, vuelve a la reserva al salir y respeta la opción de Ajustes,
 con el tiempo de una línea en cada modo registrado en el informe,
 `python-width`; y el banner con fastfetch en cmd, PowerShell y Git Bash
 a varios tamaños, `fastfetch-matrix`), `full`, `video`, `downloads` (descarga real,
-necesita red), `dependency-audit`, `distribution` (prueba corta de una forma de
+necesita red), `dependency-catalog` (el catálogo entero de dependencias, leído
+grupo a grupo), `dependency-audit` (lo mismo tarjeta a tarjeta y con vídeo, solo
+a mano), `a-fondo` (las pruebas largas que ahora cubre otra más corta, solo a
+mano), `distribution` (prueba corta de una forma de
 distribución) e `installer`. Un escenario puede llevar un bloque `quick` con las
 variables y el límite del modo reducido (`--quick` o `--level quick`), que se
 suman a las suyas sin cambiar el modo largo. `scripts/run-e2e-suite.mjs` las ejecuta
 contra cualquier binario mediante `tests/e2e/run-scenario.mjs` (salida, informe
 y log por escenario, límite de tiempo que mata el árbol de procesos) y escribe
-`summary.json` y `summary.md`. No se detiene en el primer fallo, avisa si el
+`summary.json` y `summary.md`. No se detiene en el primer fallo; al final repite
+solas las que fallaron (hasta seis) y dice si fallan a ratos o siempre, sin
+darlas por buenas. Avisa si el
 procesador está cargado y comprueba con `tests/e2e/windows-path-guard.mjs` que
-el PATH del usuario (HKCU) queda idéntico. Si se lanza desde PowerShell 7, el
+el PATH del usuario (HKCU) queda idéntico, y con
+`tests/e2e/powershell-profile-guard.mjs` que sus `profile.ps1` también. Si se lanza desde PowerShell 7, el
 ejecutor, el smoke y la preparación de herramientas quitan el `PSModulePath`
 heredado (`tests/e2e/powershell-env.mjs`): con él, el Windows PowerShell 5.1
 que lanzan no podía cargar ni `Get-AuthenticodeSignature`.
@@ -136,14 +150,36 @@ un instalador dañado solo hacía que NSIS devolviera «código 2»);
 instala en silencio y espera, se comprueban archivos, entrada de
 desinstalación, accesos directos y que el ejecutable instalado es el de la
 release salvo la marca `__TAURI_BUNDLE_TYPE_VAR_` que escribe el empaquetador,
-se ejecuta el recorrido completo sobre lo instalado y se desinstala
-verificando que no queda nada. Suelto, `node scripts/test-installer.mjs
+se pasa `distribution` sobre lo instalado (con `--installer-full`, el recorrido
+completo) y se desinstala verificando que no queda nada. Suelto, `node scripts/test-installer.mjs
 --installer <setup.exe> --release-dir <carpeta desempaquetada> --video` graba
-además ese recorrido sin repetir la suite `video`.
+además ese recorrido.
+
+El recorrido completo sobre la carpeta desempaquetada se hace una sola vez: con
+`-ReleaseValidation`, `-QuickValidation` o `-VideoTest` se graba ahí mismo. La
+suite `video` queda para lanzarla suelta contra un ejecutable ya compilado.
+
+Con el ejecutable ya comparado, repetir el recorrido sobre lo instalado no
+comprobaba nada nuevo. Lo mismo pasaba en otras seis pruebas, que siguen enteras
+en `a-fondo` (`-InDepthTests`):
+
+| A mano, en `a-fondo` | En cada versión | Por qué basta |
+|---|---|---|
+| `settings-nav-in-depth` | `settings-nav` | El pie va fuera del scroll: se mira con la rueda en los dos sentidos, a la mitad y en los topes, en vez de en cada paso. |
+| `settings-roundtrip-in-depth` | `settings-roundtrip` | Cada control cambia en las vueltas que dice su número en binario: con seis guardados se sabe qué ajuste mueve cada uno de 63. Las listas (entornos ocultos, partes del perfil) se miran por elementos. El que no salga claro se prueba solo. |
+| `update-retry`, `framework-categories`, `dependency-detection`, `dependency-actions` | `dependency-catalog` | Lo mismo con una detección en vez de cuatro. |
+| `distribution-panels` | `visual-tour` | Era la misma prueba con vídeo. |
+
+Cada prueba abre su WTerminal, con su perfil vacío: lo que deje una no llega a la
+siguiente. Con `--windows 2` (la build lo pasa) las marcadas `together` en
+`suites.mjs`, las que solo usan su propia ventana, van de dos en dos; las que
+tocan el portapapeles, el registro o el foco, miden tiempos o graban vídeo van
+después, solas. Con menos de cuatro procesadores u 8 GB de memoria van todas de
+una en una.
 
 `windows/build.ps1` añade `focused` a la batería ampliada (salvo
 `-NoFocusedTests`) y con `-ReleaseValidation` o `-QuickValidation` (o
-`-VideoTest`, `-DownloadTests`, `-DependencyAudit`, `-InstallerTest`) el resto,
+`-VideoTest`, `-DownloadTests`, `-DependencyCatalog`, `-DependencyAudit`, `-InDepthTests`, `-InstallerTest`) el resto,
 siempre contra los artefactos ya firmados. El resumen queda en
 `artifacts/release-validation/WTerminal-<versión>-<fecha>/summary.md`; un
 fallo o una validación omitida se listan al final y el código de salida es 1.

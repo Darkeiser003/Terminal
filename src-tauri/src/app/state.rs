@@ -60,6 +60,8 @@ pub struct AppState {
     /// este sistema.
     install_actions: Mutex<Option<Vec<crate::install_actions::InstallAction>>>,
     install_actions_complete: Mutex<bool>,
+    /// Los ajustes con los que se escribieron (`packages::commands::action_inputs`).
+    install_actions_inputs: Mutex<String>,
     /// El catálogo completo se está preparando desde el arranque. El panel
     /// espera este trabajo en vez de iniciar otra detección concurrente.
     install_prefetch_in_flight: Mutex<bool>,
@@ -72,6 +74,10 @@ pub struct AppState {
     /// La última release que se enseñó. La descarga solo acepta adjuntos de
     /// esta, nunca una URL que llegue del frontend.
     pending_release: Mutex<Option<(String, crate::github::Release)>>,
+    /// Releases nuevas de proyectos vigilados, con la release entera: el
+    /// aviso solo puede descargar adjuntos de estas, nunca una URL del
+    /// frontend (21-12).
+    project_release_updates: Mutex<Vec<(String, crate::github::Release, Vec<String>)>>,
     /// Impide que varios comandos que leen el mismo árbol compitan por el
     /// disco. El token permite cancelar el recorrido anterior cuando llega
     /// una petición más reciente (cambiar filtros, profundidad o carpeta).
@@ -108,9 +114,11 @@ impl AppState {
             clipboard: Mutex::new(None),
             install_actions: Mutex::new(None),
             install_actions_complete: Mutex::new(false),
+            install_actions_inputs: Mutex::new(String::new()),
             install_prefetch_in_flight: Mutex::new(false),
             allowed_repositories: Mutex::new(HashMap::new()),
             pending_release: Mutex::new(None),
+            project_release_updates: Mutex::new(Vec::new()),
             script_scan_lock: Mutex::new(()),
             script_scan_generation: Arc::new(AtomicU64::new(0)),
         }
@@ -168,13 +176,39 @@ impl AppState {
         self.pending_release.lock().clone()
     }
 
+    /// Guarda lo que encontró la comprobación de releases de proyectos.
+    pub fn remember_project_release_updates(
+        &self,
+        updates: Vec<(String, crate::github::Release, Vec<String>)>,
+    ) {
+        *self.project_release_updates.lock() = updates;
+    }
+
+    /// La release nueva de un proyecto vigilado y los adjuntos emparejados.
+    pub fn project_release_update(
+        &self,
+        full_name: &str,
+    ) -> Option<(crate::github::Release, Vec<String>)> {
+        self.project_release_updates
+            .lock()
+            .iter()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(full_name))
+            .map(|(_, release, assets)| (release.clone(), assets.clone()))
+    }
+
     pub fn remember_install_actions(
         &self,
         actions: &[crate::install_actions::InstallAction],
         complete: bool,
+        inputs: &str,
     ) {
         *self.install_actions.lock() = Some(actions.to_vec());
+        *self.install_actions_inputs.lock() = inputs.to_string();
         *self.install_actions_complete.lock() = complete;
+    }
+
+    pub fn install_actions_inputs(&self) -> String {
+        self.install_actions_inputs.lock().clone()
     }
 
     pub fn install_actions(&self) -> Option<Vec<crate::install_actions::InstallAction>> {
@@ -363,6 +397,8 @@ impl AppState {
         }
     }
 
+    /// Los que se pueden abrir: todos menos los ocultos en Ajustes. La interfaz
+    /// recibe la lista entera, porque ahí se vuelven a activar.
     pub fn environments(&self) -> Vec<Environment> {
         let hidden = preferences::current().hidden_environment_ids;
         let hidden: std::collections::HashSet<&str> =
@@ -383,7 +419,7 @@ impl AppState {
     /// siete distros WSL eso eran varios minutos de VM al máximo y el E2E de
     /// «acciones concurrentes» se agotaba.
     pub fn refresh_environments(&self) -> Inventory {
-        let detected = coalesced_refresh(
+        coalesced_refresh(
             &self.environment_refresh_requested,
             &self.environment_refresh_covered,
             &self.environment_refresh_lock,
@@ -395,38 +431,30 @@ impl AppState {
                 *self.inventory_full.lock() = true;
                 detected
             },
-        );
-        let hidden = preferences::current().hidden_environment_ids;
-        let hidden: std::collections::HashSet<&str> =
-            hidden.split(',').filter(|id| !id.is_empty()).collect();
-        let mut visible = detected;
-        visible.envs.retain(|env| !hidden.contains(env.id.as_str()));
-        visible
+        )
     }
 
-    /// Primera tanda del inventario de arranque: todo salvo WSL. Conserva las
-    /// distros WSL que ya hubiera en el inventario (ninguna en el arranque en
-    /// frío) y no marca el inventario como completo.
+    /// Primera tanda del inventario de arranque: todo, sin entrar en WSL.
+    /// Conserva las distros que ya hubiera en el inventario o, en el arranque
+    /// en frío, las que se recuerdan de la sesión anterior y siguen
+    /// instaladas. No marca el inventario como completo.
     fn publish_without_wsl(&self) -> Inventory {
         let _refresh_guard = self.environment_refresh_lock.lock();
         crate::path_env::clear_which_cache();
         let mut detected = environments::detect_environments_without_wsl();
-        if let Some(previous) = self.inventory.lock().as_ref() {
-            detected.envs.extend(
-                previous
-                    .envs
-                    .iter()
-                    .filter(|env| env.transport == environments::Transport::Wsl)
-                    .cloned(),
-            );
+        let mut wsl: Vec<Environment> = self
+            .inventory
+            .lock()
+            .iter()
+            .flat_map(|previous| &previous.envs)
+            .filter(|env| env.transport == environments::Transport::Wsl)
+            .cloned()
+            .collect();
+        if wsl.is_empty() {
+            wsl = environments::remembered_wsl_environments();
         }
+        detected.envs.extend(wsl);
         *self.inventory.lock() = Some(detected.clone());
-        let hidden = preferences::current().hidden_environment_ids;
-        let hidden: std::collections::HashSet<&str> =
-            hidden.split(',').filter(|id| !id.is_empty()).collect();
-        detected
-            .envs
-            .retain(|env| !hidden.contains(env.id.as_str()));
         detected
     }
 
@@ -529,6 +557,50 @@ impl AppState {
 
     pub fn environment_by_id(&self, env_id: &str) -> Option<Environment> {
         self.environments().into_iter().find(|env| env.id == env_id)
+    }
+
+    /// Abre la primera pestaña de las que se recuperan y deja las demás a la
+    /// interfaz. Si el entorno de ninguna se conoce todavía (las IA y Docker se
+    /// detectan después), abre la de fábrica en su sitio y en su carpeta.
+    pub fn restore_first_tab(
+        &self,
+        app: &AppHandle,
+        saved: crate::terminal::saved_tabs::SavedTabs,
+    ) -> bool {
+        use crate::terminal::saved_tabs::{begin, first_known, Restoring};
+        // Las distribuciones que se recuerdan de la última vez y siguen ahí.
+        let wsl = environments::remembered_wsl_environments();
+        let environment = |id: Option<&str>| match id {
+            None => self.default_environment(),
+            Some(id) => self
+                .environment_by_id(id)
+                .or_else(|| wsl.iter().find(|env| env.id == id).cloned()),
+        };
+        let known = first_known(&saved, |tab| environment(tab.env_id.as_deref()).is_some());
+        let opened = known.unwrap_or(saved.active);
+        let Some(tab) = saved.tabs.get(opened) else {
+            return false;
+        };
+        let Some(env) = known
+            .and_then(|_| environment(tab.env_id.as_deref()))
+            .or_else(|| self.default_environment())
+        else {
+            return false;
+        };
+        let panes = if saved.panes.contains(&opened) {
+            saved.panes.len()
+        } else {
+            1
+        };
+        let cwd = tab.cwd.as_deref().map(std::path::Path::new);
+        let first = self.tabs.create_tab_with_panes(app, &env, cwd, panes);
+        begin(Restoring {
+            opened_id: first.id,
+            opened,
+            stand_in: known.is_none(),
+            saved,
+        });
+        true
     }
 
     /// El entorno con el que nace una pestaña sin elección explícita: el
@@ -795,7 +867,7 @@ mod tests {
     fn repetir_deteccion_no_reutiliza_una_precarga_terminada() {
         let state = AppState::new();
         assert!(state.begin_install_prefetch());
-        state.remember_install_actions(&[], true);
+        state.remember_install_actions(&[], true, "");
         state.finish_install_prefetch();
         // La espera general sigue devolviendo la lista recordada…
         assert!(state

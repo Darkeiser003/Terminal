@@ -16,7 +16,7 @@
 > reconstruye el comando canónico `actions run <id>` a partir del catálogo
 > validado.
 
-*Rust · 1327 líneas*
+*Rust · 1320 líneas*
 
 ## Comandos IPC
 

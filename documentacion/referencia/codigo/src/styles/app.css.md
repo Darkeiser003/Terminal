@@ -10,4 +10,4 @@
 > partir de las preferencias; los de aquí son los del tema "silver", que es el
 > de fábrica, para que la ventana no parpadee en blanco antes de cargarlas.
 
-*CSS · 237 líneas*
+*CSS · 388 líneas*

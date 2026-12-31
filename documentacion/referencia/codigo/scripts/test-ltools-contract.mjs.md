@@ -4,4 +4,4 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Contrato de acciones LTools.
 
-*JavaScript (Node) · 144 líneas · lo ejecuta `npm run test:ltools-contract`*
+*JavaScript (Node) · 147 líneas · lo ejecuta `npm run test:ltools-contract`*

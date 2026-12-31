@@ -11,15 +11,18 @@
 // dependen de tiempos) y al terminar comprueba que el PATH del usuario quedó
 // exactamente igual. El código de salida es 1 si algo falló.
 import { execFile as execFileCallback } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, statfsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { availableParallelism, totalmem } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { planSuites, SUITES, VALIDATION_LEVELS } from '../tests/e2e/suites.mjs';
+import { planSuites, splitPlan, SUITES, VALIDATION_LEVELS } from '../tests/e2e/suites.mjs';
 import { runSmokeScenario } from '../tests/e2e/run-scenario.mjs';
 import { describeWindowsPathChange, restoreWindowsPathIntegration, sameWindowsPathSnapshot, snapshotWindowsPathIntegration } from '../tests/e2e/windows-path-guard.mjs';
+import { restorePowerShellProfiles, snapshotPowerShellProfiles } from '../tests/e2e/powershell-profile-guard.mjs';
 import { dropPowerShell7ModulePath } from '../tests/e2e/powershell-env.mjs';
 
 // Lanzado desde PowerShell 7, el PSModulePath heredado rompe los powershell.exe 5.1
@@ -31,7 +34,7 @@ const execFile = promisify(execFileCallback);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export function parseSuiteArgs(argv) {
-    const options = { suites: [], quick: false, failFast: false, list: false, help: false };
+    const options = { suites: [], windows: 1, quick: false, failFast: false, list: false, help: false };
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         const value = () => {
@@ -47,7 +50,14 @@ export function parseSuiteArgs(argv) {
             if (!VALIDATION_LEVELS[level]) throw new Error(`Nivel desconocido: ${level}. Disponibles: ${Object.keys(VALIDATION_LEVELS).join(', ')}`);
             options.suites.push(...VALIDATION_LEVELS[level]);
             if (level === 'quick') options.quick = true;
+            if (level === 'release') options.installerVideo = true;
         } else if (arg === '--quick') options.quick = true;
+        else if (arg === '--installer-video') options.installerVideo = true;
+        else if (arg === '--installer-full') options.installerFull = true;
+        else if (arg === '--windows') {
+            options.windows = Number(value());
+            if (![1, 2].includes(options.windows)) throw new Error('--windows admite 1 o 2.');
+        }
         else if (arg === '--installer') options.installer = value();
         else if (arg === '--release-dir') options.releaseDir = value();
         else if (arg === '--out') options.out = value();
@@ -74,6 +84,15 @@ export function parseSuiteArgs(argv) {
 function formatDuration(ms) {
     const seconds = Math.round(ms / 1000);
     return seconds >= 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+/** Las que se repiten solas al final si fallan, para decir si fue una vez o
+ *  siempre. No las que ya se repiten, ni las que instalan o quitan de verdad;
+ *  con muchos fallos la causa es común y repetirlas solo alarga. */
+export function failuresToRepeat(results) {
+    const failed = results.filter((result) => ['failed', 'timeout'].includes(result.status)
+        && result.id === result.scenario && !['admin-actions', 'real-install', 'destructiva', 'destructiva-tras-reinicio', 'wsl1'].includes(result.suite));
+    return failed.length <= 6 ? failed : [];
 }
 
 const STATUS_LABEL = { passed: 'OK', failed: 'FALLO', timeout: 'TIEMPO', skipped: 'OMITIDO' };
@@ -138,29 +157,50 @@ export async function runSuites(options) {
     for (const warning of warnings) process.stdout.write(`AVISO: ${warning}\n`);
 
     const pathBefore = await snapshotWindowsPathIntegration();
-    const results = [];
+    const profilesBefore = await snapshotPowerShellProfiles();
+    const finished = new Map();
     const plan = planSuites(options.suites.filter((name) => name !== 'installer'), { quick: options.quick })
         .filter((item) => !options.only || options.only.includes(item.scenario));
     const total = plan.length + (options.suites.includes('installer') ? 1 : 0);
     let position = 0;
     let stop = false;
-    for (const item of plan) {
+    const run = async (item, sideBySide) => {
         position += 1;
-        process.stdout.write(`[${position}/${total}] ${item.suite} · ${item.title}\n`);
+        const place = `[${position}/${total}]`;
+        process.stdout.write(`${place} ${item.suite} · ${item.title}\n`);
+        const startedAt = new Date().toISOString();
         const result = await runSmokeScenario({
             projectRoot,
             binary,
             id: item.id,
-            env: item.env,
+            env: sideBySide ? { ...item.env, E2E_TOGETHER: '1' } : item.env,
             timeoutMs: item.timeoutMs,
             outDir: join(out, item.suite),
         });
-        results.push({ ...item, ...result, env: undefined });
-        process.stdout.write(`    ${STATUS_LABEL[result.status]} (${formatDuration(result.durationMs)}) ${result.summary}\n`);
-        if (result.status !== 'passed' && options.failFast) {
-            stop = true;
-            break;
-        }
+        finished.set(item, { ...item, ...result, startedAt, env: undefined, together: undefined });
+        process.stdout.write(`    ${sideBySide ? `${place} ` : ''}${STATUS_LABEL[result.status]} (${formatDuration(result.durationMs)}) ${result.summary}\n`);
+        if (result.status !== 'passed' && options.failFast) stop = true;
+    };
+    // Con menos procesadores o memoria, dos ventanas a la vez solo se estorbarían.
+    const windows = availableParallelism() >= 4 && totalmem() >= 8 * 1024 ** 3 ? options.windows : 1;
+    const { together, alone } = splitPlan(plan, windows);
+    await Promise.all(Array.from({ length: windows }, async () => {
+        while (together.length && !stop) await run(together.shift(), true);
+    }));
+    for (const item of alone) {
+        if (stop) break;
+        await run(item, false);
+    }
+    const results = plan.map((item) => finished.get(item)).filter(Boolean);
+    // Sigue contando como fallo: que pase a la segunda no la da por buena.
+    for (const failed of options.failFast ? [] : failuresToRepeat(results)) {
+        const item = plan.find((candidate) => candidate.suite === failed.suite && candidate.id === failed.id);
+        process.stdout.write(`[repetición] ${item.suite} · ${item.title}\n`);
+        const again = await runSmokeScenario({ projectRoot, binary, id: item.id, env: item.env, timeoutMs: item.timeoutMs, outDir: join(out, 'repeticion', item.suite) });
+        failed.again = again.status;
+        const verdict = again.status === 'passed' ? 'Repetida al final, pasó: falla a ratos.' : 'Repetida al final, volvió a fallar.';
+        failed.summary = `${verdict} ${failed.summary}`;
+        process.stdout.write(`    ${verdict} (${formatDuration(again.durationMs)})\n`);
     }
     if (options.suites.includes('installer') && !stop) {
         position += 1;
@@ -168,14 +208,16 @@ export async function runSuites(options) {
         if (!options.installer) {
             results.push({ suite: 'installer', id: 'installer', title: SUITES.installer.title, status: 'failed', durationMs: 0, summary: 'Falta --installer con la ruta del instalador NSIS.' });
         } else {
+            const startedAt = new Date().toISOString();
             const installer = await runInstallerTest({
                 installer: options.installer,
                 releaseDir: options.releaseDir ?? dirname(binary),
                 out: join(out, 'installer'),
-                video: options.suites.includes('video'),
+                video: options.installerVideo || options.suites.includes('video'),
                 quick: options.quick,
+                full: options.installerFull,
             });
-            results.push({ suite: 'installer', id: 'installer', title: SUITES.installer.title, ...installer });
+            results.push({ suite: 'installer', id: 'installer', title: SUITES.installer.title, ...installer, startedAt });
             process.stdout.write(`    ${STATUS_LABEL[installer.status]} (${formatDuration(installer.durationMs)}) ${installer.summary}\n`);
         }
     }
@@ -192,6 +234,10 @@ export async function runSuites(options) {
         await restoreWindowsPathIntegration(pathBefore).catch(() => undefined);
         results.push({ suite: 'aislamiento', id: 'user-path', title: 'PATH del usuario intacto', status: 'failed', durationMs: 0, summary: `Las suites alteraron el PATH del usuario (${describeWindowsPathChange(pathBefore, pathAfter)}); se ha restaurado.` });
     }
+    const profilesChanged = await restorePowerShellProfiles(profilesBefore);
+    if (profilesChanged.length) {
+        results.push({ suite: 'aislamiento', id: 'powershell-profiles', title: 'Perfiles de PowerShell intactos', status: 'failed', durationMs: 0, summary: `Las suites alteraron ${profilesChanged.join(' y ')}; se han restaurado.` });
+    }
 
     const counts = {
         passed: results.filter((result) => result.status === 'passed').length,
@@ -200,6 +246,8 @@ export async function runSuites(options) {
     };
     const summary = {
         binary: relative(projectRoot, binary) || binary,
+        // Con ella el informe sabe si una prueba repetida es de la misma build.
+        binarySha256: createHash('sha256').update(await readFile(binary)).digest('hex'),
         suites: options.suites,
         startedAt: startedAt.toISOString(),
         durationMs: Date.now() - startedAt.getTime(),
@@ -223,7 +271,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (options.help) {
         process.stdout.write([
             'Uso: node scripts/run-e2e-suite.mjs [--binary <wterminal.exe>] [--suite a,b] [--level full|release|quick] [--quick] [--out <carpeta>] [--fail-fast]',
-            '                                  [--installer <setup.exe>] [--release-dir <carpeta>] [--list]',
+            '                                  [--installer <setup.exe>] [--installer-video] [--installer-full] [--windows 2] [--release-dir <carpeta>] [--list]',
             'Sin --suite ni --level ejecuta la suite focused. --quick aplica el bloque reducido de cada escenario. --list enseña suites, escenarios y niveles.',
             '',
         ].join('\n'));

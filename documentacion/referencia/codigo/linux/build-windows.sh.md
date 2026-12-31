@@ -17,7 +17,7 @@
 > LTERMINAL_PROTON=/ruta/al/proton. Proton usa un compatdata aislado para no
 > mezclar su wineserver con una sesión Wine normal.
 
-*Bash · 1028 líneas · lo ejecuta `npm run dist:win:linux`, `npm run dist:win:linux:fast`*
+*Bash · 1029 líneas · lo ejecuta `npm run dist:win:linux`, `npm run dist:win:linux:fast`*
 
 ## Funciones
 

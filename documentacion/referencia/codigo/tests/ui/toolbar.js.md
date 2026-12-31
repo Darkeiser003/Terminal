@@ -2,7 +2,7 @@
 
 [Documentación](../../../../README.md) › [Referencia del código](../../README.md) › `tests/ui/toolbar.js`
 
-*JavaScript (Node) · 35 líneas*
+*JavaScript (Node) · 36 líneas*
 
 ## Relaciones
 

@@ -54,7 +54,9 @@ pub const PROXY_INTERFACES: [(&str, &str); 5] = [
     ),
 ];
 /// Lo que se guarda de antes (en `windows_shell_extras::HANDOFF_KEY`).
+#[cfg_attr(not(windows), allow(dead_code))]
 const PREVIOUS_CONSOLE: &str = "PreviousDelegationConsole";
+#[cfg_attr(not(windows), allow(dead_code))]
 const PREVIOUS_TERMINAL: &str = "PreviousDelegationTerminal";
 /// Lo que aparta el instalador mientras copia (`hooks.nsh`, PREINSTALL) y
 /// devuelve al terminar; si no terminó, lo repone WTerminal al arrancar.
@@ -143,8 +145,13 @@ pub struct DefaultTerminalHandoff {
     pub windows_terminal: bool,
     /// El servidor registrado es de otra copia de WTerminal que sigue existiendo.
     pub other_copy: Option<String>,
-    /// Banner de WTerminal en las consolas traspasadas: shells con su paso.
-    pub banner_shells: Vec<String>,
+}
+
+impl DefaultTerminalHandoff {
+    /// Si se puede cambiar en este Windows con esta copia.
+    pub fn switchable(&self) -> bool {
+        self.enabled || (self.supported && self.available)
+    }
 }
 
 #[cfg(windows)]
@@ -153,66 +160,19 @@ pub use system::*;
 #[cfg(windows)]
 mod system {
     use super::*;
-    use std::path::{Path, PathBuf};
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
-    use winreg::RegKey;
-
+    use crate::platform::registry_hive::{command_exe, command_points_to, Hive, CLASSES};
     use crate::platform::traits::ProcessPlatform;
     use crate::platform::windows_shell_extras::{
-        command_points_to, HANDOFF_CLSID_VALUE, HANDOFF_KEY,
+        classify_delegation, HANDOFF_CLSID_VALUE, HANDOFF_KEY,
     };
+    use std::path::{Path, PathBuf};
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
 
+    /// La terminal predeterminada que tiene elegida Windows.
     const STARTUP_KEY: &str = r"Console\%%Startup";
-
-    #[derive(Clone, Copy)]
-    pub enum Scope {
-        User,
-        Machine,
-    }
-
-    fn classes(scope: Scope) -> Result<RegKey, String> {
-        let (root, path) = match scope {
-            Scope::User => (RegKey::predef(HKEY_CURRENT_USER), r"Software\Classes"),
-            Scope::Machine => (RegKey::predef(HKEY_LOCAL_MACHINE), r"SOFTWARE\Classes"),
-        };
-        root.create_subkey(path)
-            .map(|(key, _)| key)
-            .map_err(|error| error.to_string())
-    }
-
-    fn read(scope: Scope, path: &str, name: &str) -> Option<String> {
-        let (root, base) = match scope {
-            Scope::User => (RegKey::predef(HKEY_CURRENT_USER), r"Software\Classes"),
-            Scope::Machine => (RegKey::predef(HKEY_LOCAL_MACHINE), r"SOFTWARE\Classes"),
-        };
-        root.open_subkey_with_flags(format!(r"{base}\{path}"), KEY_READ)
-            .and_then(|key| key.get_value::<String, _>(name))
-            .ok()
-    }
-
-    fn hkcu_value(path: &str, name: &str) -> Option<String> {
-        RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(path)
-            .and_then(|key| key.get_value::<String, _>(name))
-            .ok()
-    }
-
-    fn set_hkcu_value(path: &str, name: &str, value: Option<&str>) -> Result<(), String> {
-        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-            .create_subkey(path)
-            .map_err(|error| error.to_string())?;
-        match value {
-            Some(value) => key
-                .set_value(name, &value)
-                .map_err(|error| error.to_string()),
-            None => match key.delete_value(name) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    Err(error.to_string())
-                }
-                _ => Ok(()),
-            },
-        }
-    }
+    const DELEGATION_CONSOLE: &str = "DelegationConsole";
+    const DELEGATION_TERMINAL: &str = "DelegationTerminal";
 
     /// Windows 11 22H2 o posterior.
     pub fn supported() -> bool {
@@ -238,273 +198,451 @@ mod system {
             .unwrap_or(false)
     }
 
-    /// Los archivos: este ejecutable, el proxy y OpenConsole (junto al
-    /// ejecutable o, en el portable de un solo archivo, en su caché).
-    pub fn files() -> Result<(PathBuf, PathBuf, PathBuf), Vec<String>> {
-        let exe = std::env::current_exe().map_err(|error| vec![error.to_string()])?;
-        let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut proxy = folder.join(PROXY_DLL);
-        let mut console = folder.join(OPENCONSOLE_EXE);
-        if !proxy.is_file() {
-            if let Some(cached) = crate::single_file::current().and_then(|payload| {
-                payload
-                    .materialize(
-                        &crate::single_file::HANDOFF_FILES,
-                        &crate::single_file::runtime_cache_root(),
-                    )
-                    .ok()
-            }) {
-                proxy = cached.join(PROXY_DLL);
-            }
-        }
-        if !console.is_file() {
-            if let Some(dll) = crate::platform::host().sideloaded_conpty() {
-                if let Some(parent) = dll.parent() {
-                    console = parent.join(OPENCONSOLE_EXE);
+    /// Lo que hace falta para recibir consolas.
+    pub struct Files {
+        pub exe: PathBuf,
+        pub proxy: PathBuf,
+        pub console: PathBuf,
+    }
+
+    impl Files {
+        /// Este ejecutable, y el proxy y OpenConsole junto a él o, en el
+        /// portable de un solo archivo, en su caché.
+        pub fn of_this_copy() -> Files {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+            let mut proxy = folder.join(PROXY_DLL);
+            let mut console = folder.join(OPENCONSOLE_EXE);
+            if !proxy.is_file() {
+                let cached = crate::single_file::current().and_then(|payload| {
+                    payload
+                        .materialize(
+                            &crate::single_file::HANDOFF_FILES,
+                            &crate::single_file::runtime_cache_root(),
+                        )
+                        .ok()
+                });
+                if let Some(cached) = cached {
+                    proxy = cached.join(PROXY_DLL);
                 }
             }
+            if !console.is_file() {
+                if let Some(cached) = crate::platform::host()
+                    .sideloaded_conpty()
+                    .and_then(|dll| dll.parent().map(Path::to_path_buf))
+                {
+                    console = cached.join(OPENCONSOLE_EXE);
+                }
+            }
+            Files {
+                exe,
+                proxy,
+                console,
+            }
         }
-        let missing: Vec<String> = [&proxy, &console]
-            .iter()
-            .filter(|path| !path.is_file())
-            .map(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            })
-            .collect();
-        if missing.is_empty() {
-            Ok((exe, proxy, console))
-        } else {
-            Err(missing)
+
+        /// Los nombres de los que faltan.
+        pub fn missing(&self) -> Vec<String> {
+            [&self.exe, &self.proxy, &self.console]
+                .iter()
+                .filter(|path| !path.is_file())
+                .filter_map(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
         }
     }
 
-    fn server_registered(scope: Scope) -> Option<String> {
-        read(scope, &format!(r"CLSID\{SERVER_CLSID}\LocalServer32"), "")
+    /// Para quién se registra el servidor de traspaso.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Scope {
+        /// Las consolas del usuario.
+        User,
+        /// Las de administrador: los procesos elevados no miran HKCU.
+        Machine,
     }
 
-    fn ours(scope: Scope, exe: &str) -> bool {
-        server_registered(scope).is_some_and(|command| command_points_to(&command, exe))
+    /// La terminal predeterminada, desde una copia de WTerminal.
+    pub struct Handoff<'a> {
+        /// Lo que elige Windows, lo guardado de antes y lo de las consolas del
+        /// usuario.
+        pub user: &'a Hive,
+        /// Lo de las consolas de administrador.
+        pub machine: &'a Hive,
+        pub files: Files,
     }
 
-    /// El ejecutable del servidor registrado (para ver si es de otra copia).
-    fn registered_exe(scope: Scope) -> Option<String> {
-        let command = server_registered(scope)?;
-        let command = command.trim();
-        let exe = match command.strip_prefix('"') {
-            Some(rest) => rest.split('"').next()?.to_string(),
-            None => command.split_whitespace().next()?.to_string(),
-        };
-        Some(exe)
+    fn server_key() -> String {
+        format!(r"CLSID\{SERVER_CLSID}\LocalServer32")
     }
 
-    fn delegation_active() -> bool {
-        hkcu_value(STARTUP_KEY, "DelegationTerminal")
-            .is_some_and(|value| value.eq_ignore_ascii_case(SERVER_CLSID))
+    fn proxy_key() -> String {
+        format!(r"CLSID\{PROXY_CLSID}\InprocServer32")
+    }
+
+    fn console_key() -> String {
+        format!(r"CLSID\{OPENCONSOLE_CLSID}\LocalServer32")
+    }
+
+    fn is_file(path: &str) -> bool {
+        Path::new(path).is_file()
+    }
+
+    impl Handoff<'_> {
+        fn exe(&self) -> String {
+            self.files.exe.to_string_lossy().into_owned()
+        }
+
+        fn hive(&self, scope: Scope) -> &Hive {
+            match scope {
+                Scope::User => self.user,
+                Scope::Machine => self.machine,
+            }
+        }
+
+        /// Los proxies que había en las interfaces del traspaso.
+        fn previous_proxies(scope: Scope) -> String {
+            match scope {
+                Scope::User => format!(r"{HANDOFF_KEY}\PreviousProxy"),
+                Scope::Machine => format!(r"{HANDOFF_KEY}\PreviousProxyMachine"),
+            }
+        }
+
+        fn class(&self, scope: Scope, path: &str, name: &str) -> Option<String> {
+            self.hive(scope)
+                .user_value(&format!(r"{CLASSES}\{path}"), name)
+        }
+
+        /// El ejecutable del servidor registrado.
+        fn server(&self, scope: Scope) -> Option<String> {
+            command_exe(&self.class(scope, &server_key(), "")?)
+        }
+
+        /// El servidor registrado, si es de otra copia que sigue existiendo.
+        fn other_copy(&self, scope: Scope) -> Option<String> {
+            let exe = self.exe();
+            self.server(scope)
+                .filter(|server| !command_points_to(server, &exe) && is_file(server))
+        }
+
+        /// Windows tiene elegida WTerminal.
+        fn chosen(&self) -> bool {
+            self.user
+                .user_value(STARTUP_KEY, DELEGATION_TERMINAL)
+                .is_some_and(|value| value.eq_ignore_ascii_case(SERVER_CLSID))
+        }
+
+        /// Las consolas nuevas del usuario se abren en WTerminal.
+        pub fn enabled(&self) -> bool {
+            self.chosen() && self.server(Scope::User).is_some()
+        }
+
+        /// Las consolas de administrador también.
+        pub fn admin(&self) -> bool {
+            self.server(Scope::Machine).is_some()
+        }
+
+        /// Si está registrado todo lo que necesita Windows y sus archivos
+        /// existen. Un antivirus o un limpiador puede haber borrado una parte.
+        fn healthy(&self, scope: Scope) -> bool {
+            self.server(scope).is_some_and(|exe| is_file(&exe))
+                && self
+                    .class(scope, &proxy_key(), "")
+                    .is_some_and(|dll| is_file(&dll))
+                && self
+                    .class(scope, &console_key(), "")
+                    .and_then(|command| command_exe(&command))
+                    .is_some_and(|exe| is_file(&exe))
+                && PROXY_INTERFACES.iter().all(|(iid, _)| {
+                    self.class(scope, &format!(r"Interface\{iid}\ProxyStubClsid32"), "")
+                        .is_some_and(|proxy| proxy.eq_ignore_ascii_case(PROXY_CLSID))
+                })
+        }
+
+        /// Registra el servidor, el proxy y, si no hay ninguno que funcione, el
+        /// OpenConsole de WTerminal. Los proxies de otros se guardan para
+        /// devolverlos.
+        fn register(&self, scope: Scope) -> Result<(), String> {
+            let missing = self.files.missing();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Faltan archivos de WTerminal: {}.",
+                    missing.join(", ")
+                ));
+            }
+            for (iid, _) in PROXY_INTERFACES {
+                let current = self.class(scope, &format!(r"Interface\{iid}\ProxyStubClsid32"), "");
+                if let Some(previous) =
+                    current.filter(|value| !value.eq_ignore_ascii_case(PROXY_CLSID))
+                {
+                    self.user
+                        .put(&Self::previous_proxies(scope), iid, &previous)?;
+                }
+            }
+            let hive = self.hive(scope);
+            let entries = class_entries(&self.exe(), &self.files.proxy.to_string_lossy());
+            for (path, name, value) in entries {
+                hive.put(&format!(r"{CLASSES}\{path}"), name, &value)?;
+            }
+            let working = self
+                .class(scope, &console_key(), "")
+                .and_then(|command| command_exe(&command))
+                .is_some_and(|exe| is_file(&exe));
+            if !working {
+                hive.put(
+                    &format!(r"{CLASSES}\CLSID\{OPENCONSOLE_CLSID}"),
+                    "",
+                    "OpenConsole (WTerminal)",
+                )?;
+                hive.put(
+                    &format!(r"{CLASSES}\{}", console_key()),
+                    "",
+                    &format!("\"{}\"", self.files.console.display()),
+                )?;
+            }
+            Ok(())
+        }
+
+        /// Si el OpenConsole registrado es el de esta copia o ya no existe.
+        fn console_removable(&self, scope: Scope) -> bool {
+            let Some(registered) = self
+                .class(scope, &console_key(), "")
+                .and_then(|command| command_exe(&command))
+            else {
+                return false;
+            };
+            let same = |path: &Path| command_points_to(&registered, &path.to_string_lossy());
+            let beside = self.files.exe.with_file_name(OPENCONSOLE_EXE);
+            same(&self.files.console) || same(&beside) || !is_file(&registered)
+        }
+
+        /// Quita lo que registró esta copia o una que ya no existe y devuelve
+        /// los proxies de antes. Lo de otra copia que existe se queda.
+        fn unregister(&self, scope: Scope) -> Result<(), String> {
+            if self.other_copy(scope).is_some() {
+                return Ok(());
+            }
+            let hive = self.hive(scope);
+            let console = self.console_removable(scope).then_some(OPENCONSOLE_CLSID);
+            for clsid in [SERVER_CLSID, PROXY_CLSID].into_iter().chain(console) {
+                hive.delete_tree(&format!(r"{CLASSES}\CLSID\{clsid}"));
+            }
+            let previous = Self::previous_proxies(scope);
+            for (iid, _) in PROXY_INTERFACES {
+                let stub = format!(r"Interface\{iid}\ProxyStubClsid32");
+                let ours = self
+                    .class(scope, &stub, "")
+                    .is_some_and(|proxy| proxy.eq_ignore_ascii_case(PROXY_CLSID));
+                if !ours {
+                    continue;
+                }
+                match self.user.user_value(&previous, iid) {
+                    Some(proxy) => {
+                        hive.put(&format!(r"{CLASSES}\{stub}"), "", &proxy)?;
+                    }
+                    None => {
+                        hive.delete_tree(&format!(r"{CLASSES}\Interface\{iid}"));
+                    }
+                }
+            }
+            self.user.delete_tree(&previous);
+            Ok(())
+        }
+
+        /// Las consolas del usuario pasan a WTerminal; lo que había elegido se
+        /// guarda para devolverlo.
+        pub fn enable(&self) -> Result<(), String> {
+            self.register(Scope::User)?;
+            if !self.chosen() {
+                for (name, saved) in [
+                    (DELEGATION_CONSOLE, PREVIOUS_CONSOLE),
+                    (DELEGATION_TERMINAL, PREVIOUS_TERMINAL),
+                ] {
+                    let current = self.user.user_value(STARTUP_KEY, name);
+                    self.user
+                        .put(HANDOFF_KEY, saved, &previous_marker(current.as_deref()))?;
+                }
+            }
+            for (path, name, value) in [
+                (STARTUP_KEY, DELEGATION_CONSOLE, OPENCONSOLE_CLSID),
+                (STARTUP_KEY, DELEGATION_TERMINAL, SERVER_CLSID),
+                (HANDOFF_KEY, HANDOFF_CLSID_VALUE, SERVER_CLSID),
+            ] {
+                self.user.put(path, name, value)?;
+            }
+            Ok(())
+        }
+
+        /// De fábrica, si Windows decide solo: la terminal que eligió el
+        /// usuario se queda. Devuelve si se encendió.
+        pub fn enable_by_default(&self) -> Result<bool, String> {
+            let read = |name: &str| self.user.user_value(STARTUP_KEY, name).unwrap_or_default();
+            let free = classify_delegation(&read(DELEGATION_CONSOLE), &read(DELEGATION_TERMINAL))
+                == "windows"
+                && self.other_copy(Scope::User).is_none()
+                && self.files.missing().is_empty();
+            if free {
+                self.enable()?;
+            }
+            Ok(free)
+        }
+
+        /// Windows vuelve a lo que tenía elegido. Si después se eligió otra
+        /// terminal, se queda esa.
+        pub fn disable(&self) -> Result<(), String> {
+            let chosen = self.chosen();
+            for (name, saved) in [
+                (DELEGATION_CONSOLE, PREVIOUS_CONSOLE),
+                (DELEGATION_TERMINAL, PREVIOUS_TERMINAL),
+            ] {
+                let previous = self
+                    .user
+                    .user_value(HANDOFF_KEY, saved)
+                    .and_then(|marker| previous_value(&marker));
+                if chosen {
+                    match previous {
+                        Some(value) => {
+                            self.user.put(STARTUP_KEY, name, &value)?;
+                        }
+                        None => {
+                            self.user.delete_value(STARTUP_KEY, name);
+                        }
+                    }
+                }
+                self.user.delete_value(HANDOFF_KEY, saved);
+            }
+            self.unregister(Scope::User)?;
+            if self.other_copy(Scope::User).is_none() {
+                self.user.delete_value(HANDOFF_KEY, HANDOFF_CLSID_VALUE);
+            }
+            self.user.prune(r"Software\WTerminal", "Handoff");
+            Ok(())
+        }
+
+        /// Las consolas de administrador, para todos los usuarios. Hay que ser
+        /// administrador.
+        pub fn set_machine(&self, enabled: bool) -> Result<(), String> {
+            if enabled {
+                self.register(Scope::Machine)
+            } else {
+                self.unregister(Scope::Machine)
+            }
+        }
+
+        /// Un instalador que apartó la terminal predeterminada para copiar sus
+        /// archivos y no llegó a devolverla (se canceló o falló): se repone.
+        fn restore_suspended(&self) -> bool {
+            let Some(terminal) = self
+                .user
+                .user_value(HANDOFF_KEY, INSTALL_SUSPENDED_TERMINAL)
+            else {
+                return false;
+            };
+            let restore = !self.chosen() && terminal.eq_ignore_ascii_case(SERVER_CLSID);
+            if restore {
+                let console = self
+                    .user
+                    .user_value(HANDOFF_KEY, INSTALL_SUSPENDED_CONSOLE)
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| OPENCONSOLE_CLSID.to_string());
+                let _ = self.user.put(STARTUP_KEY, DELEGATION_CONSOLE, &console);
+                let _ = self.user.put(STARTUP_KEY, DELEGATION_TERMINAL, &terminal);
+            }
+            for name in [INSTALL_SUSPENDED_TERMINAL, INSTALL_SUSPENDED_CONSOLE] {
+                self.user.delete_value(HANDOFF_KEY, name);
+            }
+            restore
+        }
+
+        /// Al arrancar: si Windows tiene elegida WTerminal y lo registrado no
+        /// funciona (el portable cambió de versión, se movió la carpeta, un
+        /// antivirus borró una parte), se registra con esta copia. Lo de otra
+        /// que existe y funciona no se toca. Devuelve lo que arregló.
+        pub fn repair(&self, elevated: bool) -> Result<Vec<Scope>, String> {
+            self.restore_suspended();
+            let mut repaired = Vec::new();
+            if self.chosen() && !self.healthy(Scope::User) {
+                self.enable()?;
+                repaired.push(Scope::User);
+            }
+            if elevated && self.admin() && !self.healthy(Scope::Machine) {
+                self.register(Scope::Machine)?;
+                repaired.push(Scope::Machine);
+            }
+            Ok(repaired)
+        }
+
+        /// Desinstalación: lo de esta copia y lo de las que ya no existen; lo
+        /// de administrador, solo si el desinstalador lo es.
+        pub fn remove(&self, elevated: bool) -> Result<(), String> {
+            if self.other_copy(Scope::User).is_none() {
+                self.disable()?;
+            }
+            if elevated {
+                self.unregister(Scope::Machine)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Hace algo con la terminal predeterminada de este Windows desde esta copia.
+    fn here<T>(action: impl FnOnce(&Handoff) -> T) -> T {
+        let (user, machine) = (Hive::system(), Hive::machine());
+        action(&Handoff {
+            user: &user,
+            machine: &machine,
+            files: Files::of_this_copy(),
+        })
     }
 
     pub fn status() -> DefaultTerminalHandoff {
-        let exe = std::env::current_exe()
-            .map(|exe| exe.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let (available, missing) = match files() {
-            Ok(_) => (true, Vec::new()),
-            Err(missing) => (false, missing),
-        };
-        let other_copy = registered_exe(Scope::User)
-            .filter(|registered| !command_points_to(registered, &exe))
-            .filter(|registered| Path::new(registered).is_file());
-        DefaultTerminalHandoff {
-            supported: supported(),
-            available,
-            missing,
-            enabled: delegation_active() && server_registered(Scope::User).is_some(),
-            admin: server_registered(Scope::Machine).is_some(),
-            elevated: crate::platform::is_process_elevated(),
-            windows_terminal: windows_terminal_installed(),
-            other_copy,
-            banner_shells: crate::platform::handoff_banner::installed_shells(),
-        }
+        here(|handoff| {
+            let missing = handoff.files.missing();
+            DefaultTerminalHandoff {
+                supported: supported(),
+                available: missing.is_empty(),
+                missing,
+                enabled: handoff.enabled(),
+                admin: handoff.admin(),
+                elevated: crate::platform::is_process_elevated(),
+                windows_terminal: windows_terminal_installed(),
+                other_copy: handoff.other_copy(Scope::User),
+            }
+        })
     }
 
-    /// Registra el servidor, el proxy y (si nadie lo tiene en ese ámbito) el
-    /// OpenConsole de WTerminal. Lo de otro proxy en esas interfaces se pisa,
-    /// pero se guarda para devolverlo.
-    fn register_classes(
-        scope: Scope,
-        exe: &Path,
-        proxy: &Path,
-        console: &Path,
-    ) -> Result<(), String> {
-        let root = classes(scope)?;
-        for (iid, _) in PROXY_INTERFACES {
-            let path = format!(r"Interface\{iid}\ProxyStubClsid32");
-            if let Some(previous) = read(scope, &path, "") {
-                if !previous.eq_ignore_ascii_case(PROXY_CLSID) {
-                    let state = match scope {
-                        Scope::User => format!(r"{HANDOFF_KEY}\PreviousProxy"),
-                        Scope::Machine => format!(r"{HANDOFF_KEY}\PreviousProxyMachine"),
-                    };
-                    set_hkcu_value(&state, iid, Some(&previous))?;
-                }
-            }
+    /// Lo de fábrica (`Handoff::enable_by_default`), si este Windows lo admite.
+    pub fn enable_by_default() -> Result<bool, String> {
+        if !supported() {
+            return Ok(false);
         }
-        for (path, name, value) in class_entries(&exe.to_string_lossy(), &proxy.to_string_lossy()) {
-            let (key, _) = root
-                .create_subkey(&path)
-                .map_err(|error| format!("{path}: {error}"))?;
-            key.set_value(name, &value)
-                .map_err(|error| format!("{path}: {error}"))?;
-        }
-        let console_key = format!(r"CLSID\{OPENCONSOLE_CLSID}\LocalServer32");
-        if read(scope, &console_key, "").is_none() {
-            let (key, _) = root
-                .create_subkey(&console_key)
-                .map_err(|error| error.to_string())?;
-            key.set_value("", &format!("\"{}\"", console.display()))
-                .map_err(|error| error.to_string())?;
-            let (parent, _) = root
-                .create_subkey(format!(r"CLSID\{OPENCONSOLE_CLSID}"))
-                .map_err(|error| error.to_string())?;
-            let _ = parent.set_value("", &"OpenConsole (WTerminal)");
-        }
-        Ok(())
-    }
-
-    /// Quita lo registrado por esta copia (o por una que ya no existe) y
-    /// devuelve los proxies de antes.
-    fn unregister_classes(scope: Scope, exe: &str) -> Result<(), String> {
-        let root = classes(scope)?;
-        let registered = registered_exe(scope);
-        let gone = registered
-            .as_deref()
-            .is_some_and(|path| !Path::new(path).is_file());
-        if registered.is_some() && !ours(scope, exe) && !gone {
-            // De otra copia que sigue existiendo: se queda.
-            return Ok(());
-        }
-        let console_key = format!(r"CLSID\{OPENCONSOLE_CLSID}\LocalServer32");
-        let console_ours = read(scope, &console_key, "").is_some_and(|command| {
-            let command = command.trim().trim_matches('"').to_string();
-            Path::new(&command)
-                .parent()
-                .zip(Path::new(exe).parent())
-                .is_some_and(|(a, b)| a.eq(b))
-                || !Path::new(&command).is_file()
-        });
-        if console_ours {
-            let _ = root.delete_subkey_all(format!(r"CLSID\{OPENCONSOLE_CLSID}"));
-        }
-        let _ = root.delete_subkey_all(format!(r"CLSID\{SERVER_CLSID}"));
-        let _ = root.delete_subkey_all(format!(r"CLSID\{PROXY_CLSID}"));
-        let state = match scope {
-            Scope::User => format!(r"{HANDOFF_KEY}\PreviousProxy"),
-            Scope::Machine => format!(r"{HANDOFF_KEY}\PreviousProxyMachine"),
-        };
-        for (iid, _) in PROXY_INTERFACES {
-            let path = format!(r"Interface\{iid}");
-            let ours_now = read(scope, &format!(r"{path}\ProxyStubClsid32"), "")
-                .is_some_and(|value| value.eq_ignore_ascii_case(PROXY_CLSID));
-            if !ours_now {
-                continue;
-            }
-            match hkcu_value(&state, iid) {
-                Some(previous) => {
-                    let (key, _) = root
-                        .create_subkey(format!(r"{path}\ProxyStubClsid32"))
-                        .map_err(|error| error.to_string())?;
-                    key.set_value("", &previous)
-                        .map_err(|error| error.to_string())?;
-                }
-                None => {
-                    let _ = root.delete_subkey_all(&path);
-                }
-            }
-        }
-        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&state);
-        Ok(())
+        here(|handoff| handoff.enable_by_default())
     }
 
     /// Enciende o apaga el traspaso para este usuario.
     pub fn set_enabled(enabled: bool) -> Result<DefaultTerminalHandoff, String> {
-        if enabled {
-            if !supported() {
-                return Err("Necesita Windows 11 22H2 o posterior.".into());
-            }
-            let (exe, proxy, console) = files().map_err(|missing| {
-                format!("Faltan archivos de WTerminal: {}.", missing.join(", "))
-            })?;
-            register_classes(Scope::User, &exe, &proxy, &console)?;
-            // Lo de antes, una sola vez (si ya estaba encendido, no se pisa).
-            if !delegation_active() {
-                set_hkcu_value(
-                    HANDOFF_KEY,
-                    PREVIOUS_CONSOLE,
-                    Some(&previous_marker(
-                        hkcu_value(STARTUP_KEY, "DelegationConsole").as_deref(),
-                    )),
-                )?;
-                set_hkcu_value(
-                    HANDOFF_KEY,
-                    PREVIOUS_TERMINAL,
-                    Some(&previous_marker(
-                        hkcu_value(STARTUP_KEY, "DelegationTerminal").as_deref(),
-                    )),
-                )?;
-            }
-            set_hkcu_value(STARTUP_KEY, "DelegationConsole", Some(OPENCONSOLE_CLSID))?;
-            set_hkcu_value(STARTUP_KEY, "DelegationTerminal", Some(SERVER_CLSID))?;
-            set_hkcu_value(HANDOFF_KEY, HANDOFF_CLSID_VALUE, Some(SERVER_CLSID))?;
-            if crate::preferences::current().handoff_banner {
-                let _ = crate::platform::handoff_banner::set_installed(true);
-            }
-            log_info!(
-                "Terminal predeterminada de Windows: WTerminal",
-                serde_json::json!({})
-            );
-        } else {
-            let exe = std::env::current_exe()
-                .map(|exe| exe.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            disable_user(&exe)?;
-            log_info!(
-                "Terminal predeterminada de Windows: la de antes",
-                serde_json::json!({})
-            );
+        if enabled && !supported() {
+            return Err("Necesita Windows 11 22H2 o posterior.".into());
         }
+        here(|handoff| {
+            if enabled {
+                handoff.enable()
+            } else {
+                handoff.disable()
+            }
+        })?;
+        log_info!(
+            "Terminal predeterminada de Windows cambiada",
+            serde_json::json!({ "wterminal": enabled })
+        );
         Ok(status())
-    }
-
-    fn disable_user(exe: &str) -> Result<(), String> {
-        if delegation_active() {
-            let console = hkcu_value(HANDOFF_KEY, PREVIOUS_CONSOLE);
-            let terminal = hkcu_value(HANDOFF_KEY, PREVIOUS_TERMINAL);
-            set_hkcu_value(
-                STARTUP_KEY,
-                "DelegationConsole",
-                console.as_deref().and_then(previous_value).as_deref(),
-            )?;
-            set_hkcu_value(
-                STARTUP_KEY,
-                "DelegationTerminal",
-                terminal.as_deref().and_then(previous_value).as_deref(),
-            )?;
-        }
-        set_hkcu_value(HANDOFF_KEY, PREVIOUS_CONSOLE, None)?;
-        set_hkcu_value(HANDOFF_KEY, PREVIOUS_TERMINAL, None)?;
-        if hkcu_value(HANDOFF_KEY, HANDOFF_CLSID_VALUE)
-            .is_some_and(|value| value.eq_ignore_ascii_case(SERVER_CLSID))
-        {
-            set_hkcu_value(HANDOFF_KEY, HANDOFF_CLSID_VALUE, None)?;
-        }
-        let _ = crate::platform::handoff_banner::set_installed(false);
-        unregister_classes(Scope::User, exe)
     }
 
     /// Las consolas de administrador (HKLM). Sin elevar, se pide UAC y se
     /// espera a la copia elevada (`integration set default-terminal-admin`).
     pub fn set_admin(enabled: bool) -> Result<DefaultTerminalHandoff, String> {
+        if enabled && !supported() {
+            return Err("Necesita Windows 11 22H2 o posterior.".into());
+        }
         if !crate::platform::is_process_elevated() {
             let exe = std::env::current_exe().map_err(|error| error.to_string())?;
             let code = crate::platform::run_elevated_wait(
@@ -523,17 +661,7 @@ mod system {
             }
             return Ok(status());
         }
-        if enabled {
-            let (exe, proxy, console) = files().map_err(|missing| {
-                format!("Faltan archivos de WTerminal: {}.", missing.join(", "))
-            })?;
-            register_classes(Scope::Machine, &exe, &proxy, &console)?;
-        } else {
-            let exe = std::env::current_exe()
-                .map(|exe| exe.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            unregister_classes(Scope::Machine, &exe)?;
-        }
+        here(|handoff| handoff.set_machine(enabled))?;
         log_info!(
             "Terminal predeterminada: consolas de administrador",
             serde_json::json!({ "enabled": enabled })
@@ -541,75 +669,431 @@ mod system {
         Ok(status())
     }
 
-    /// Al arrancar: si está encendido y lo registrado apunta a un WTerminal que
-    /// ya no existe (el portable cambió de versión y de caché, o se movió la
-    /// carpeta), se vuelve a registrar con esta copia. Lo de otra copia que
-    /// existe no se toca. Y el paso del banner se repone si falta (Clink puede
-    /// reescribir el AutoRun de cmd).
+    /// Al arrancar (`Handoff::repair`).
     pub fn repair_at_startup() {
-        // Un instalador que apartó la terminal predeterminada para copiar sus
-        // archivos y no llegó a devolverla (se canceló o falló): se repone.
-        if let Some(terminal) = hkcu_value(HANDOFF_KEY, INSTALL_SUSPENDED_TERMINAL) {
-            let console = hkcu_value(HANDOFF_KEY, INSTALL_SUSPENDED_CONSOLE);
-            if !delegation_active() && terminal.eq_ignore_ascii_case(SERVER_CLSID) {
-                let _ = set_hkcu_value(STARTUP_KEY, "DelegationTerminal", Some(&terminal));
-                if let Some(console) = console.as_deref().filter(|value| !value.is_empty()) {
-                    let _ = set_hkcu_value(STARTUP_KEY, "DelegationConsole", Some(console));
-                }
-                log_info!(
-                    "Terminal predeterminada repuesta tras una instalación que no terminó",
-                    serde_json::json!({})
-                );
-            }
-            let _ = set_hkcu_value(HANDOFF_KEY, INSTALL_SUSPENDED_TERMINAL, None);
-            let _ = set_hkcu_value(HANDOFF_KEY, INSTALL_SUSPENDED_CONSOLE, None);
-        }
-        if !delegation_active() {
-            return;
-        }
-        let gone = registered_exe(Scope::User).is_some_and(|path| !Path::new(&path).is_file());
-        if gone {
-            if let Ok((exe, proxy, console)) = files() {
-                // El OpenConsole viejo también apuntaba a lo que ya no está.
-                let _ = classes(Scope::User)
-                    .map(|root| root.delete_subkey_all(format!(r"CLSID\{OPENCONSOLE_CLSID}")));
-                match register_classes(Scope::User, &exe, &proxy, &console) {
-                    Ok(()) => log_info!(
-                        "Terminal predeterminada: registro reparado con esta copia",
-                        serde_json::json!({ "exe": exe.to_string_lossy() })
-                    ),
-                    Err(error) => log_warn!(
-                        "Terminal predeterminada: no se pudo reparar el registro",
-                        serde_json::json!({ "error": error })
-                    ),
-                }
-            }
-        }
-        let exe = std::env::current_exe()
-            .map(|exe| exe.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if ours(Scope::User, &exe) && crate::preferences::current().handoff_banner {
-            let _ = crate::platform::handoff_banner::set_installed(true);
+        match here(|handoff| handoff.repair(crate::platform::is_process_elevated())) {
+            Ok(repaired) if repaired.is_empty() => {}
+            Ok(repaired) => log_info!(
+                "Terminal predeterminada: registro reparado con esta copia",
+                serde_json::json!({ "scopes": format!("{repaired:?}") })
+            ),
+            Err(error) => log_warn!(
+                "Terminal predeterminada: no se pudo reparar el registro",
+                serde_json::json!({ "error": error })
+            ),
         }
     }
 
-    /// Desinstalación: lo de esta copia, de los dos ámbitos (HKLM solo si el
-    /// desinstalador está elevado). Lo de otra copia que existe se queda.
+    /// Al desinstalar (`Handoff::remove`).
     pub fn uninstall_cleanup() -> Result<(), String> {
-        let exe = std::env::current_exe()
-            .map(|exe| exe.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let registered = registered_exe(Scope::User);
-        let other = registered
-            .as_deref()
-            .is_some_and(|path| !command_points_to(path, &exe) && Path::new(path).is_file());
-        if !other {
-            disable_user(&exe)?;
+        here(|handoff| handoff.remove(crate::platform::is_process_elevated()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::platform::registry_hive::TestHive;
+
+        const WT_CONSOLE: &str = "{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}";
+        const WT_TERMINAL: &str = "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}";
+        const WT_PROXY: &str = "{3171DE52-6EFA-4AEF-8A9F-D02BD67E7A4F}";
+
+        /// Una copia de WTerminal con sus archivos en una carpeta.
+        struct Copy {
+            folder: tempfile::TempDir,
+            /// OpenConsole va aparte, como en el portable de un solo archivo.
+            cache: Option<tempfile::TempDir>,
         }
-        if crate::platform::is_process_elevated() {
-            unregister_classes(Scope::Machine, &exe)?;
+
+        impl Copy {
+            fn installed() -> Copy {
+                let folder = tempfile::tempdir().unwrap();
+                for name in ["wterminal.exe", PROXY_DLL, OPENCONSOLE_EXE] {
+                    std::fs::write(folder.path().join(name), "").unwrap();
+                }
+                Copy {
+                    folder,
+                    cache: None,
+                }
+            }
+
+            fn portable() -> Copy {
+                let (folder, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                std::fs::write(folder.path().join("wterminal.exe"), "").unwrap();
+                for name in [PROXY_DLL, OPENCONSOLE_EXE] {
+                    std::fs::write(cache.path().join(name), "").unwrap();
+                }
+                Copy {
+                    folder,
+                    cache: Some(cache),
+                }
+            }
+
+            fn files(&self) -> Files {
+                let folder = self.folder.path();
+                let library = self.cache.as_ref().map_or(folder, |cache| cache.path());
+                Files {
+                    exe: folder.join("wterminal.exe"),
+                    proxy: library.join(PROXY_DLL),
+                    console: library.join(OPENCONSOLE_EXE),
+                }
+            }
         }
-        Ok(())
+
+        struct Windows {
+            test: TestHive,
+            machine: Hive,
+        }
+
+        impl Windows {
+            fn new() -> Windows {
+                let test = TestHive::new();
+                let machine = test.machine();
+                Windows { test, machine }
+            }
+
+            fn from<'a>(&'a self, copy: &Copy) -> Handoff<'a> {
+                Handoff {
+                    user: &self.test.hive,
+                    machine: &self.machine,
+                    files: copy.files(),
+                }
+            }
+
+            fn chosen(&self) -> (Option<String>, Option<String>) {
+                let read = |name| self.test.hive.user_value(STARTUP_KEY, name);
+                (read(DELEGATION_CONSOLE), read(DELEGATION_TERMINAL))
+            }
+
+            fn choose(&self, console: &str, terminal: &str) {
+                for (name, value) in [
+                    (DELEGATION_CONSOLE, console),
+                    (DELEGATION_TERMINAL, terminal),
+                ] {
+                    self.test.hive.put(STARTUP_KEY, name, value).unwrap();
+                }
+            }
+        }
+
+        fn ours() -> (Option<String>, Option<String>) {
+            (
+                Some(OPENCONSOLE_CLSID.to_string()),
+                Some(SERVER_CLSID.to_string()),
+            )
+        }
+
+        #[test]
+        fn encenderla_y_apagarla_deja_todo_como_estaba() {
+            for previous in [None, Some((WT_CONSOLE, WT_TERMINAL))] {
+                for copy in [Copy::installed(), Copy::portable()] {
+                    let windows = Windows::new();
+                    if let Some((console, terminal)) = previous {
+                        windows.choose(console, terminal);
+                    } else {
+                        // La clave existe siempre en Windows 11.
+                        windows.test.hive.put(STARTUP_KEY, "x", "x").unwrap();
+                    }
+                    windows
+                        .test
+                        .hive
+                        .put(&format!(r"{CLASSES}\CLSID\{{otra}}"), "", "x")
+                        .unwrap();
+                    windows
+                        .test
+                        .hive
+                        .put(&format!(r"{CLASSES}\Interface\{{otra}}"), "", "x")
+                        .unwrap();
+                    windows
+                        .test
+                        .hive
+                        .put(r"Software\WTerminal", "x", "x")
+                        .unwrap();
+                    let before = windows.test.user_dump();
+                    let handoff = windows.from(&copy);
+                    assert!(!handoff.enabled());
+                    handoff.enable().unwrap();
+                    assert!(handoff.enabled() && handoff.healthy(Scope::User));
+                    assert!(!handoff.admin());
+                    assert_eq!(windows.chosen(), ours());
+                    // Encenderla otra vez no pisa lo guardado de antes.
+                    handoff.enable().unwrap();
+                    handoff.disable().unwrap();
+                    assert!(!handoff.enabled());
+                    assert_eq!(windows.test.user_dump(), before, "{previous:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn de_fabrica_se_enciende_si_windows_decide_solo() {
+            let auto = "{00000000-0000-0000-0000-000000000000}";
+            for (previous, expected) in [
+                (None, true),
+                (Some((auto, auto)), true),
+                (Some((WT_CONSOLE, WT_TERMINAL)), false),
+                (Some(("{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}", "")), false),
+            ] {
+                let windows = Windows::new();
+                if let Some((console, terminal)) = previous {
+                    windows.choose(console, terminal);
+                }
+                let before = windows.test.user_dump();
+                let copy = Copy::installed();
+                let handoff = windows.from(&copy);
+                assert_eq!(handoff.enable_by_default(), Ok(expected), "{previous:?}");
+                assert_eq!(handoff.enabled(), expected);
+                if !expected {
+                    assert_eq!(windows.test.user_dump(), before);
+                }
+            }
+            // La que recibe otra copia, y una a la que le faltan archivos.
+            let windows = Windows::new();
+            let (one, two) = (Copy::installed(), Copy::installed());
+            windows.from(&one).enable().unwrap();
+            assert_eq!(windows.from(&two).enable_by_default(), Ok(false));
+            let windows = Windows::new();
+            std::fs::remove_file(two.files().proxy).unwrap();
+            assert_eq!(windows.from(&two).enable_by_default(), Ok(false));
+        }
+
+        #[test]
+        fn si_despues_se_eligio_otra_terminal_se_queda_esa() {
+            let windows = Windows::new();
+            let copy = Copy::installed();
+            let handoff = windows.from(&copy);
+            handoff.enable().unwrap();
+            windows.choose(WT_CONSOLE, WT_TERMINAL);
+            assert!(!handoff.enabled());
+            handoff.disable().unwrap();
+            assert_eq!(
+                windows.chosen(),
+                (Some(WT_CONSOLE.to_string()), Some(WT_TERMINAL.to_string()))
+            );
+            assert_eq!(handoff.server(Scope::User), None);
+        }
+
+        #[test]
+        fn lo_de_windows_terminal_vuelve_a_su_sitio() {
+            let windows = Windows::new();
+            let hive = &windows.test.hive;
+            let folder = tempfile::tempdir().unwrap();
+            let console = folder.path().join("OpenConsole.exe");
+            std::fs::write(&console, "").unwrap();
+            hive.put(
+                &format!(r"{CLASSES}\{}", console_key()),
+                "",
+                &format!("\"{}\"", console.display()),
+            )
+            .unwrap();
+            for (iid, name) in PROXY_INTERFACES {
+                hive.put(&format!(r"{CLASSES}\Interface\{iid}"), "", name)
+                    .unwrap();
+                hive.put(
+                    &format!(r"{CLASSES}\Interface\{iid}\ProxyStubClsid32"),
+                    "",
+                    WT_PROXY,
+                )
+                .unwrap();
+            }
+            hive.put(r"Software\WTerminal", "x", "x").unwrap();
+            hive.put(STARTUP_KEY, "x", "x").unwrap();
+            let before = windows.test.user_dump();
+            let copy = Copy::installed();
+            let handoff = windows.from(&copy);
+            handoff.enable().unwrap();
+            assert!(handoff.healthy(Scope::User));
+            handoff.disable().unwrap();
+            assert_eq!(windows.test.user_dump(), before);
+        }
+
+        #[test]
+        fn un_openconsole_que_ya_no_esta_se_cambia_por_el_nuestro() {
+            let windows = Windows::new();
+            let copy = Copy::installed();
+            let handoff = windows.from(&copy);
+            windows
+                .test
+                .hive
+                .put(
+                    &format!(r"{CLASSES}\{}", console_key()),
+                    "",
+                    r#""C:\no-existe\OpenConsole.exe""#,
+                )
+                .unwrap();
+            handoff.enable().unwrap();
+            assert_eq!(
+                handoff
+                    .class(Scope::User, &console_key(), "")
+                    .and_then(|command| command_exe(&command)),
+                Some(copy.files().console.to_string_lossy().into_owned())
+            );
+        }
+
+        #[test]
+        fn sin_sus_archivos_no_se_registra_nada() {
+            let windows = Windows::new();
+            let copy = Copy::installed();
+            std::fs::remove_file(copy.files().proxy).unwrap();
+            let before = windows.test.user_dump();
+            let error = windows.from(&copy).enable().unwrap_err();
+            assert!(error.contains(PROXY_DLL), "{error}");
+            assert_eq!(windows.test.user_dump(), before);
+        }
+
+        #[test]
+        fn se_repara_lo_que_borro_un_antivirus() {
+            for damage in [
+                format!(r"CLSID\{SERVER_CLSID}"),
+                format!(r"CLSID\{PROXY_CLSID}"),
+                format!(r"CLSID\{OPENCONSOLE_CLSID}"),
+                format!(r"Interface\{}", PROXY_INTERFACES[2].0),
+            ] {
+                let windows = Windows::new();
+                windows.choose(WT_CONSOLE, WT_TERMINAL);
+                let copy = Copy::installed();
+                let handoff = windows.from(&copy);
+                handoff.enable().unwrap();
+                assert_eq!(handoff.repair(false).unwrap(), []);
+                windows
+                    .test
+                    .hive
+                    .delete_tree(&format!(r"{CLASSES}\{damage}"));
+                assert_eq!(handoff.repair(false).unwrap(), [Scope::User], "{damage}");
+                assert!(handoff.healthy(Scope::User));
+                assert_eq!(handoff.repair(false).unwrap(), []);
+                // Lo guardado de antes sigue ahí.
+                handoff.disable().unwrap();
+                assert_eq!(windows.chosen().1.as_deref(), Some(WT_TERMINAL));
+            }
+        }
+
+        #[test]
+        fn si_la_copia_registrada_ya_no_existe_la_releva_esta() {
+            let windows = Windows::new();
+            let old = Copy::portable();
+            windows.from(&old).enable().unwrap();
+            windows.from(&old).set_machine(true).unwrap();
+            let new = Copy::installed();
+            let handoff = windows.from(&new);
+            // Mientras existe, no se toca.
+            assert!(handoff.other_copy(Scope::User).is_some());
+            assert_eq!(handoff.repair(true).unwrap(), []);
+            drop(old);
+            assert_eq!(handoff.other_copy(Scope::User), None);
+            // Sin ser administrador solo se arregla lo del usuario.
+            assert_eq!(handoff.repair(false).unwrap(), [Scope::User]);
+            assert_eq!(handoff.repair(true).unwrap(), [Scope::Machine]);
+            assert!(handoff.healthy(Scope::User) && handoff.healthy(Scope::Machine));
+        }
+
+        #[test]
+        fn apagada_no_se_repara() {
+            let windows = Windows::new();
+            let copy = Copy::installed();
+            assert_eq!(windows.from(&copy).repair(true).unwrap(), []);
+            windows.choose(WT_CONSOLE, WT_TERMINAL);
+            assert_eq!(windows.from(&copy).repair(true).unwrap(), []);
+            assert_eq!(windows.from(&copy).server(Scope::User), None);
+        }
+
+        #[test]
+        fn una_instalacion_a_medias_devuelve_la_terminal_apartada() {
+            let windows = Windows::new();
+            let copy = Copy::installed();
+            let handoff = windows.from(&copy);
+            handoff.enable().unwrap();
+            let hive = &windows.test.hive;
+            let suspend = |terminal: &str| {
+                hive.put(HANDOFF_KEY, INSTALL_SUSPENDED_TERMINAL, terminal)
+                    .unwrap();
+                hive.put(HANDOFF_KEY, INSTALL_SUSPENDED_CONSOLE, OPENCONSOLE_CLSID)
+                    .unwrap();
+                for name in [DELEGATION_CONSOLE, DELEGATION_TERMINAL] {
+                    hive.delete_value(STARTUP_KEY, name);
+                }
+            };
+            suspend(SERVER_CLSID);
+            assert!(!handoff.enabled());
+            handoff.repair(false).unwrap();
+            assert!(handoff.enabled());
+            assert_eq!(
+                hive.user_value(HANDOFF_KEY, INSTALL_SUSPENDED_TERMINAL),
+                None
+            );
+            assert_eq!(
+                hive.user_value(HANDOFF_KEY, INSTALL_SUSPENDED_CONSOLE),
+                None
+            );
+            // La de otro programa no la devuelve WTerminal.
+            suspend(WT_TERMINAL);
+            handoff.repair(false).unwrap();
+            assert_eq!(windows.chosen(), (None, None));
+        }
+
+        #[test]
+        fn las_consolas_de_administrador_van_aparte() {
+            let windows = Windows::new();
+            let copy = Copy::installed();
+            let handoff = windows.from(&copy);
+            let user = windows.test.user_dump();
+            handoff.set_machine(true).unwrap();
+            assert!(handoff.admin() && !handoff.enabled());
+            assert_eq!(windows.test.user_dump(), user);
+            handoff.enable().unwrap();
+            handoff.disable().unwrap();
+            assert!(handoff.admin());
+            handoff.set_machine(false).unwrap();
+            assert!(!handoff.admin());
+            assert_eq!(handoff.server(Scope::Machine), None);
+        }
+
+        #[test]
+        fn al_desinstalar_no_queda_nada_de_esta_copia() {
+            for elevated in [true, false] {
+                let windows = Windows::new();
+                windows.test.hive.put(STARTUP_KEY, "x", "x").unwrap();
+                windows
+                    .test
+                    .hive
+                    .put(r"Software\WTerminal", "x", "x")
+                    .unwrap();
+                windows
+                    .test
+                    .hive
+                    .put(&format!(r"{CLASSES}\CLSID\x"), "", "x")
+                    .unwrap();
+                windows
+                    .test
+                    .hive
+                    .put(&format!(r"{CLASSES}\Interface\x"), "", "x")
+                    .unwrap();
+                let before = windows.test.user_dump();
+                let copy = Copy::installed();
+                let handoff = windows.from(&copy);
+                handoff.enable().unwrap();
+                handoff.set_machine(true).unwrap();
+                handoff.remove(elevated).unwrap();
+                assert_eq!(windows.test.user_dump(), before);
+                assert_eq!(handoff.admin(), !elevated);
+            }
+        }
+
+        #[test]
+        fn al_desinstalar_una_copia_se_queda_lo_de_la_otra() {
+            let windows = Windows::new();
+            let (one, two) = (Copy::installed(), Copy::portable());
+            windows.from(&one).enable().unwrap();
+            windows.from(&one).set_machine(true).unwrap();
+            windows.from(&two).remove(true).unwrap();
+            let left = windows.from(&one);
+            assert!(left.enabled() && left.healthy(Scope::User) && left.admin());
+            // La que borró un antivirus sin desinstalarse no deja nada: la
+            // quita cualquier otra.
+            drop(one);
+            windows.from(&two).remove(true).unwrap();
+            assert_eq!(windows.chosen(), (None, None));
+            assert_eq!(windows.from(&two).server(Scope::Machine), None);
+        }
     }
 }
 
@@ -680,7 +1164,7 @@ mod tests {
             );
         }
         // La orden del servidor la reconoce la desinstalación como suya.
-        assert!(crate::platform::windows_shell_extras::command_points_to(
+        assert!(crate::platform::registry_hive::command_points_to(
             &server_command(exe),
             exe
         ));

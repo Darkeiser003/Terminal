@@ -25,7 +25,7 @@
         Proyectos: ['Terminal', 'WTerminal', 'LTools'],
         Biblioteca: ['Scripts', 'Acciones fijadas', 'Recientes'],
         Entorno: ['PowerShell 7', 'Windows PowerShell', 'WSL · no disponible en preview'],
-        Ajustes: ['Terminal', 'Apariencia', 'Comportamiento'],
+        Ajustes: ['Personalización', 'Terminal', 'Aplicación'],
     };
 
     function addSession(): void {

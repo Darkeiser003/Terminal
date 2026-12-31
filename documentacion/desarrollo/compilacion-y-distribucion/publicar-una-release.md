@@ -13,7 +13,22 @@ larga, sin recompilar. Se prepara así:
    `release/NO-PUBLICAR.txt`. Cada una deja su carpeta con sus binarios, su
    `SHA256SUMS.txt` y las dos firmas.
    Cada build deja además su **informe de la versión** como plantilla y avisa
-   de los campos por rellenar: se rellenan en
+   de los campos por rellenar: la build por etapas y, desde el 23-12,
+   `windows/build.ps1` cuando pasa suites (`-ReleaseValidation`,
+   `-FullTests`, `-ExtraSuites`…; `-NoReport` lo salta), con la etiqueta
+   de su carpeta de `artifacts/release-validation` (`<versión>-<fecha>`).
+   Si la build está en verde, firmada y sin campos por rellenar, copia ella
+   misma el zip del informe a `release/` y vuelve a firmar `SHA256SUMS.txt`
+   con él dentro (26-12): no hay que adjuntarlo a mano.
+   Para una build que no lo hizo, o con un escenario repetido después, está
+   la opción 9 del menú (`build-tools/build.ps1`) o
+   `npm run report:build -- --label <etiqueta> --validation-dir <carpeta>
+   [--validation-dir <pasada posterior> --repeat-reason test|manual]`. El
+   informe dice entonces qué pruebas se repitieron, si fue por un fallo de la
+   propia prueba (`test`) o por una intervención manual (`manual`; una sola con
+   `<id>=manual`), y que se pasaron sobre el mismo binario: lo comprueba con la
+   huella que guarda cada pasada y rechaza la de otro ejecutable. Si lo que
+   falló es la aplicación, se corrige y se compila otra vez. Se rellenan en
    [`documentacion/versiones/<versión>.json`](../../versiones/README.md) y
    `npm run report:build -- --label <etiqueta> --release` mete su zip en
    `release/` (`WTerminal-<versión>-informe-windows-x64.zip`; en Linux,
@@ -62,7 +77,7 @@ larga, sin recompilar. Se prepara así:
 
 | Sistema | Archivos | ¿Obligatorio? |
 |---|---|---|
-| Windows | `WTerminal-<versión>-x64-setup.exe`, `WTerminal-<versión>-Portable.exe`, `WTerminal-Unpacked-<versión>.zip` | Sí, los tres: cada uno es el adjunto que actualiza una forma de distribución |
+| Windows | `WTerminal-<versión>-x64-setup.exe`, `WTerminal-Unpacked-<versión>.zip` | Sí, los dos: cada uno es el adjunto que actualiza una forma de distribución |
 | Linux | `LTerminal-<versión>-x86_64.AppImage` | Sí |
 | Linux | `LTerminal_<versión>_amd64.deb`, `LTerminal-<versión>-1.x86_64.rpm`, `LTerminal-Unpacked-<versión>-x86_64.tar.gz` | Si existen |
 | Windows | `WTerminal-<versión>-informe-windows-x64.zip` (dentro, `Informe.html` y `Adjuntos/`) | Sí (salvo `--no-report`): el informe de Windows, rellenado (lo comprueban leyendo `Informe.html` de dentro del zip), con sus vídeos y capturas |
@@ -70,7 +85,7 @@ larga, sin recompilar. Se prepara así:
 | Común | `SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, `SHA256SUMS.txt.sshsig` | Sí: sin el manifiesto y sus dos firmas, ninguna copia ofrece la actualización |
 
 `SHA256SUMS.txt` empieza con líneas `#` que dicen qué cubre (por ejemplo
-`# Cubre: Windows x64 (3 paquetes e informe) y Linux x86_64 (1 paquete e
+`# Cubre: Windows x64 (2 paquetes e informe) y Linux x86_64 (1 paquete e
 informe); release completa.`); la de una build sola dice «solo Windows x64:
 Linux va en su propio manifiesto». El actualizador de la app, `sha256sum -c`
 y los scripts de la release se saltan esas líneas, y las dos firmas las

@@ -42,7 +42,10 @@ pub fn parse(line: &str) -> Option<InternalCommand> {
         "quick-actions" | "quickactions" => "quickActions",
         "ltools" | "tools" => "ltools",
         "panel" | "open" => "panel",
-        "theme" => "theme",
+        // Los colores.
+        "style" | "estilo" => "style",
+        // La ventana entera: `:theme default` devuelve la de siempre.
+        "theme" | "tema" => "theme",
         "font" | "fuente" => "font",
         "language" | "lang" | "idioma" => "language",
         "terminal" | "term" => "terminal",
@@ -189,7 +192,8 @@ mod tests {
         assert_eq!(parse(":ltools").unwrap().action, "ltools");
         assert_eq!(parse(":tools").unwrap().action, "ltools");
         assert_eq!(parse(":open deps").unwrap().action, "panel");
-        assert_eq!(parse(":theme list").unwrap().action, "theme");
+        assert_eq!(parse(":style list").unwrap().action, "style");
+        assert_eq!(parse(":theme default").unwrap().action, "theme");
         assert_eq!(parse(":font jetbrains").unwrap().action, "font");
         assert_eq!(parse(":lang es").unwrap().action, "language");
         assert_eq!(parse(":terminal fontsize 14").unwrap().action, "terminal");

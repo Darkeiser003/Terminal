@@ -12,6 +12,11 @@
 
     import * as api from '../lib/api';
     import { app } from '../lib/appState.svelte';
+    import BarItems from './BarItems.svelte';
+    import { partLabel } from '../lib/skin-labels';
+    import { keepInside } from '../lib/keep-inside';
+    import ControlFace from './ControlFace.svelte';
+    import MenuItems from './MenuItems.svelte';
     import { compareLocalized } from '../lib/localization';
     import type { ExplorerEntry, Listing, ManagerChoices } from '../lib/types';
 
@@ -162,7 +167,7 @@
             const result = await accion();
             if (!result.ok) {
                 statusError = true;
-                status = result.error ?? app.t('explorer.failed', 'No se pudo completar la acción.');
+                status = result.error ?? app.t('explorer.failed', 'Error en el explorador de archivos.');
                 return null;
             }
             if (app.activeTabId) await load(app.activeTabId, listing?.dir);
@@ -268,6 +273,26 @@
         if (entry) action(entry);
     }
 
+    /** Lo que hace cada opción del menú (`theme-parts.json` › `explorer-menu`). */
+    const MENU_ACTIONS: Record<string, () => void> = {
+        'entry-open': () => fromMenu(openEntry),
+        'entry-system': () => fromMenu((target) => void openFolderInSystem(target.path)),
+        'entry-size': () => fromMenu((target) => void measure(target)),
+        'entry-rename': () => fromMenu((target) => { renaming = target.path; renameTo = target.name; }),
+        'entry-copy': () => fromMenu((target) => void clip(target, 'copy')),
+        'entry-cut': () => fromMenu((target) => void clip(target, 'cut')),
+        'entry-trash': () => fromMenu((target) => (confirming = target)),
+        'entry-paste': () => void pasteHere(),
+    };
+
+    async function pasteHere(): Promise<void> {
+        menu = null;
+        if (!app.activeTabId) return;
+        const result = await act(() => api.pasteEntry(app.activeTabId!));
+        // Lo cortado se pega una sola vez: el backend lo suelta al pegar.
+        if (result) clipped = false;
+    }
+
     /** Copia o corta. El portapapeles lo guarda el backend; aquí solo se
      *  recuerda que hay algo, para poder ofrecer «Pegar». */
     async function clip(entry: ExplorerEntry, mode: 'copy' | 'cut'): Promise<void> {
@@ -316,17 +341,28 @@
     }
 </script>
 
-{#if app.explorerVisible}
-    <aside class="explorer">
-        <div class="toolbar">
+<!-- Antes que la terminal: con el menú abierto, Escape es suyo. -->
+<svelte:window onkeydowncapture={(event) => {
+    if (!menu || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    menu = null;
+}} />
+
+<!-- Cada botón con su nombre de `theme-parts.json`: el orden lo pone BarItems. -->
+{#snippet control(id: string)}
+    {#if id === 'explorer-up'}
             <button
                 type="button"
+            data-control={id}
                 title={app.t('explorer.up', 'Subir un directorio')}
                 disabled={!listing?.parent}
                 onclick={() => app.activeTabId && listing?.parent && load(app.activeTabId, listing.parent)}
-            >↑</button>
+            ><ControlFace {id} label={app.t('explorer.up', 'Subir un directorio')}>{#snippet icon()}<span class="face-icon">↑</span>{/snippet}</ControlFace></button>
+    {:else if id === 'explorer-follow'}
             <button
                 type="button"
+            data-control={id}
                 aria-label={app.t('explorer.follow', 'Seguir la ruta de la terminal')}
                 data-testid="explorer-follow"
                 title={app.t('explorer.follow', 'Seguir la ruta de la terminal')}
@@ -334,41 +370,44 @@
                     if (!app.activeTabId) return;
                     await follow(app.activeTabId);
                 }}
-            >⌖</button>
+            ><ControlFace {id} label={app.t('explorer.follow', 'Seguir la ruta de la terminal')}>{#snippet icon()}<span class="face-icon">⌖</span>{/snippet}</ControlFace></button>
+    {:else if id === 'explorer-refresh'}
             <button
                 type="button"
+            data-control={id}
                 title={app.t('explorer.refresh', 'Volver a leer la carpeta')}
                 onclick={() => app.activeTabId && load(app.activeTabId, listing?.dir)}
-            >⟳</button>
+            ><ControlFace {id} label={app.t('explorer.refresh', 'Volver a leer la carpeta')}>{#snippet icon()}<span class="face-icon">⟳</span>{/snippet}</ControlFace></button>
+    {:else if id === 'explorer-cd'}
             <button
                 type="button"
+            data-control={id}
                 title={app.t('explorer.cd', 'Llevar la terminal a esta carpeta')}
                 onclick={() => app.activeTabId && act(() => api.cdToExplorerDir(app.activeTabId!))}
-            >cd</button>
+            ><ControlFace {id} label={app.t('explorer.cd', 'Llevar la terminal a esta carpeta')}>{#snippet icon()}<span class="face-icon">cd</span>{/snippet}</ControlFace></button>
+    {:else if id === 'explorer-close'}
             <button
                 type="button"
+            data-control={id}
                 class="close"
-                title={app.t('explorer.hide', 'Ocultar el explorador (Ctrl+Shift+E)')}
+                title={app.t('explorer.hide', 'Ocultar el explorador ({shortcutToggleExplorer})')}
                 onclick={() => (app.explorerVisible = false)}
-            >✕</button>
-        </div>
-
-        <div class="path" title={listing?.dir ?? ''}>{listing?.dir ?? ''}</div>
-
-        <div class="actions">
-            <button type="button" onclick={() => { creating = 'directory'; newName = ''; }}>
-                {app.t('explorer.addFolder', '+ Carpeta')}
-            </button>
-            <button type="button" onclick={() => { creating = 'file'; newName = ''; }}>
-                {app.t('explorer.addFile', '+ Archivo')}
-            </button>
+            ><ControlFace {id} label={app.t('common.close', 'Cerrar')}>{#snippet icon()}<span class="face-icon">✕</span>{/snippet}</ControlFace></button>
+    {:else if id === 'new-folder'}
+            <button type="button"
+            data-control={id} onclick={() => { creating = 'directory'; newName = ''; }}><ControlFace {id} label={app.t('explorer.addFolder', '+ Carpeta')} labelClass="shown" /></button>
+    {:else if id === 'new-file'}
+            <button type="button"
+            data-control={id} onclick={() => { creating = 'file'; newName = ''; }}><ControlFace {id} label={app.t('explorer.addFile', '+ Archivo')} labelClass="shown" /></button>
+    {:else if id === 'open-system'}
             <button
                 type="button"
+            data-control={id}
                 class="glyph-button"
-                title={app.t('explorer.openInSystem', 'Abrir en el gestor de archivos')}
+                title={app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}
                 onclick={() => openFolderInSystem()}
             >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
+                <ControlFace {id} label={app.t('explorer.openInSystem', 'Abrir en el explorador del sistema')}>{#snippet icon()}<svg class="face-icon" viewBox="0 0 16 16" aria-hidden="true">
                     <path
                         d="M1.5 3.5h4l1.4 1.6h7.6v7.4H1.5z"
                         fill="none"
@@ -377,9 +416,18 @@
                         stroke-linejoin="round"
                     />
                     <path d="M9.5 8.5h3.5M11.3 6.8l1.7 1.7-1.7 1.7" fill="none" stroke="currentColor" stroke-width="1.3" />
-                </svg>
+                </svg>{/snippet}</ControlFace>
             </button>
-        </div>
+    {/if}
+{/snippet}
+
+{#if app.explorerVisible}
+    <aside class="explorer" data-part="explorer">
+        <div class="toolbar" data-part="explorer-bar"><BarItems bar="explorer" {control} /></div>
+
+        <div class="path" data-part="explorer-path" title={listing?.dir ?? ''}>{listing?.dir ?? ''}</div>
+
+        <div class="actions" data-part="explorer-actions"><BarItems bar="explorer-actions" {control} /></div>
 
         {#if managers}
             <!-- El sistema no supo abrir la carpeta. En vez de un error seco, se
@@ -490,6 +538,7 @@
                         <button
                             type="button"
                             class="entry"
+                            data-part="explorer-item"
                             class:dir={entry.kind === 'directory'}
                             class:hidden-entry={entry.hidden}
                             title={entry.kind === 'directory'
@@ -500,8 +549,8 @@
                             oncontextmenu={(event) => {
                                 event.preventDefault();
                                 menu = {
-                                    x: Math.min(event.clientX, window.innerWidth - 170),
-                                    y: Math.min(event.clientY, window.innerHeight - 190),
+                                    x: event.clientX,
+                                    y: event.clientY,
                                     entry
                                 };
                             }}
@@ -532,82 +581,38 @@
 {/if}
 
 {#if menu}
+    {@const entry = menu.entry}
     <div class="menu-backdrop" onmousedown={() => (menu = null)} role="presentation"></div>
-    <div class="menu" style="left: {menu.x}px; top: {menu.y}px" role="menu">
-        {#if menu.entry}
-            {@const entry = menu.entry}
-            <button type="button" role="menuitem" onclick={() => fromMenu(openEntry)}>
-                {entry.kind === 'directory'
-                    ? app.t('explorer.enter', 'Entrar')
-                    : app.t('explorer.open', 'Abrir')}
-            </button>
-            {#if entry.kind === 'directory'}
+    <div class="menu" data-part="menu" style="left: {menu.x}px; top: {menu.y}px" role="menu" use:keepInside>
+        <MenuItems menu="explorer-menu" shows={(id) => id === 'entry-paste' || (entry !== null && (entry.kind === 'directory' || !['entry-system', 'entry-size'].includes(id)))}>
+            {#snippet control(id)}
+                <!-- Sin nada copiado, «Pegar» solo puede devolver «No hay nada que
+                     pegar»: se queda deshabilitado en vez de prometer una acción. -->
                 <button
                     type="button"
                     role="menuitem"
-                    onclick={() => fromMenu((target) => void openFolderInSystem(target.path))}
-                >{app.t('explorer.openInSystem', 'Abrir en el gestor de archivos')}</button>
-                <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="explorer-menu-size"
-                    onclick={() => fromMenu((target) => void measure(target))}
-                >{app.t('explorer.size', 'Calcular tamaño')}</button>
-            {/if}
-            <button
-                type="button"
-                role="menuitem"
-                onclick={() =>
-                    fromMenu((target) => {
-                        renaming = target.path;
-                        renameTo = target.name;
-                    })}
-            >{app.t('explorer.rename', 'Renombrar')}</button>
-            <button
-                type="button"
-                role="menuitem"
-                onclick={() => fromMenu((target) => void clip(target, 'copy'))}
-            >{app.t('explorer.copy', 'Copiar')}</button>
-            <button
-                type="button"
-                role="menuitem"
-                onclick={() => fromMenu((target) => void clip(target, 'cut'))}
-            >{app.t('explorer.cut', 'Cortar')}</button>
-            <button
-                type="button"
-                role="menuitem"
-                class="danger"
-                onclick={() => fromMenu((target) => (confirming = target))}
-            >{app.t('explorer.trash', 'Enviar a la papelera')}</button>
-        {/if}
-        <!-- Sin nada copiado, «Pegar» solo puede devolver «No hay nada que
-             pegar»: se queda deshabilitado en vez de prometer una acción. -->
-        <button
-            type="button"
-            role="menuitem"
-            disabled={!clipped}
-            onclick={async () => {
-                menu = null;
-                if (!app.activeTabId) return;
-                const result = await act(() => api.pasteEntry(app.activeTabId!));
-                // Lo cortado se pega una sola vez: el backend lo suelta al pegar.
-                if (result) clipped = false;
-            }}
-        >{app.t('explorer.paste', 'Pegar')}</button>
+                    data-control={id}
+                    data-testid={id === 'entry-size' ? 'explorer-menu-size' : undefined}
+                    class:danger={id === 'entry-trash'}
+                    disabled={id === 'entry-paste' && !clipped}
+                    onclick={MENU_ACTIONS[id]}
+                ><ControlFace {id} label={id === 'entry-open' && entry?.kind === 'directory' ? app.t('explorer.enter', 'Entrar') : partLabel(app.t.bind(app), id)} labelClass="shown" /></button>
+            {/snippet}
+        </MenuItems>
     </div>
 {/if}
 
 <style>
     .explorer {
         display: flex;
-        flex: 0 0 auto;
+        flex: 0 1 auto;
         width: 260px;
         min-width: 180px;
         max-width: 45vw;
         flex-direction: column;
         border-right: 1px solid var(--border);
         background: var(--surface-alt);
-        font-size: 12px;
+        font-size: calc(12px * var(--letters, 1));
         /* Se puede ensanchar arrastrando su borde. Aquí sí vale `resize` de
            CSS: la barra está anclada por la IZQUIERDA, así que su asa nativa
            (abajo a la derecha) crece hacia dentro de la ventana. */
@@ -632,10 +637,6 @@
         border-bottom: 1px solid var(--border);
     }
 
-    .toolbar .close {
-        margin-left: auto;
-    }
-
     .path {
         /* La barra lateral es una columna: permitir que este elemento crezca
            ocupaba todo el alto libre y separaba la ruta de sus acciones. */
@@ -644,7 +645,7 @@
         overflow: hidden;
         padding: 4px 6px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
         text-overflow: ellipsis;
         white-space: nowrap;
     }
@@ -658,19 +659,19 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .confirm span,
     .managers span {
         flex: 1 1 100%;
         color: var(--text);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .managers .hint {
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .managers .remember {
@@ -696,7 +697,7 @@
     .status {
         padding: 4px 6px;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .status.error {
@@ -720,7 +721,7 @@
         background: transparent;
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         text-align: left;
         cursor: pointer;
     }
@@ -735,8 +736,8 @@
 
     /* Los ocultos se ven, pero atenuados: esconderlos del todo obliga a salir
        al explorador del sistema para tocar un `.gitignore`. */
-    .entry.hidden-entry {
-        opacity: 0.55;
+    .entry.hidden-entry > :not(.size) {
+        opacity: 0.85;
     }
 
     .entry .icon {
@@ -754,13 +755,13 @@
     .entry .size {
         flex: 0 0 auto;
         color: var(--muted);
-        font-size: 10px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     .empty {
         padding: 10px 6px;
         color: var(--muted);
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
     }
 
     button {
@@ -770,7 +771,7 @@
         background: var(--surface);
         color: var(--text);
         font: inherit;
-        font-size: 11px;
+        font-size: calc(11px * var(--letters, 1));
         cursor: pointer;
     }
 
@@ -800,6 +801,8 @@
         z-index: 61;
         display: flex;
         min-width: 164px;
+        max-height: calc(var(--frame-height, 100vh) - 8px);
+        overflow: auto;
         flex-direction: column;
         padding: 4px;
         border: 1px solid var(--border);

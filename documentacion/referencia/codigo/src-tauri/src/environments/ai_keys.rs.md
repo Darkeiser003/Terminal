@@ -20,7 +20,7 @@
 >   suya manda;
 > - nunca se escribe en claro, ni en los logs, ni vuelve al frontend.
 
-*Rust · 669 líneas*
+*Rust · 667 líneas*
 
 ## Comandos IPC
 

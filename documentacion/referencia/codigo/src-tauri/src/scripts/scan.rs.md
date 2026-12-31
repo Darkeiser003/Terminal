@@ -19,7 +19,7 @@
 >     exige que un script de runtime parezca ejecutable de verdad, y el
 >     recorrido tiene topes de tiempo, de carpetas y de resultados.
 
-*Rust · 977 líneas*
+*Rust · 1020 líneas*
 
 ## Lo que expone
 
@@ -43,13 +43,13 @@
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md), [`src-tauri/src/scripts/types.rs`](types.rs.md)
+**Usa:** [`src-tauri/src/platform/mod.rs`](../platform/mod.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/external_open.rs`](../app/external_open.rs.md)
+**Lo usan:** [`src-tauri/src/scripts/runners/tests.rs`](runners/tests.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-19 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+24 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - Se reconocen los scripts por extension
 - Un archivo sin extension depende de su shebang
@@ -62,6 +62,11 @@
 - En aqui un js suelto no se ofrece pero uno de scripts si
 - En aqui un js con shebang si se ofrece
 - En aqui manda lo declarado en package json
+- En aqui las fuentes de un proyecto no se ofrecen y sus herramientas si
+- En aqui las otras shells las maquinas y las del usuario salen siempre
+- Solo sale lo de las casillas marcadas
+- Un archivo sin extension es de la casilla de su interprete
+- Un archivo suelto se describe como en el escaneo
 - La biblioteca no aplica las exclusiones de aqui
 - La biblioteca total solo enumera la carpeta elegida
 - La profundidad de aqui se recorta al rango valido

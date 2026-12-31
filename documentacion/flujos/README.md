@@ -23,7 +23,7 @@ Todas las páginas tienen las mismas partes:
 El viaje de una petición casi siempre es el mismo:
 
 ```mermaid
-flowchart LR
+flowchart TD
     UI["Componente Svelte<br/>(src/components)"] --> Estado["appState.svelte.ts<br/>(estado, colas por pestaña y de Ajustes)"]
     Estado --> Api["lib/api.ts<br/>invokeLogged: medido y registrado"]
     UI --> Api
@@ -53,7 +53,7 @@ Dos reglas que atraviesan todos los flujos:
 |---|---|
 | [Abrir una pestaña y escribir una orden](abrir-una-pestana-y-escribir.md) | De «+» al prompt, y de teclear `dir` a ver la salida: PTY, ConPTY, eventos y colas por pestaña. |
 | [Cambiar de entorno](cambiar-de-entorno.md) | Pasar una pestaña de cmd a PowerShell o a WSL sin cerrarla, en la misma carpeta. |
-| [Una orden interna](orden-interna.md) | `:theme ocean`: por qué no llega a la shell, cómo se decide qué es y cómo contesta en tu idioma. |
+| [Una orden interna](orden-interna.md) | `:style ocean`: por qué no llega a la shell, cómo se decide qué es y cómo contesta en tu idioma. |
 | [Guardar un ajuste](guardar-un-ajuste.md) | Del clic en Ajustes a `settings.json`, con la cola de guardados y el aviso del perfil. |
 | [Instalar una herramienta](instalar-una-herramienta.md) | «Instalar» en Entorno y dependencias: lista autorizada, requisitos, elevación y a la vista. |
 | [«Actualizar todo con winget»](actualizar-todo-con-winget.md) | Qué hace el script paso a paso y cómo decide qué quedó sin actualizar. |

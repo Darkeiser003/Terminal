@@ -27,6 +27,8 @@ assert.match(menuBashSource, /printf '  6\. Comprobar herramientas\/shells dispo
     'El menú Bash debe mostrar las opciones 6 y 7 en orden numérico.');
 assert.match(menuPowerShellSource, /Write-Host '  6\. Comprobar herramientas\/shells disponibles en el host'[\s\S]*Write-Host '  7\. Ejecutar cualquier script npm\/pnpm del proyecto'/,
     'El menú PowerShell debe mostrar las opciones 6 y 7 en orden numérico.');
+assert.match(menuBashSource, /printf '  8\. Suite GitHub[\s\S]*8\) run_action [^\n]* run ci:github ;;/, 'El menú Bash debe ofrecer la suite GitHub.');
+assert.match(menuPowerShellSource, /' 12\. Suite GitHub[\s\S]*'12' \{ Invoke-MenuAction [^\n]*'ci:github'\) \}/, 'El menú PowerShell debe ofrecer la suite GitHub.');
 assert.match(dynamicRunnerSource, /Object\.entries\(packageJson\.scripts\)/);
 if (process.platform === 'win32') {
     console.log('OK: menú dinámico de scripts y accesos a los asistentes de build verificados; interacción Bash no aplica en Windows.');
@@ -56,7 +58,7 @@ try {
         cwd: root,
         encoding: 'utf8',
         env: { ...process.env, PATH: `${mockBin}${delimiter}${process.env.PATH ?? ''}` },
-        input: '4\n\n0\n',
+        input: '7\n\n0\n',
         timeout: 10_000,
     });
     assert.equal(result.status, 0, `El menú terminó con ${result.status}:\n${result.stdout}\n${result.stderr}`);
@@ -158,7 +160,7 @@ try {
             cwd: root,
             encoding: 'utf8',
             env: { ...process.env, PATH: `${mockBin}${delimiter}${process.env.PATH ?? ''}` },
-            input: '4\n\nn\n0\n',
+            input: '7\n\nn\n0\n',
             timeout: 10_000,
         });
         assert.equal(successfulPreview.status, 0, `El menú PowerShell terminó con ${successfulPreview.status}; señal=${successfulPreview.signal}; error=${successfulPreview.error?.message ?? 'ninguno'}:\n${successfulPreview.stdout}\n${successfulPreview.stderr}`);
@@ -174,7 +176,7 @@ try {
         ].join('; ')], {
             cwd: root,
             encoding: 'utf8',
-            input: '4\n\n0\n',
+            input: '7\n\n0\n',
             timeout: 10_000,
         });
         assert.equal(failedPreview.status, 0, `El fallo simulado de la vista previa no se recuperó: ${failedPreview.error?.message ?? failedPreview.status}\n${failedPreview.stdout}\n${failedPreview.stderr}`);

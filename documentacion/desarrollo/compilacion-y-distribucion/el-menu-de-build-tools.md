@@ -24,16 +24,17 @@ otro, test y firma») el menú principal va por pasos:
 | 2. Compilar para el otro sistema | Linux desde Windows (WSL) o Windows desde Linux (MinGW, Wine) |
 | 3. Probar una build ya compilada | Sin recompilar: elige la build (depuración, rápida, release desempaquetada u otra ruta, con su fecha) y las pruebas (focused, full, `intermitentes`, `nuevas`, escenarios concretos N veces, las de release, el instalador o la instalación real del catálogo) |
 | 4. Firmar una build ya compilada | `scripts/sign-build.mjs`: `SHA256SUMS.txt` de release\, de otra carpeta o de archivos concretos, firmado con Ed25519 y SSH y verificado |
-| 5–7 | Pruebas del código, desarrollo y preview, y limpieza, como antes |
+| 5–7 | Pruebas del código, desarrollo y preview, y limpieza, como antes. En las pruebas del código, la 12 (la 8 en Bash) es [la suite GitHub](../pruebas/la-suite-github.md) |
 | 8. Todas las opciones de compilar de antes | El submenú de siempre, por si se busca una combinación concreta |
+| 9. Informe de la versión de una build ya hecha | (23-12) Sin recompilar ni repetir pruebas: **generarlo** de una build por etapas (`artifacts\build-stages\<etiqueta>`) o de cualquier pasada de suites (`artifacts\release-validation\<carpeta>`, la de `windows/build.ps1` o la de la opción 3), con pasadas posteriores opcionales sobre el mismo ejecutable (un escenario repetido sustituye al de antes y el informe lo marca con ↻ y lo que dio antes); **rellenar** lo que solo cuenta una persona (`report-fill.mjs`); **rehacer la página**; o **llevarlo a release\** y volver a firmar `SHA256SUMS.txt` (`--release`, con todo rellenado; una build en verde y firmada ya lo hace sola) |
 
 Piezas nuevas que usa:
 
 - `windows/build-stages.ps1`: la larga por etapas (comprobación previa
-  opcional, compilar, una suite cada vez y veredicto). Cada etapa se apunta en
+  opcional, la suite GitHub salvo con `-NoGitHubSuite`, compilar, una suite cada vez y veredicto). Cada etapa se apunta en
   `artifacts\build-stages\<etiqueta>\estado.txt`: relanzarla con la misma
-  `-Label` repite solo lo que faltaba, y también la comprobación o la
-  compilación si fallaron (las suites que fallaron no: quedan para el
+  `-Label` repite solo lo que faltaba, y también la comprobación, la suite
+  GitHub o la compilación si fallaron (las suites que fallaron no: quedan para el
   veredicto). Con `-ResumeAfterReboot` y
   `-InstallResumeAtLogon`, `windows/build-stages-resume.ps1` la relanza al
   iniciar sesión tras un reinicio (como mucho dos veces seguidas; para
@@ -42,7 +43,8 @@ Piezas nuevas que usa:
   `artifacts\release-report\<etiqueta>` (página y zip): lo firma Darkeiser003
   (`-ReportCoauthor` añade coautores), cuenta qué trae respecto a lo publicado
   en GitHub, leído del código, y cómo se ha validado (tiempos, cada prueba,
-  capturas, vídeos y registros); `-NoReport` lo salta (07-12 y 08-12). Las tildes de
+  capturas, vídeos y registros); `-NoReport` lo salta (07-12 y 08-12). En verde,
+  firmada y con todo rellenado, lo copia además a `release\` (26-12). Las tildes de
   `build.log`: Windows PowerShell 5 lee la salida de node, cargo y npm (UTF-8)
   con la página de la consola (850) y salía «Versi├│n» (309 líneas por build
   hasta la 119). `Repair-ConsoleLine` arregla solo el texto del registro: una
@@ -51,14 +53,13 @@ Piezas nuevas que usa:
   las suites la heredan.
 - `scripts/dev-test.mjs --suite <suites>`: una suite entera con sus
   repeticiones; la suite `intermitentes` repite tres veces cada prueba que
-  alguna vez falló (`INTERMITTENT_REPEAT` en `tests/e2e/suites.mjs`; eran
-  cinco hasta el 05-12). No entra en la build larga: son 84 pasadas, cerca de
-  55 min (con cinco eran 140 y 1 h 30, casi la mitad de una build). Solo se
-  pasa en las builds de release que ya salieron verdes en todo lo demás:
-  relanzar `build-stages.ps1` con la misma `-Label` y
-  `-Suites ...,intermitentes` corre solo esa suite sobre la misma release, y
-  el veredicto de la build pasa a contarla. En las builds de desarrollo no se
-  pasan; para confirmar un arreglo concreto, `--only <escenario> --repeat N`.
+  falla a ratos (`INTERMITTENT_SCENARIOS` e `INTERMITTENT_REPEAT` en
+  `tests/e2e/suites.mjs`). Entra la
+  que falle y sale tras cinco builds seguidas bien, y sigue pasando una vez en
+  su suite de siempre. La pasa toda build de release (`EXTRA_RELEASE_SUITES`). Para repetirla sola
+  sobre una release ya hecha se relanza `build-stages.ps1` con la misma
+  `-Label` y `-Suites intermitentes`; en las builds de desarrollo no se pasa,
+  y para confirmar un arreglo concreto está `--only <escenario> --repeat N`.
 - `scripts/sign-build.mjs`: firmar lo ya compilado.
 
 El menú organiza las tareas por resultado: desarrollo y preview, compilación,

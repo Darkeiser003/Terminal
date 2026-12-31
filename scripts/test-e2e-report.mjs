@@ -397,7 +397,7 @@ const focusedInternalCommandsSkipped = {
     events: [
         { type: 'phase', name: 'arranque de interfaz' },
         { type: 'phase', name: 'comandos internos y shell' },
-        { type: 'internal-configuration-commands', passed: false, skipped: true, reason: 'WebDriver no entregó una línea que empieza por «:» al textarea de xterm; el parser queda cubierto por tests unitarios.', commands: [':shell current', ':panel list', ':theme list', ':font list', ':language list', ':terminal list', ':panes list'] },
+        { type: 'internal-configuration-commands', passed: false, skipped: true, reason: 'WebDriver no entregó una línea que empieza por «:» al textarea de xterm; el parser queda cubierto por tests unitarios.', commands: [':shell current', ':panel list', ':style list', ':theme list', ':font list', ':language list', ':terminal list', ':panes list'] },
         { type: 'e2e-process-cleanup', strategy: 'dedicated-process-group', processGroupClosed: true, passed: true, closed: true },
     ],
 };

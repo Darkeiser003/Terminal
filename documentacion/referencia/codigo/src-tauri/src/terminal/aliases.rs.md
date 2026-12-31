@@ -24,7 +24,7 @@
 > gigante en el historial (flecha arriba), y no hay límite práctico de
 > longitud, con lo que todos los scripts detectados llegan a tener alias.
 
-*Rust · 3321 líneas*
+*Rust · 3332 líneas*
 
 ## Lo que expone
 
@@ -39,6 +39,7 @@
 | `CANONICAL_ALIAS_NAMES` | constante | Vocabulario estable que debe existir en todas las shells que aceptan la inicialización de la aplicación. El comando que hay detrás cambia cuando corresponde (por ejemplo `dir` frente a `ls`), pero el nombre y la intención no cambian entre Windows, Linux, Bash, Fish o PowerShell. |
 | `unix_aliases` | función | — |
 | `clear_command` | función | Comando de limpieza completo por familia de shell: 1. marcador: la app vacía pantalla e historial ANTES del repintado, 2. borrado nativo (deja limpio también el buffer interno de ConPTY, lo que evita que un repintado posterior resucite lo borrado), 3. opcionalmente, imprime un archivo proporcionado por el llamador. |
+| `DOSKEY_REST` | constante | Final de una macro de doskey cuya orden no lleva argumentos. Sin `$*`, doskey tira lo que se escriba detrás: `cls & dir` solo limpiaba (27-12). `break` no hace nada y pasa por alto sus argumentos, así que `cls algo` tampoco da error. |
 | `HelpOptions` | estructura | — |
 | `HelpTopic` | enumeración | Secciones de la ayuda que se pueden pedir desde `ayuda <seccion>`, `help <seccion>` o `:help <seccion>`. Los nombres cortos son deliberados: deben poder escribirse igual desde cualquier shell y no dependen del idioma visible de la interfaz. |
 | `HelpTopic::file_key` | función | — |
@@ -52,7 +53,6 @@
 | `build_help_text` | función | — |
 | `build_help_topic_text` | función | — |
 | `ScriptAlias` | estructura | Un alias por script detectado. El comando de lanzamiento ya viene construido por el lanzador de scripts, que es quien sabe cómo se ejecuta cada extensión. |
-| `transport_loads_host_files` | función | ¿Puede esta sesión leer los archivos temporales que genera la app? |
 | `InitOptions` | estructura | — |
 | `InitScript` | estructura | — |
 | `CMD_MACRO_EXT` | constante | Extensión del archivo de macros de cmd que acompaña a `init-<tab>.cmd`. |
@@ -62,9 +62,9 @@
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/packages/aliases.rs`](../packages/aliases.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md), [`src-tauri/src/terminal/shell_paths.rs`](shell_paths.rs.md), [`src-tauri/src/terminal/stream.rs`](stream.rs.md)
+**Usa:** [`src-tauri/src/config/i18n.rs`](../config/i18n.rs.md), [`src-tauri/src/environments/mod.rs`](../environments/mod.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/aliases.rs`](../packages/aliases.rs.md), [`src-tauri/src/terminal/console_ui.rs`](console_ui.rs.md), [`src-tauri/src/terminal/shell_paths.rs`](shell_paths.rs.md), [`src-tauri/src/terminal/stream.rs`](stream.rs.md)
 
-**Lo usan:** [`src-tauri/src/environments/agent_guide.rs`](../environments/agent_guide.rs.md), [`src-tauri/src/terminal/session_files.rs`](session_files.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
+**Lo usan:** [`src-tauri/src/environments/agent_guide.rs`](../environments/agent_guide.rs.md), [`src-tauri/src/packages/aliases.rs`](../packages/aliases.rs.md), [`src-tauri/src/terminal/session_files.rs`](session_files.rs.md), [`src-tauri/src/terminal/tabs.rs`](tabs.rs.md)
 
 ## Lo que garantizan sus pruebas
 
@@ -129,10 +129,10 @@
 
 ## Textos traducidos
 
-Usa 88 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 89 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`help.alias.canonical` · `help.alias.edit` · `help.alias.install` · `help.alias.intro` · `help.alias.ip` · `help.alias.ls` · `help.alias.noScripts` · `help.alias.pwd` · `help.alias.reserved` · `help.alias.scripts` · `help.alias.scriptsLabel` · `help.alias.title` · `help.clear` · `help.credits.names` · `help.help` · `help.install` · `help.int.alias` · `help.int.banner` · `help.int.chat` · `help.int.chatPin` · `help.int.config` · `help.int.equivalents` · `help.int.examples` · `help.int.explorerHere` · `help.int.font` · `help.int.help` · `help.int.intro1` · `help.int.intro2` · `help.int.keys` · `help.int.language` · `help.int.ltools` · `help.int.panel` · `help.int.panes` · `help.int.passthrough` · `help.int.quickActions` · `help.int.reload` · `help.int.repl` · `help.int.set` · `help.int.shell` · `help.int.terminal` · `help.int.theme` · `help.int.title` · `help.int.uiScale` · `help.lib.favorites` · `help.lib.none` · `help.lib.quick` · `help.lib.registered` · `help.lib.run` · `help.lib.scan` · `help.menus.deps` · `help.menus.library` · `help.menus.logs` · `help.menus.mode` · `help.menus.palette` · `help.menus.projects` · `help.menus.settings` · `help.menus.title` · `help.nsudo` · `help.packages` · `help.packagesAuto` · `help.packagesManager` · `help.plugins.declarative` · `help.plugins.install` · `help.plugins.lifecycle` · `help.plugins.manifest` · `help.plugins.validate` · `help.search` · `help.sectionLabel` · `help.session` · `help.support.active` · `help.support.installable` · `help.support.managers` · `help.support.platforms` · `help.support.shells` · `help.support.title` · `help.sysinfo` · `help.title` · `help.uninstall` · `help.update` · `help.upgrade` · `help.usage.full` · `help.usage.only` · `help.usage.sections` · `help.usage.title` · `terminal.creditChristian` · `terminal.creditDarkeiser` · `terminal.helpFallback` · `toolbar.scripts`
+`help.alias.canonical` · `help.alias.edit` · `help.alias.install` · `help.alias.intro` · `help.alias.ip` · `help.alias.ls` · `help.alias.noScripts` · `help.alias.pwd` · `help.alias.reserved` · `help.alias.scripts` · `help.alias.scriptsLabel` · `help.alias.title` · `help.clear` · `help.credits.names` · `help.help` · `help.install` · `help.int.alias` · `help.int.banner` · `help.int.chat` · `help.int.chatPin` · `help.int.config` · `help.int.equivalents` · `help.int.examples` · `help.int.explorerHere` · `help.int.font` · `help.int.help` · `help.int.intro1` · `help.int.intro2` · `help.int.keys` · `help.int.language` · `help.int.ltools` · `help.int.panel` · `help.int.panes` · `help.int.passthrough` · `help.int.quickActions` · `help.int.reload` · `help.int.repl` · `help.int.set` · `help.int.shell` · `help.int.skin` · `help.int.terminal` · `help.int.theme` · `help.int.title` · `help.int.uiScale` · `help.lib.favorites` · `help.lib.none` · `help.lib.quick` · `help.lib.registered` · `help.lib.run` · `help.lib.scan` · `help.menus.deps` · `help.menus.library` · `help.menus.logs` · `help.menus.mode` · `help.menus.palette` · `help.menus.projects` · `help.menus.settings` · `help.menus.title` · `help.nsudo` · `help.packages` · `help.packagesAuto` · `help.packagesManager` · `help.plugins.declarative` · `help.plugins.install` · `help.plugins.lifecycle` · `help.plugins.manifest` · `help.plugins.validate` · `help.search` · `help.sectionLabel` · `help.session` · `help.support.active` · `help.support.installable` · `help.support.managers` · `help.support.platforms` · `help.support.shells` · `help.support.title` · `help.sysinfo` · `help.title` · `help.uninstall` · `help.update` · `help.upgrade` · `help.usage.full` · `help.usage.only` · `help.usage.sections` · `help.usage.title` · `terminal.creditChristian` · `terminal.creditDarkeiser` · `terminal.helpFallback` · `toolbar.scripts`
 
 </details>

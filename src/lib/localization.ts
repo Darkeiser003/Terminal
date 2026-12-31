@@ -29,6 +29,39 @@ export function compareLocalized(left: string, right: string, locale?: string): 
     });
 }
 
+/** Traduce los mensajes que redacta Rust con las frases de
+ * `locales/messages/`: `{}` es lo que rellena cada mensaje, que a su vez puede
+ * ser otro («No se pudo leer X: la carpeta ya no existe»). */
+export function messageTranslator(phrases: Record<string, string>): (text: string) => string {
+    const templates = Object.keys(phrases)
+        .filter((phrase) => phrase.includes('{}'))
+        // La más concreta primero: «{}; …» también encaja con las demás.
+        .sort((left, right) => right.length - left.length)
+        .map((phrase) => ({
+            pattern: new RegExp(`^${phrase.split('{}').map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('([\\s\\S]*?)')}$`, 'u'),
+            english: phrases[phrase].split('{}'),
+        }));
+    const translate = (text: string): string => {
+        if (Object.hasOwn(phrases, text)) return phrases[text];
+        for (const { pattern, english } of templates) {
+            const found = pattern.exec(text);
+            if (found) return english.map((part, index) => part + (index + 1 < english.length ? translate(found[index + 1]) : '')).join('');
+        }
+        return text;
+    };
+    return translate;
+}
+
+/** Los textos de una respuesta de Rust que se enseñan tal cual. */
+const SHOWN_FIELD = /^(?:message|error|reason|note|notes|detail|label|description|role|warnings?)$/u;
+
+export function translateMessages<T>(value: T, translate: (text: string) => string, field = ''): T {
+    if (typeof value === 'string') return (SHOWN_FIELD.test(field) ? translate(value) : value) as T;
+    if (Array.isArray(value)) return value.map((item) => translateMessages(item, translate, field)) as T;
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, translateMessages(item, translate, key)])) as T;
+}
+
 /** Adapta textos compartidos a la identidad real de la build. Los reemplazos
  * largos van primero para no convertir “WTerminal Projects” en “LTerminals”. */
 export function platformBrandText(text: string, platform?: string, appName?: string): string {

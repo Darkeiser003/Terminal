@@ -3,6 +3,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { docsCorpus, docsFolder } from './lib/docs.mjs';
+import { reportChecks } from './lib/check-count.mjs';
 
 // Contrato documental ejecutable. No intenta demostrar el comportamiento por
 // sí solo: comprueba que la documentación sigue apuntando a los puntos de
@@ -52,6 +53,23 @@ check('El mapa mantiene diagramas de arranque, entrada y paneles',
         'Diagrama de paneles e IPC', 'Builds, E2E y evidencia']
         .every((heading) => architecture.split('\n').some((line) => /^#{2,3} /u.test(line) && line.replace(/^#+ /u, '') === heading))
     && (architecture.match(/```mermaid/g) ?? []).length >= 4);
+// 23-12: 41 ajustes no salían en la tabla y alguno decía otro valor de fábrica.
+const settingsTable = read('documentacion/uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md');
+const documented = new Map(settingsTable.split('\n').flatMap((line) => {
+    const cells = line.split(/(?<!\\)\|/u).map((cell) => cell.trim());
+    if (cells.length < 5 || !/^`\w+`(?:, `\w+`)*$/u.test(cells[1])) return [];
+    return [...cells[1].matchAll(/`(\w+)`/gu)].map((match) => [match[1], cells[3]]);
+}));
+const factory = new Map([...read('src-tauri/default_settings.toml').matchAll(/^([A-Za-z]\w*)\s*=\s*(.+)$/gmu)].map((match) => [match[1], match[2].trim()]));
+for (const [key, value] of factory) {
+    check(`Ajuste sin documentar en la tabla: ${key}`, documented.has(key));
+    if (/^(?:true|false|-?[\d.]+)$/u.test(value) && documented.has(key)) {
+        const shown = documented.get(key).match(/`([^`]*)`/u)?.[1] ?? '';
+        check(`La tabla dice otro valor de fábrica para ${key}: ${shown} (es ${value})`,
+            shown === value || (shown !== '' && Number(shown) === Number(value)));
+    }
+}
+for (const key of documented.keys()) check(`La tabla documenta un ajuste que ya no existe: ${key}`, factory.has(key));
 const sourceFiles = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
     return entry.isDirectory() ? sourceFiles(path) : [path];
@@ -103,11 +121,13 @@ check('El aviso automático vuelve por IPC y no depende de un evento de arranque
     update.includes('update_check_on_startup') && updateUi.includes('checkForUpdateOnStartup()')
         && !api.includes("'update-available'")
         && /status\.available\s*&&\s*status\.canSelfUpdate/.test(updateUi));
-check('Las consultas de paquetes son solo lectura y tienen límite de tiempo',
+check('Las consultas de paquetes son solo lectura, tienen límite de tiempo y van en paralelo por origen',
     packageUpdates.includes('CHECK_TIMEOUT') && packageUpdates.includes('run_with_timeout_env')
-        && packageUpdates.includes('query_command(manager)')
-        && packageUpdates.includes('fn cada_sonda_usa_su_comando_de_consulta_permitido')
-        && packageUpdates.includes('(\"apt\", \"apt-get\", &[\"-s\", \"upgrade\"])'));
+        && packageUpdates.includes('pub fn check_all(') && packageUpdates.includes('std::thread::scope')
+        && packageUpdates.includes('fn cada_consulta_es_de_solo_lectura')
+        && packageUpdates.includes('"apt-get -s upgrade"')
+        && ['"winget"', '"choco"', '"scoop"', '"npm"', '"pip"', '"aur"', '"flatpak"', '"snap"', '"brew"', '"mas"']
+            .every((id) => packageUpdates.includes('id: ' + id)));
 check('El aviso de paquetes lleva al panel, no actualiza en segundo plano',
     updateUi.includes("panels.show('deps')") && updateUi.includes('checkPackageUpdatesOnStartup()'));
 check('Los avisos de actualización se adaptan al ancho y no se pueden descartar durante la instalación',
@@ -149,7 +169,7 @@ const DETAILED_FLOWS = [
         'src-tauri/src/infrastructure/path_env.rs': ['pub fn which', 'fn known_install_location', 'claude-code'],
     }],
     ['Entorno y dependencias, con sus sondas', {
-        'src-tauri/src/packages/commands.rs': ['fn install_context', 'fn filter_available_actions_with_depth', 'fn build_list', 'fn shell_tab', 'fn wrap_powershell_command', 'console_ui::decorate', 'write_command'],
+        'src-tauri/src/packages/commands.rs': ['fn install_context', 'fn check_actions', 'fn build_list', 'fn shell_tab', 'fn wrap_powershell_command', 'console_ui::decorate', 'write_command'],
         'src-tauri/src/packages/actions.rs': ['pub fn get_install_actions', 'fn ecosystem_probe'],
         'src-tauri/src/infrastructure/process.rs': ['pub fn winget_probe'],
         'src-tauri/src/terminal/console_ui.rs': ['pub fn decorate', 'fn cmd_framed', 'fn cmd_one_line', 'if errorlevel 1'],
@@ -195,7 +215,7 @@ const DETAILED_FLOWS = [
         'src-tauri/src/terminal/pty.rs': ['pub fn sideloaded_conpty'],
     }],
     ['Build y release', {
-        'windows/build.ps1': ["'run', 'check'", 'function Invoke-TauriBuild', 'create-single-file-portable.mjs', 'sign-release-manifest.mjs', 'sign-release-ssh.mjs', 'test-install-actions-preventive.mjs', 'run-e2e-suite.mjs', 'function Write-BuildSummary'],
+        'windows/build.ps1': ["'scripts/run-checks.mjs', 'check'", 'function Invoke-TauriBuild', 'create-single-file-portable.mjs', 'sign-release-manifest.mjs', 'sign-release-ssh.mjs', 'test-install-actions-preventive.mjs', 'run-e2e-suite.mjs', 'function Write-BuildSummary'],
     }],
     ['E2E', {
         'tests/e2e/suites.mjs': ['export function planSuites'],
@@ -264,6 +284,36 @@ for (const [heading, files] of DETAILED_FLOWS) {
     }
 }
 
+// 21-12: la referencia de comandos IPC se escribe a mano y se había quedado en
+// 182 con 186 registrados (faltaban los de perfiles y uno de Windows). Cada
+// comando de `generate_handler!` tiene que tener su fila, y el recuento de
+// la portada tiene que ser el real.
+{
+    const lib = read('src-tauri/src/lib.rs');
+    const start = lib.indexOf('generate_handler![');
+    const registered = lib
+        .slice(start + 'generate_handler!['.length, lib.indexOf(']', start))
+        .split(',')
+        .map((item) => item.replace(/\/\/.*$/gm, '').trim().split('::').pop())
+        .filter(Boolean);
+    const referenceDir = 'documentacion/arquitectura/contrato-ipc/referencia-de-los-comandos';
+    const rows = new Set();
+    for (const file of readdirSync(resolve(root, referenceDir))) {
+        for (const line of read(`${referenceDir}/${file}`).split('\n')) {
+            const match = line.match(/^\| `([a-z0-9_]+)` \| `/);
+            if (match) rows.add(match[1]);
+        }
+    }
+    for (const command of registered) {
+        check(`La referencia IPC tiene la fila de ${command}`, rows.has(command));
+    }
+    for (const command of rows) {
+        check(`La fila de ${command} en la referencia IPC es de un comando registrado`, registered.includes(command));
+    }
+    check(`La portada de la referencia IPC dice los ${registered.length} comandos registrados`,
+        read(`${referenceDir}/README.md`).includes(`Hay **${registered.length}** comandos registrados`));
+}
+
 if (failures.length) {
     console.error(`Documentación de flujo incompleta (${failures.length}/${checks.length} fallos):`);
     for (const failure of failures) console.error(`- ${failure}`);
@@ -271,3 +321,4 @@ if (failures.length) {
 }
 
 console.log(`Flujo documentado y anclado al código (${checks.length} comprobaciones).`);
+reportChecks(checks.length);

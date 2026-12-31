@@ -21,4 +21,4 @@ fallo no se vería hasta escribir el panel que lo necesitaba.
 
 | Página | De qué trata |
 |---|---|
-| [Referencia de los 182 comandos](referencia-de-los-182-comandos/README.md) | 8 páginas |
+| [Referencia de los 201 comandos](referencia-de-los-comandos/README.md) | 8 páginas |

@@ -6,6 +6,8 @@
 //! frontera de seguridad clara y permite deshabilitar o eliminar un plugin sin
 //! dejar binarios enganchados a la aplicación.
 
+use crate::environments::agent_chat_history::write_atomic;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -70,7 +72,7 @@ fn state_path() -> PathBuf {
     crate::paths::user_data_dir().join("plugins-state.json")
 }
 
-fn valid_id(value: &str) -> bool {
+pub(crate) fn valid_id(value: &str) -> bool {
     let len = value.len();
     (2..=64).contains(&len)
         && value
@@ -88,15 +90,13 @@ fn load_state() -> HashMap<String, bool> {
         .unwrap_or_default()
 }
 
+/// Se toma antes de leer el estado para cambiarlo: activar dos plugins
+/// seguidos perdía uno de los dos cambios.
+static CHANGING: Mutex<()> = Mutex::new(());
+
 fn save_state(state: &HashMap<String, bool>) -> Result<(), String> {
-    let path = state_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
     let bytes = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-    std::fs::rename(temporary, path).map_err(|error| error.to_string())
+    write_atomic(&state_path(), &bytes).map_err(|error| error.to_string())
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, String> {
@@ -171,13 +171,11 @@ pub fn import_bundle(bundle: &[PluginTransfer]) -> Result<usize, String> {
 
     let root = plugins_dir();
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let _changing = CHANGING.lock();
     let mut state = load_state();
     for (id, manifest, enabled) in validated {
         let destination = root.join(&id);
-        std::fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
-        let temporary = destination.join("plugin.json.tmp");
-        std::fs::write(&temporary, manifest).map_err(|error| error.to_string())?;
-        std::fs::rename(temporary, destination.join("plugin.json"))
+        write_atomic(&destination.join("plugin.json"), manifest.as_bytes())
             .map_err(|error| error.to_string())?;
         state.insert(id, enabled);
     }
@@ -262,6 +260,7 @@ pub fn plugins_set_enabled(id: String, enabled: bool) -> Result<Vec<PluginInfo>,
     {
         return Err("Plugin desconocido".into());
     }
+    let _changing = CHANGING.lock();
     let mut state = load_state();
     state.insert(id, enabled);
     save_state(&state)?;
@@ -298,9 +297,10 @@ pub fn plugins_remove(id: String) -> Result<Vec<PluginInfo>, String> {
     }
     let backups = crate::paths::user_data_dir().join("plugin-backups");
     std::fs::create_dir_all(&backups).map_err(|error| error.to_string())?;
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
     std::fs::rename(&source, backups.join(format!("{id}-{stamp}")))
         .map_err(|error| error.to_string())?;
+    let _changing = CHANGING.lock();
     let mut state = load_state();
     state.remove(&id);
     save_state(&state)?;

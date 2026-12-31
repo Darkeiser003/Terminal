@@ -23,6 +23,16 @@ export function isShellInputLine(text: string): boolean {
     return /^(?:~\s+)?(?:[\w.-]+@[\w.-]+(?::[^#$]*)?[#$]|❯|➜|[$#]|PS\s+[^>]*>)(?:\s|$)/u.test(text);
 }
 
+/** La fila del último banner, por su título («WTerminal 1.0.0», quizá con el
+ *  margen de la imagen), o -1. El nombre suelto no basta: también puede estar en
+ *  la ruta del prompt (`C:\\WTerminal Projects>`). */
+export function bannerTitleRow(lines: readonly string[]): number {
+    for (let row = lines.length - 1; row >= 0; row -= 1) {
+        if (/^\s*(?:WTerminal|LTerminal)\s+\d/u.test(lines[row])) return row;
+    }
+    return -1;
+}
+
 /**
  * Calcula las columnas mínimas que necesita la rejilla en este momento:
  * el viewport, el contenido lógico que sigue visible y cualquier reserva

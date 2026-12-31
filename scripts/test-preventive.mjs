@@ -58,7 +58,7 @@ assert.match(pty, /ends_with\("\\\\ocaml\.exe"\)/);
 assert.match(pty, /command\.env\("OCAMLLIB", ocaml_lib\)/);
 assert.match(languagesText, /typescript[\s\S]+--transpile-only[\s\S]+moduleResolution/);
 assert.match(languagesText, /fn is_non_interactive_repl\(id: &str\)/);
-assert.match(languagesText, /matches!\(id, "swift" \| "scala-cli" \| "purescript"\)/);
+assert.match(languagesText, /matches!\(id, "swift" \| "scala-cli" \| "purescript" \| "lean"\)/);
 const ids = catalog.map((entry) => entry.id);
 assert.equal(new Set(ids).size, ids.length, 'el catálogo no puede repetir IDs');
 for (const entry of catalog) {
@@ -152,9 +152,13 @@ assert.match(terminalModule, /pub mod semantic_zones/);
 assert.match(tabs, /terminal-semantic-zone/);
 assert.match(api, /onSemanticZone/);
 
-// 6) Copiar al seleccionar no debe volver a aparecer; cortar y borrar se
-// prueban sobre una selección editable incluso si contiene espacios.
-assert.doesNotMatch(terminalPane, /copyOnSelect|handleMouseUp|onmouseup=\{handleMouseUp\}/);
+// 6) Copiar al seleccionar (22-11, Romen: «seleccionar ya copia»; antes,
+// 22-10, no debía aparecer): copia al soltar el ratón, solo con el botón
+// izquierdo, y respeta el ajuste. Cortar y borrar se prueban sobre una
+// selección editable incluso si contiene espacios.
+assert.match(terminalPane, /host\.addEventListener\('mouseup', copySelectionOnRelease, \{ capture: true \}\)/);
+assert.match(terminalPane, /event\.button !== 0 \|\| app\.preferences\?\.copyOnSelect === false/);
+assert.doesNotMatch(terminalPane, /onmouseup=\{handleMouseUp\}/);
 assert.match(terminalPane, /deleteEditableSelection\(true\)/);
 assert.match(terminalPane, /deleteEditableSelection\(false\)/);
 
@@ -168,6 +172,10 @@ assert.match(dependencies, /dependency-detection-progress/);
 // botón explícito puede pedir `install_refresh`.
 assert.match(dependencies, /if \(!force && refreshedAt > 0\)/);
 assert.match(dependencies, /force\s*\n\s*\? api\.refreshInstallActions\(\)\s*\n\s*: api\.loadInstallCatalog\(\)/);
+// Completar un catálogo a medias va dentro de la petición compartida: fuera,
+// reabrir el panel a medio detectar lanzaba otra detección entera.
+assert.match(dependencies, /refreshInFlight \?\?[\s\S]{0,120}loadInstallCatalog\(\)\.then\(\(list\) => list\.complete === false \? api\.refreshInstallActions\(\) : list\)/);
+assert.equal(dependencies.split('api.refreshInstallActions()').length - 1, 2);
 assert.match(dependencies, /api\.checkInstallAction\(anchor\)/);
 assert.match(dependencies, /checkingActions/);
 assert.match(dependencies, /refreshInFlight === request/);

@@ -11,7 +11,7 @@
 > la pestaña activa, sin ejecutarla, para revisarla o cambiarla. Qué
 > órdenes entran en el historial lo explica `lib/command-history.ts`.
 
-*Svelte 5 · 264 líneas*
+*Svelte 5 · 266 líneas*
 
 ## Propiedades del componente
 

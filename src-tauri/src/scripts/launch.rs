@@ -8,6 +8,7 @@
 //! permisos elevados a espaldas del usuario.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use crate::environments::{ShellKind, Transport};
 use crate::platform::traits::HostPlatform;
@@ -32,6 +33,9 @@ pub struct LaunchContext {
     /// Linux, y justamente los casos que se equivocaban —un `.vbs` o un `.exe`
     /// ofrecidos donde no existe con qué abrirlos— son los del otro sistema.
     pub windows_host: Option<bool>,
+    /// El bash de Git cuando `bash` a secas es el de WSL
+    /// (`environments::git_bash_behind_wsl`).
+    pub git_bash: Option<String>,
 }
 
 impl LaunchContext {
@@ -47,7 +51,7 @@ impl LaunchContext {
         self.transport() == Transport::Wsl
     }
 
-    fn on_windows_host(&self) -> bool {
+    pub(super) fn on_windows_host(&self) -> bool {
         self.windows_host
             .unwrap_or_else(|| crate::platform::host().is_windows())
     }
@@ -107,22 +111,56 @@ pub fn with_active_language(kind: ShellKind, command: String) -> String {
 /// Comillas al estilo Windows (cmd/PowerShell): dobles. El carácter `"` no
 /// puede aparecer en un nombre de archivo de Windows, así que este escapado es
 /// solo defensa en profundidad, nunca debería activarse en la práctica.
-fn q_win(path: &str) -> String {
+pub(super) fn q_win(path: &str) -> String {
     format!("\"{}\"", path.replace('"', "\"\""))
 }
+
+/// Las comillas simples de PowerShell: también las tipográficas, que en un
+/// nombre de archivo cerrarían el texto.
+const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
 
 /// Cadena literal de PowerShell entre comillas simples (sin expansión de
 /// variables ni subexpresiones): la forma más segura de pasar una ruta como
 /// argumento de un cmdlet como `Start-Process`.
-fn q_ps(path: &str) -> String {
-    format!("'{}'", path.replace('\'', "''"))
+pub(super) fn q_ps(path: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in path.chars() {
+        quoted.push(c);
+        if PS_SINGLE_QUOTES.contains(&c) {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// Una ruta de Windows para la shell `kind`: entre comillas dobles, como se
+/// escribe a mano, salvo que lleve algo que ahí dentro se ejecuta o cambia:
+/// `$(…)`, un acento grave, `!`, las comillas tipográficas de PowerShell o la
+/// doble barra de una ruta de red.
+fn q_windows_path(path: &str, kind: ShellKind) -> String {
+    let changes = |c| matches!(c, '$' | '`' | '!' | '\u{201c}'..='\u{201e}');
+    let as_typed = !path.contains(changes) && !path.starts_with(r"\\");
+    match kind {
+        ShellKind::Cmd => q_win(path),
+        _ if as_typed => q_win(path),
+        ShellKind::Powershell => q_ps(path),
+        _ => q_unix(path),
+    }
+}
+
+/// Una orden de cmd desde Git Bash. Va entera en una variable: Git Bash solo
+/// pone comillas a lo que lleva espacios (el `&` de un nombre separaría
+/// órdenes) y, si hay varias, cmd quita las de fuera.
+pub(super) fn through_cmd(line: &str) -> String {
+    format!("WTERMINAL_RUN={} cmd.exe //c %WTERMINAL_RUN%", q_unix(line))
 }
 
 /// Comillas al estilo POSIX (bash/zsh/sh/fish/WSL): simples, que neutralizan
 /// cualquier metacaracter de shell salvo una comilla simple literal (rara en
 /// nombres de archivo reales). Es componible: escapar dos veces (para anidar
 /// dentro de otra cadena de comillas simples) sigue produciendo algo válido.
-fn q_unix(path: &str) -> String {
+pub(super) fn q_unix(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
@@ -169,12 +207,42 @@ fn split_args(raw: &str) -> Vec<String> {
     out
 }
 
-/// Los argumentos ya entrecomillados al estilo de PowerShell, listos para
-/// encadenarse detrás de la ruta del script en `-ArgumentList`.
-fn ps_arg_list(args: &str) -> String {
+/// Un texto de PowerShell que también vale dentro de `-Command "…"`: desde otra
+/// shell no puede llevar comillas dobles, y las que tenga van como `[char]34`.
+fn ps_text(text: &str, kind: ShellKind) -> String {
+    if kind == ShellKind::Powershell || !text.contains('"') {
+        return q_ps(text);
+    }
+    let mut parts = Vec::new();
+    for (index, part) in text.split('"').enumerate() {
+        if index > 0 {
+            parts.push("[char]34".to_string());
+        }
+        if !part.is_empty() {
+            parts.push(q_ps(part));
+        }
+    }
+    format!("({})", parts.join("+"))
+}
+
+/// Un elemento de `-ArgumentList`. `Start-Process` los une con espacios sin
+/// ponerles comillas: los que llevan alguno (casi cualquier carpeta de usuario)
+/// las tienen que traer.
+fn ps_argument(value: &str, kind: ShellKind) -> String {
+    if !value.contains(char::is_whitespace) {
+        return q_ps(value);
+    }
+    // Una barra al final se comería la comilla de cierre.
+    let slash = if value.ends_with('\\') { "\\" } else { "" };
+    ps_text(&format!("\"{value}{slash}\""), kind)
+}
+
+/// Los argumentos que escribe el usuario, listos para encadenarse detrás de la
+/// ruta del script en `-ArgumentList`.
+fn ps_arg_list(args: &str, kind: ShellKind) -> String {
     split_args(args)
         .into_iter()
-        .map(|arg| format!(",{}", q_ps(arg.trim_matches('"'))))
+        .map(|arg| format!(",{}", ps_argument(arg.trim_matches('"'), kind)))
         .collect()
 }
 
@@ -215,7 +283,7 @@ fn relative_inside(root: &str, target: &str) -> Option<String> {
 /// En los entornos Docker creados por la app, `/workspace` representa una
 /// carpeta concreta del host. Los scripts se validan y se descubren desde el
 /// host, pero dentro del contenedor deben ejecutarse con su ruta montada.
-fn path_for_execution(raw_path: &str, context: &LaunchContext) -> String {
+pub(super) fn path_for_execution(raw_path: &str, context: &LaunchContext) -> String {
     if !context.is_docker() {
         return raw_path.to_string();
     }
@@ -271,10 +339,80 @@ fn binary_names(kind: ShellKind, context: &LaunchContext, on_windows_host: bool)
 /// nunca dobles) para poder escribirlo desde cmd/bash/WSL vía
 /// `powershell -Command "..."` sin que las comillas choquen entre sí.
 fn elevate_via_powershell(kind: ShellKind, names: &Names, inner: &str) -> String {
-    if kind == ShellKind::Powershell {
-        inner.to_string()
+    let changes = |c| matches!(c, '$' | '`' | '!');
+    match kind {
+        ShellKind::Powershell => inner.to_string(),
+        // Entre comillas dobles, una shell de Unix cambia o ejecuta todo eso.
+        _ if !is_windows_family(kind) && (inner.contains(changes) || inner.contains(r"\\")) => {
+            format!("{} -Command {}", names.powershell, q_unix(inner))
+        }
+        _ => format!("{} -Command \"{inner}\"", names.powershell),
+    }
+}
+
+/// Con qué shell y desde dónde se escribe la orden que recibe [`elevated`].
+pub fn elevated_from(kind: ShellKind, context: &LaunchContext) -> (ShellKind, LaunchContext) {
+    if !runs_on_windows(context) {
+        return (kind, context.clone());
+    }
+    let console = LaunchContext {
+        transport: Some(Transport::Native),
+        ..context.clone()
+    };
+    (ShellKind::Cmd, console)
+}
+
+fn runs_on_windows(context: &LaunchContext) -> bool {
+    context.on_windows_host() && !context.is_wsl() && !context.is_docker()
+}
+
+/// Una orden con permisos de administrador: en Windows, en su consola; en Unix,
+/// con `sudo`. `line` está escrita para la shell de [`elevated_from`].
+pub fn elevated(line: &str, file: &str, kind: ShellKind, context: &LaunchContext) -> String {
+    if runs_on_windows(context) {
+        elevated_console(line, file, kind, context)
     } else {
-        format!("{} -Command \"{inner}\"", names.powershell)
+        format!("sudo sh -c {}", q_unix(line))
+    }
+}
+
+/// La consola de administrador empieza en la carpeta del archivo (y no en
+/// `System32`) y se queda abierta con el resultado.
+fn elevated_console(line: &str, file: &str, kind: ShellKind, context: &LaunchContext) -> String {
+    let folder = parent_of(file);
+    // cmd no puede tener de carpeta una de red: `pushd` le da una letra.
+    let enter = if folder.starts_with(r"\\") {
+        "pushd"
+    } else {
+        "cd /d"
+    };
+    let line = with_full_program(line, &crate::path_env::outside_process_path);
+    let arguments = format!("/d /s /k \"{enter} {} && {line}\"", q_win(&folder));
+    elevate_via_powershell(
+        kind,
+        &binary_names(kind, context, true),
+        &format!(
+            "Start-Process cmd -Verb RunAs -ArgumentList {}",
+            ps_text(&arguments, kind)
+        ),
+    )
+}
+
+/// Esa consola recibe el `PATH` de Windows y no el de la pestaña: el programa
+/// que solo encuentra WTerminal (`packages::program_paths`) va con su ruta.
+fn with_full_program(line: &str, outside: &dyn Fn(&str) -> Option<PathBuf>) -> String {
+    let (call, rest) = match line.strip_prefix("call ") {
+        Some(rest) => ("call ", rest),
+        None => ("", line),
+    };
+    let end = rest.find(' ').unwrap_or(rest.len());
+    let (program, args) = rest.split_at(end);
+    if program.contains(['"', '\\', '/']) {
+        return line.to_string();
+    }
+    match outside(program) {
+        Some(path) => format!("{call}{}{args}", q_win(&path.to_string_lossy())),
+        None => line.to_string(),
     }
 }
 
@@ -291,6 +429,22 @@ pub fn build_launch_command(
     context: &LaunchContext,
 ) -> Option<String> {
     let on_windows_host = context.on_windows_host();
+    // Todo lo que se ejecuta en una terminal comparte la consola de
+    // administrador; un programa o un VBScript abre su propia ventana.
+    let in_console = match script.kind {
+        ScriptType::Vbscript | ScriptType::Program => false,
+        // También desde una distro: los ejecuta Windows.
+        ScriptType::Powershell | ScriptType::Batch => on_windows_host && !context.is_docker(),
+        _ => runs_on_windows(context),
+    };
+    if as_admin && in_console {
+        let native = LaunchContext {
+            transport: Some(Transport::Native),
+            ..context.clone()
+        };
+        let line = build_launch_command(script, ShellKind::Cmd, false, raw_args, &native)?;
+        return Some(elevated_console(&line, &script.path, kind, context));
+    }
     // Ojo: esto es la FAMILIA DE SINTAXIS de la shell (comillas dobles, `&`,
     // `Start-Process`), no el sistema. En Linux se puede abrir una pestaña de
     // pwsh, y ahí la sintaxis es de PowerShell pero los binarios son los de
@@ -303,7 +457,7 @@ pub fn build_launch_command(
     } else {
         format!(" {args}")
     };
-    let ps_args = ps_arg_list(args);
+    let ps_args = ps_arg_list(args, kind);
     let names = binary_names(kind, context, on_windows_host);
     let script_path = path_for_execution(&script.path, context);
     let transport = context.transport();
@@ -314,26 +468,16 @@ pub fn build_launch_command(
                 return None;
             }
             if as_admin {
-                if !on_windows_host {
-                    return Some(format!(
-                        "sudo {} -NoProfile -File {}{suffix}",
-                        names.powershell,
-                        q_unix(&script_path)
-                    ));
-                }
-                return Some(elevate_via_powershell(
-                    kind,
-                    &names,
-                    &format!(
-                        "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',{}{ps_args}",
-                        q_ps(&script_path)
-                    ),
+                return Some(format!(
+                    "sudo {} -NoProfile -File {}{suffix}",
+                    names.powershell,
+                    q_unix(&script_path)
                 ));
             }
             Some(format!(
                 "{} -NoProfile -ExecutionPolicy Bypass -File {}{suffix}",
                 names.powershell,
-                q_win(&script_path)
+                q_windows_path(&script_path, kind)
             ))
         }
 
@@ -347,29 +491,33 @@ pub fn build_launch_command(
                 let path = q_unix(&unix_path_for(&script_path, transport));
                 return Some(format!("wine cmd /c \"$(winepath -w {path})\"{suffix}"));
             }
-            if as_admin {
-                let arg_list = if ps_args.is_empty() {
-                    String::new()
-                } else {
-                    format!(" -ArgumentList {}", &ps_args[1..])
-                };
-                return Some(elevate_via_powershell(
-                    kind,
-                    &names,
-                    &format!(
-                        "Start-Process -FilePath {}{arg_list} -Verb RunAs",
-                        q_ps(&script_path)
-                    ),
-                ));
-            }
             match kind {
-                ShellKind::Powershell => Some(format!("& {}{suffix}", q_win(&script_path))),
+                ShellKind::Powershell => {
+                    Some(format!("& {}{suffix}", q_windows_path(&script_path, kind)))
+                }
                 ShellKind::Cmd => Some(format!("call {}{suffix}", q_win(&script_path))),
                 // bash/zsh/fish/WSL: "call" es un builtin de cmd.exe, ahí no
                 // existe. Hay que delegar el .bat al propio cmd.exe (accesible
                 // desde Git Bash y desde WSL vía interop), con la ruta en
-                // formato Windows.
-                _ => Some(format!("{} /c {}{suffix}", names.cmd, q_win(&script_path))),
+                // formato Windows. Git Bash toma `/c` por la unidad C: y lo
+                // cambia por `C:\`; `//c` le llega a cmd como `/c`.
+                _ => {
+                    let plain = |c: char| c.is_alphanumeric() || r"\/:._-".contains(c);
+                    let run = if transport == Transport::Msys {
+                        if !script_path.chars().all(plain) {
+                            let line = through_cmd(&q_win(&script_path));
+                            return Some(format!("{line}{suffix}"));
+                        }
+                        "//c"
+                    } else {
+                        "/c"
+                    };
+                    Some(format!(
+                        "{} {run} {}{suffix}",
+                        names.cmd,
+                        q_windows_path(&script_path, kind)
+                    ))
+                }
             }
         }
 
@@ -396,11 +544,14 @@ pub fn build_launch_command(
                     &names,
                     &format!(
                         "Start-Process wscript.exe -ArgumentList {}{ps_args} -Verb RunAs",
-                        q_ps(&script_path)
+                        ps_argument(&script_path, kind)
                     ),
                 ));
             }
-            Some(format!("wscript.exe {}{suffix}", q_win(&script_path)))
+            Some(format!(
+                "wscript.exe {}{suffix}",
+                q_windows_path(&script_path, kind)
+            ))
         }
 
         ScriptType::Shell | ScriptType::Fish => {
@@ -418,16 +569,18 @@ pub fn build_launch_command(
             // directamente.
             if windows_side {
                 let translated = to_msys_path(&script_path);
-                if !as_admin {
-                    return Some(format!("{bin} {}{suffix}", q_win(&translated)));
-                }
-                return Some(elevate_via_powershell(
-                    kind,
-                    &names,
-                    &format!(
-                        "Start-Process {bin} -ArgumentList {}{ps_args} -Verb RunAs",
-                        q_ps(&translated)
-                    ),
+                let git_bash = context.git_bash.as_deref().filter(|_| bin == "bash");
+                let bin = match (git_bash, kind) {
+                    (Some(path), ShellKind::Powershell) => {
+                        format!("& {}", q_windows_path(path, kind))
+                    }
+                    (Some(path), _) => q_win(path),
+                    (None, _) => bin.to_string(),
+                };
+                let sudo = if as_admin { "sudo " } else { "" };
+                return Some(format!(
+                    "{sudo}{bin} {}{suffix}",
+                    q_windows_path(&translated, kind)
                 ));
             }
             let run = format!(
@@ -439,16 +592,10 @@ pub fn build_launch_command(
 
         ScriptType::Java => {
             if windows_side {
-                if !as_admin {
-                    return Some(format!("java -jar {}{suffix}", q_win(&script_path)));
-                }
-                return Some(elevate_via_powershell(
-                    kind,
-                    &names,
-                    &format!(
-                        "Start-Process java -ArgumentList '-jar',{}{ps_args} -Verb RunAs",
-                        q_ps(&script_path)
-                    ),
+                let sudo = if as_admin { "sudo " } else { "" };
+                return Some(format!(
+                    "{sudo}java -jar {}{suffix}",
+                    q_windows_path(&script_path, kind)
                 ));
             }
             let run = format!(
@@ -487,7 +634,7 @@ pub fn build_launch_command(
             // lanza escribiendo su ruta.
             if windows_side && on_windows_host {
                 return Some(if kind == ShellKind::Powershell {
-                    format!("& {}{suffix}", q_win(&script_path))
+                    format!("& {}{suffix}", q_windows_path(&script_path, kind))
                 } else {
                     format!("{}{suffix}", q_win(&script_path))
                 });
@@ -525,7 +672,8 @@ pub fn build_launch_command(
                 ScriptType::Lua => "lua",
                 ScriptType::Rscript => "Rscript",
                 ScriptType::Groovy => "groovy",
-                // Los recursos (html, imagen, audio, vídeo) no se lanzan: se
+                // Lo que tiene su propia orden no pasa por aquí (`run_rule.rs`),
+                // y los recursos (html, imagen, audio, vídeo) no se lanzan: se
                 // abren con la aplicación del sistema.
                 _ => return None,
             };
@@ -540,16 +688,9 @@ pub fn build_launch_command(
                 bin
             };
             if windows_side && on_windows_host {
-                if !as_admin {
-                    return Some(format!("{bin} {}{suffix}", q_win(&script_path)));
-                }
-                return Some(elevate_via_powershell(
-                    kind,
-                    &names,
-                    &format!(
-                        "Start-Process {bin} -ArgumentList {}{ps_args} -Verb RunAs",
-                        q_ps(&script_path)
-                    ),
+                return Some(format!(
+                    "{bin} {}{suffix}",
+                    q_windows_path(&script_path, kind)
                 ));
             }
             let path = q_unix(&unix_path_for(&script_path, transport));
@@ -754,7 +895,6 @@ pub fn resolve_script_aliases(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scripts::types::FileCategory;
 
     fn script(name: &str, kind: ScriptType, path: &str) -> ScriptEntry {
         let ext = name
@@ -765,11 +905,10 @@ mod tests {
             name: name.to_string(),
             ext,
             kind,
-            category: kind.category(),
+            category: String::new(),
             interpreter: None,
             runnable: kind.runnable(),
-            openable: kind.openable(),
-            instruction: kind.instruction(),
+            openable: !kind.runnable(),
             path: path.to_string(),
             rel_dir: String::new(),
             source: "scripts".into(),
@@ -894,8 +1033,10 @@ mod tests {
         fn como_administrador_se_usa_start_process_con_runas() {
             let s = script("a.ps1", ScriptType::Powershell, "C:\\s\\a.ps1");
             let cmd = build_launch_command(&s, ShellKind::Powershell, true, "", &native()).unwrap();
-            assert!(cmd.starts_with("Start-Process powershell -Verb RunAs"));
-            assert!(cmd.contains("'C:\\s\\a.ps1'"));
+            assert_eq!(
+                cmd,
+                r#"Start-Process cmd -Verb RunAs -ArgumentList '/d /s /k "cd /d "C:\s" && powershell -NoProfile -ExecutionPolicy Bypass -File "C:\s\a.ps1""'"#
+            );
         }
 
         #[test]
@@ -919,11 +1060,72 @@ mod tests {
             );
         }
 
+        /// 25-12: el nombre del archivo llegaba a ejecutarse.
+        #[test]
+        fn un_nombre_de_archivo_no_ejecuta_nada_en_ninguna_shell() {
+            let git_bash = LaunchContext {
+                transport: Some(Transport::Msys),
+                ..Default::default()
+            };
+            let line = |path: &str, script_type, kind, context: &LaunchContext| {
+                let entry = script("x", script_type, path);
+                build_launch_command(&entry, kind, false, "", context).unwrap()
+            };
+            let (bash, powershell) = (ShellKind::Bash, ShellKind::Powershell);
+            assert_eq!(
+                line(r"C:\s\a&calc.bat", ScriptType::Batch, bash, &git_bash),
+                r#"WTERMINAL_RUN='"C:\s\a&calc.bat"' cmd.exe //c %WTERMINAL_RUN%"#
+            );
+            assert_eq!(
+                line(r"C:\s\$(calc).vbs", ScriptType::Vbscript, bash, &git_bash),
+                r"wscript.exe 'C:\s\$(calc).vbs'"
+            );
+            assert_eq!(
+                line(
+                    r"C:\s\$(calc).bat",
+                    ScriptType::Batch,
+                    powershell,
+                    &native()
+                ),
+                r"& 'C:\s\$(calc).bat'"
+            );
+            assert_eq!(
+                line(
+                    r"C:\s\$(calc).py",
+                    ScriptType::Python,
+                    powershell,
+                    &native()
+                ),
+                r"python 'C:\s\$(calc).py'"
+            );
+            // PowerShell cierra también con las comillas tipográficas.
+            assert_eq!(
+                line(
+                    "C:\\s\\\u{201d};calc;\u{2019}.py",
+                    ScriptType::Python,
+                    powershell,
+                    &native()
+                ),
+                "python 'C:\\s\\\u{201d};calc;\u{2019}\u{2019}.py'"
+            );
+            // En una ruta de red, bash se comía una barra.
+            assert_eq!(
+                line(r"\\srv\c\a.vbs", ScriptType::Vbscript, bash, &git_bash),
+                r"wscript.exe '\\srv\c\a.vbs'"
+            );
+        }
+
         #[test]
         fn desde_una_shell_unix_un_bat_se_delega_a_cmd_exe() {
             let s = script("a.bat", ScriptType::Batch, "C:\\s\\a.bat");
             let cmd = build_launch_command(&s, ShellKind::Bash, false, "", &native()).unwrap();
             assert_eq!(cmd, "cmd.exe /c \"C:\\s\\a.bat\"");
+            let git_bash = LaunchContext {
+                transport: Some(Transport::Msys),
+                ..Default::default()
+            };
+            let cmd = build_launch_command(&s, ShellKind::Bash, false, "", &git_bash).unwrap();
+            assert_eq!(cmd, "cmd.exe //c \"C:\\s\\a.bat\"");
         }
 
         #[test]
@@ -1009,6 +1211,34 @@ mod tests {
         assert!(cmd.starts_with("bash '"), "{cmd}");
     }
 
+    /// 25-12: con WSL instalado, `bash` es el suyo y no encuentra `/c/…`.
+    #[cfg(windows)]
+    #[test]
+    fn con_wsl_instalado_un_bash_se_ejecuta_con_el_de_git() {
+        let context = LaunchContext {
+            git_bash: Some(r"C:\Program Files\Git\bin\bash.exe".into()),
+            ..native()
+        };
+        let mut entry = script("a.bash", ScriptType::Shell, r"C:\s\a.bash");
+        entry.interpreter = Some("bash".into());
+        let line = |entry: &ScriptEntry, kind, as_admin| {
+            build_launch_command(entry, kind, as_admin, "", &context).unwrap()
+        };
+        assert_eq!(
+            line(&entry, ShellKind::Cmd, false),
+            r#""C:\Program Files\Git\bin\bash.exe" "/c/s/a.bash""#
+        );
+        assert_eq!(
+            line(&entry, ShellKind::Powershell, false),
+            r#"& "C:\Program Files\Git\bin\bash.exe" "/c/s/a.bash""#
+        );
+        // En la consola de administrador, que es un cmd, el mismo.
+        assert!(line(&entry, ShellKind::Powershell, true)
+            .contains(r#"&& "C:\Program Files\Git\bin\bash.exe" "/c/s/a.bash""#));
+        entry.interpreter = Some("zsh".into());
+        assert_eq!(line(&entry, ShellKind::Cmd, false), r#"zsh "/c/s/a.bash""#);
+    }
+
     #[test]
     fn desde_cmd_un_sh_se_delega_al_interprete_con_ruta_msys() {
         let s = script("a.sh", ScriptType::Shell, "C:\\s\\a.sh");
@@ -1019,7 +1249,7 @@ mod tests {
     #[test]
     fn en_unix_la_elevacion_es_sudo() {
         let s = script("a.sh", ScriptType::Shell, "/home/ana/a.sh");
-        let cmd = build_launch_command(&s, ShellKind::Bash, true, "", &native()).unwrap();
+        let cmd = build_launch_command(&s, ShellKind::Bash, true, "", &lterminal()).unwrap();
         assert!(cmd.starts_with("sudo bash '"));
     }
 
@@ -1090,14 +1320,32 @@ mod tests {
 
     #[test]
     fn en_argumentlist_cada_argumento_va_por_separado() {
-        assert_eq!(ps_arg_list("uno dos"), ",'uno','dos'");
-        // Lo entrecomillado cuenta como un solo argumento, y las comillas no
-        // llegan a PowerShell.
+        let list = |args: &str| ps_arg_list(args, ShellKind::Powershell);
+        assert_eq!(list("uno dos"), ",'uno','dos'");
+        // Lo entrecomillado es un solo argumento y le llega así al programa:
+        // `Start-Process` no pone las comillas.
+        assert_eq!(list("\"con espacios\" otro"), ",'\"con espacios\"','otro'");
+        assert_eq!(list(r#""C:\mi carpeta\""#), r#",'"C:\mi carpeta\\"'"#);
+        assert_eq!(list(""), "");
+        // Dentro de `-Command "…"` no puede haber comillas dobles.
         assert_eq!(
-            ps_arg_list("\"con espacios\" otro"),
-            ",'con espacios','otro'"
+            ps_arg_list("\"con espacios\" otro", ShellKind::Cmd),
+            ",([char]34+'con espacios'+[char]34),'otro'"
         );
-        assert_eq!(ps_arg_list(""), "");
+    }
+
+    #[test]
+    fn un_texto_con_comillas_se_puede_escribir_dentro_de_otras() {
+        let cmd = |text: &str| ps_text(text, ShellKind::Cmd);
+        assert_eq!(cmd("sin comillas"), "'sin comillas'");
+        assert_eq!(cmd("\"a\""), "([char]34+'a'+[char]34)");
+        assert_eq!(cmd("a \"b\" c"), "('a '+[char]34+'b'+[char]34+' c')");
+        assert_eq!(
+            cmd("\"a \"b\"\""),
+            "([char]34+'a '+[char]34+'b'+[char]34+[char]34)"
+        );
+        assert_eq!(cmd("g++ \"b\""), "('g++ '+[char]34+'b'+[char]34)");
+        assert_eq!(ps_text("\"a\"", ShellKind::Powershell), "'\"a\"'");
     }
 
     // ---- Docker ----
@@ -1109,6 +1357,7 @@ mod tests {
             windows_host: None,
             host_root: Some("C:\\Users\\Ana".into()),
             container_root: Some("/workspace".into()),
+            git_bash: None,
         };
         for kind in [
             ScriptType::Powershell,
@@ -1130,6 +1379,7 @@ mod tests {
             windows_host: None,
             host_root: Some("C:\\Users\\Ana".into()),
             container_root: Some("/workspace".into()),
+            git_bash: None,
         };
         let s = script("a.sh", ScriptType::Shell, "C:\\Users\\Ana\\proyecto\\a.sh");
         let cmd = build_launch_command(&s, ShellKind::Bash, false, "", &context).unwrap();
@@ -1143,6 +1393,7 @@ mod tests {
             windows_host: None,
             host_root: Some("C:\\Users\\Ana".into()),
             container_root: Some("/workspace".into()),
+            git_bash: None,
         };
         assert_eq!(
             path_for_execution("C:\\Otra\\a.sh", &context),
@@ -1189,6 +1440,7 @@ mod tests {
             windows_host: None,
             host_root: Some("C:\\x".into()),
             container_root: Some("/workspace".into()),
+            git_bash: None,
         };
         let s = script("app.exe", ScriptType::Program, "C:\\x\\app.exe");
         assert_eq!(
@@ -1334,9 +1586,192 @@ mod tests {
         );
     }
 
+    // ---- Permisos de administrador ----
+
+    /// 26-12: con un espacio en la ruta, el programa elevado recibía dos
+    /// argumentos y no encontraba el archivo; un `.bat` con argumentos no
+    /// llegaba a ejecutarse y desde Git Bash se usaba `sudo`.
     #[test]
-    fn la_categoria_del_script_viaja_al_frontend() {
-        let s = script("a.rb", ScriptType::Ruby, "/a.rb");
-        assert_eq!(s.category, FileCategory::OtherScript);
+    fn como_administrador_todo_script_va_a_la_misma_consola_con_sus_comillas() {
+        let git_bash = LaunchContext {
+            transport: Some(Transport::Msys),
+            ..winslim()
+        };
+        for (script_type, name, line) in [
+            (
+                ScriptType::Powershell,
+                "a.ps1",
+                "powershell -NoProfile -ExecutionPolicy Bypass -File ",
+            ),
+            (ScriptType::Batch, "a.bat", "call "),
+            (ScriptType::Python, "a.py", ""),
+            (ScriptType::Node, "a.js", ""),
+            (ScriptType::Java, "a.jar", " -jar "),
+        ] {
+            let entry = script(name, script_type, &format!(r"C:\mis cosas\{name}"));
+            let run = |kind, context: &LaunchContext| {
+                build_launch_command(&entry, kind, true, r#""uno dos" tres"#, context).unwrap()
+            };
+            let from_powershell = run(ShellKind::Powershell, &winslim());
+            assert!(
+                from_powershell.starts_with(
+                    r#"Start-Process cmd -Verb RunAs -ArgumentList '/d /s /k "cd /d "C:\mis cosas" && "#
+                ),
+                "{from_powershell}"
+            );
+            let end = format!(r#"{line}"C:\mis cosas\{name}" "uno dos" tres"'"#);
+            assert!(from_powershell.ends_with(&end), "{from_powershell}");
+            // Desde otra shell, solo las dos comillas de `-Command "…"`.
+            for (kind, context) in [(ShellKind::Cmd, &winslim()), (ShellKind::Bash, &git_bash)] {
+                let from_other = run(kind, context);
+                assert!(
+                    from_other.starts_with("powershell -Command \"Start-Process cmd -Verb RunAs"),
+                    "{from_other}"
+                );
+                assert_eq!(from_other.matches('"').count(), 2, "{from_other}");
+                assert!(!from_other.contains("sudo"), "{from_other}");
+                assert!(!from_other.contains("/c/mis"), "{from_other}");
+            }
+        }
+    }
+
+    /// Desde una distro, lo de Windows lo ejecuta Windows y lo demás, ella.
+    #[test]
+    fn como_administrador_desde_wsl_cada_cosa_va_a_su_sistema() {
+        let wsl = LaunchContext {
+            transport: Some(Transport::Wsl),
+            ..winslim()
+        };
+        let line = |name: &str, script_type| {
+            let entry = script(name, script_type, &format!(r"C:\s\{name}"));
+            build_launch_command(&entry, ShellKind::Bash, true, "", &wsl).unwrap()
+        };
+        for (name, script_type) in [
+            ("a.ps1", ScriptType::Powershell),
+            ("a.bat", ScriptType::Batch),
+        ] {
+            let line = line(name, script_type);
+            assert!(
+                line.starts_with("powershell.exe -Command \"Start-Process cmd -Verb RunAs"),
+                "{line}"
+            );
+            assert!(line.contains(&format!(r"C:\s\{name}")), "{line}");
+        }
+        assert_eq!(
+            line("a.py", ScriptType::Python),
+            "sudo python3 '/mnt/c/s/a.py'"
+        );
+        assert_eq!(line("a.sh", ScriptType::Shell), "sudo bash '/mnt/c/s/a.sh'");
+    }
+
+    /// Los que abren su propia ventana no dejan una consola detrás.
+    #[test]
+    fn como_administrador_un_programa_o_un_vbs_se_abre_sin_consola() {
+        let line = |kind, script_type, name: &str| {
+            let entry = script(name, script_type, &format!(r"C:\mis cosas\{name}"));
+            build_launch_command(&entry, kind, true, r#""uno dos""#, &winslim()).unwrap()
+        };
+        assert_eq!(
+            line(ShellKind::Powershell, ScriptType::Vbscript, "a.vbs"),
+            r#"Start-Process wscript.exe -ArgumentList '"C:\mis cosas\a.vbs"','"uno dos"' -Verb RunAs"#
+        );
+        assert_eq!(
+            line(ShellKind::Powershell, ScriptType::Program, "a.exe"),
+            r#"Start-Process -FilePath 'C:\mis cosas\a.exe' -ArgumentList '"uno dos"' -Verb RunAs"#
+        );
+        let from_cmd = line(ShellKind::Cmd, ScriptType::Vbscript, "a.vbs");
+        assert!(
+            from_cmd.contains(r"([char]34+'C:\mis cosas\a.vbs'+[char]34)"),
+            "{from_cmd}"
+        );
+        assert_eq!(from_cmd.matches('"').count(), 2, "{from_cmd}");
+    }
+
+    #[test]
+    fn la_consola_de_administrador_recibe_la_ruta_de_lo_que_solo_encuentra_wterminal() {
+        let full = |line: &str| {
+            with_full_program(line, &|program| {
+                (program == "qemu").then(|| PathBuf::from(r"C:\Program Files\qemu\qemu.exe"))
+            })
+        };
+        assert_eq!(
+            full(r#"qemu -hda "C:\a b\x.qcow2""#),
+            r#""C:\Program Files\qemu\qemu.exe" -hda "C:\a b\x.qcow2""#
+        );
+        assert_eq!(
+            full("call qemu x"),
+            r#"call "C:\Program Files\qemu\qemu.exe" x"#
+        );
+        assert_eq!(full("qemu"), r#""C:\Program Files\qemu\qemu.exe""#);
+        for line in [
+            "python x.py",
+            r#""C:\a b\qemu" x"#,
+            r"C:\qemu x",
+            "",
+            "call ",
+        ] {
+            assert_eq!(full(line), line);
+        }
+    }
+
+    #[test]
+    fn una_carpeta_de_red_no_deja_sin_ejecutar_lo_elevado() {
+        let entry = script("a.ps1", ScriptType::Powershell, r"\\srv\datos\a.ps1");
+        let line =
+            build_launch_command(&entry, ShellKind::Powershell, true, "", &winslim()).unwrap();
+        assert!(
+            line.contains(r#""pushd "\\srv\datos" && powershell "#),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn una_orden_elevada_empieza_en_la_carpeta_del_archivo_y_deja_ver_el_resultado() {
+        let run = |kind, context: &LaunchContext| {
+            elevated(r#"julia "C:\a b\x.jl""#, r"C:\a b\x.jl", kind, context)
+        };
+        assert_eq!(
+            run(ShellKind::Powershell, &winslim()),
+            r#"Start-Process cmd -Verb RunAs -ArgumentList '/d /s /k "cd /d "C:\a b" && julia "C:\a b\x.jl""'"#
+        );
+        let cmd = run(ShellKind::Cmd, &winslim());
+        assert!(
+            cmd.starts_with("powershell -Command \"Start-Process cmd -Verb RunAs"),
+            "{cmd}"
+        );
+        assert_eq!(cmd.matches('"').count(), 2, "{cmd}");
+        assert_eq!(elevated_from(ShellKind::Bash, &winslim()).0, ShellKind::Cmd);
+
+        let wsl = LaunchContext {
+            transport: Some(Transport::Wsl),
+            ..winslim()
+        };
+        for context in [&wsl, &lterminal()] {
+            assert_eq!(elevated_from(ShellKind::Bash, context).0, ShellKind::Bash);
+            assert_eq!(
+                elevated("julia '/a b/x.jl'", "/a b/x.jl", ShellKind::Bash, context),
+                r"sudo sh -c 'julia '\''/a b/x.jl'\'''"
+            );
+        }
+    }
+
+    #[test]
+    fn como_administrador_desde_git_bash_no_se_ejecuta_nada_del_nombre() {
+        let git_bash = LaunchContext {
+            transport: Some(Transport::Msys),
+            ..winslim()
+        };
+        let line = |path: &str| {
+            let entry = script("a.vbs", ScriptType::Vbscript, path);
+            build_launch_command(&entry, ShellKind::Bash, true, "", &git_bash).unwrap()
+        };
+        assert!(line(r"C:\s\a.vbs").starts_with("powershell -Command \"Start-Process"));
+        for path in [r"C:\s\$(calc).vbs", r"\\srv\c\a.vbs", "C:\\s\\`calc`.vbs"] {
+            let line = line(path);
+            assert!(
+                line.starts_with("powershell -Command 'Start-Process"),
+                "{line}"
+            );
+        }
     }
 }

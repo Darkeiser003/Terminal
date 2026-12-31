@@ -48,6 +48,12 @@ export function parseExitCode(payload: string | undefined): number | null {
     return Number.isNaN(code) ? null : code;
 }
 
+/** La cortó el usuario con Ctrl+C: 130 en las shells y STATUS_CONTROL_C_EXIT en
+ *  un programa de Windows. No es un fallo por el que preguntar. */
+export function wasCancelled(code: number): boolean {
+    return code === 130 || code >>> 0 === 0xC000013A;
+}
+
 /** El código que deja cmd cuando la orden no existe. */
 export const CMD_NOT_FOUND_CODE = 9009;
 

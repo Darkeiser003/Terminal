@@ -25,7 +25,7 @@
 > que vio: así el E2E comprueba que la IA recibió el ancho VISIBLE de la
 > casilla y no la reserva interna de la terminal.
 
-*JavaScript (Node) · 163 líneas*
+*JavaScript (Node) · 166 líneas*
 
 ## Funciones
 

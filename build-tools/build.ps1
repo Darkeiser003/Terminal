@@ -165,9 +165,10 @@ function Invoke-StagedBuild {
     if ([string]::IsNullOrWhiteSpace($label)) { Write-Host 'Sin etiqueta no se lanza.'; return }
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'windows/build-stages.ps1', '-Label', $label.Trim())
     if (Confirm-MenuAction '¿Pasar antes la comprobación completa (check:local y cargo test)? Si falla, no compila') { $arguments += '-CheckFirst' }
+    if (Confirm-MenuAction '¿Saltar el ensayo de lo que hará GitHub al subir el commit?') { $arguments += '-NoGitHubSuite' }
     if (Confirm-MenuAction '¿Saltar WSL en las pruebas (equipo sin hipervisor)?') { $arguments += '-SkipWsl' }
     if (Confirm-MenuAction '¿Reanudarla sola si el equipo se reinicia a mitad?') { $arguments += @('-ResumeAfterReboot', '-InstallResumeAtLogon') }
-    $suites = Read-Host 'Suites tras compilar [focused,video,downloads,dependency-audit,installer]'
+    $suites = Read-Host 'Suites tras compilar [focused,video,downloads,dependency-catalog,installer]'
     if (-not [string]::IsNullOrWhiteSpace($suites)) { $arguments += @('-Suites', $suites.Trim()) }
     $arguments += Read-KeysDirArguments
     Invoke-MenuAction "Build larga por etapas $label" $script:PowerShellExe $arguments
@@ -187,7 +188,7 @@ function Invoke-TargetedTests {
     Invoke-MenuAction 'Ejecutando las pruebas dirigidas' 'node' $arguments
 }
 
-# Las que alguna vez fallaron, cinco veces cada una (suite «intermitentes»).
+# Las que fallan a ratos, tres veces cada una (suite «intermitentes»).
 function Invoke-IntermittentTests {
     $arguments = @('scripts/dev-test.mjs', '--suite', 'intermitentes')
     if ($script:OnWindows -and (Confirm-MenuAction '¿Saltar WSL en las pruebas?')) { $arguments += @('--env', 'E2E_SKIP_WSL=1') }
@@ -367,12 +368,14 @@ function Show-TestsMenu {
         Write-Host '  9. Pruebas dirigidas con la compilación rápida (las que elijas, N veces)'
         Write-Host ' 10. Repetir las que alguna vez fallaron (5 veces cada una)'
         Write-Host ' 11. Instalación real del catálogo (cambia el equipo)'
+        Write-Host ' 12. Suite GitHub: lo mismo que hará GitHub al subir el commit'
         Write-Host '  0. Volver'
         $choice = Read-MenuChoice 'Elige una opción'
         switch ($choice) {
             '9' { Invoke-TargetedTests }
             '10' { Invoke-IntermittentTests }
             '11' { Invoke-RealInstall }
+            '12' { Invoke-MenuAction 'Ensayando las comprobaciones de GitHub' 'node' @('scripts/package-scripts.mjs', 'run', 'ci:github') }
             '1' { Invoke-MenuAction 'Ejecutando validaciones locales' 'node' @('scripts/package-scripts.mjs', 'run', 'check:local') }
             '2' { Invoke-MenuAction 'Ejecutando validaciones completas' 'node' @('scripts/package-scripts.mjs', 'run', 'check') }
             '3' { Invoke-MenuAction 'Ejecutando pruebas Rust' 'cargo' @('test', '--manifest-path', 'src-tauri/Cargo.toml') }
@@ -381,7 +384,7 @@ function Show-TestsMenu {
                 else { Invoke-MenuAction 'Validando la aplicación ya empaquetada' 'bash' @('linux/validate-release.sh') }
             }
             '5' {
-                $defaultBinary = if ($script:OnWindows) { Join-Path $Root 'src-tauri\target\release\wterminal.exe' } else { Join-Path $Root ('src-tauri/target/release/l' + 'terminal') }
+                $defaultBinary = if ($script:OnWindows) { Join-Path $Root 'src-tauri\target\release\wterminal.exe' } else { Join-Path $Root 'src-tauri/target/release/lterminal' }
                 $binary = Read-Host "Ruta al ejecutable compilado [$defaultBinary]"
                 if ([string]::IsNullOrWhiteSpace($binary)) { $binary = $defaultBinary }
                 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
@@ -400,7 +403,7 @@ function Show-TestsMenu {
             }
             '7' { Invoke-MenuAction 'Abriendo el selector dinámico de scripts' 'node' @('scripts/package-scripts.mjs', 'menu') }
             '8' {
-                $defaultBinary = if ($script:OnWindows) { Join-Path $Root 'src-tauri\target\release\wterminal.exe' } else { Join-Path $Root ('src-tauri/target/release/l' + 'terminal') }
+                $defaultBinary = if ($script:OnWindows) { Join-Path $Root 'src-tauri\target\release\wterminal.exe' } else { Join-Path $Root 'src-tauri/target/release/lterminal' }
                 $binary = Read-Host "Ruta al ejecutable compilado [$defaultBinary]"
                 if ([string]::IsNullOrWhiteSpace($binary)) { $binary = $defaultBinary }
                 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
@@ -410,7 +413,11 @@ function Show-TestsMenu {
                     Invoke-MenuAction 'Suites disponibles' 'node' @('scripts/run-e2e-suite.mjs', '--list')
                     $suites = Read-Host 'Suites separadas por comas [focused]'
                     if ([string]::IsNullOrWhiteSpace($suites)) { $suites = 'focused' }
-                    Invoke-MenuAction 'Ejecutando las suites E2E estandarizadas' 'node' @('scripts/run-e2e-suite.mjs', '--binary', (Resolve-Path -LiteralPath $binary).Path, '--suite', $suites.Trim())
+                    $suiteArgs = @('scripts/run-e2e-suite.mjs', '--binary', (Resolve-Path -LiteralPath $binary).Path, '--suite', $suites.Trim())
+                    # La del instalador prueba el último compilado.
+                    $setup = Get-ChildItem (Join-Path $Root 'release') -Filter '*-setup.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+                    if ($suites -match '\binstaller\b' -and $setup) { $suiteArgs += @('--installer', $setup.FullName) }
+                    Invoke-MenuAction 'Ejecutando las suites E2E estandarizadas' 'node' $suiteArgs
                 }
             }
             '0' { return }
@@ -539,10 +546,10 @@ function Show-NativeBuildWizard {
     $types = if ($script:OnWindows) {
         @('Depuración: la más rápida, sin empaquetar (para probar a mano)',
           'Rápida: optimizada sin LTO, sin empaquetar',
-          'Portable: un solo .exe y la carpeta, sin instalador',
-          'Completa: portable, ZIP e instalador',
+          'Portable: la carpeta y su ZIP, sin instalador',
+          'Completa: ZIP portable e instalador',
           'Completa por etapas y reanudable (larga validada)',
-          'Completa + copia «Latest» (portable e instalador con Latest en el nombre)')
+          'Completa + copia «Latest» (ZIP e instalador con Latest en el nombre)')
     } else {
         @('Depuración: la más rápida, sin empaquetar (para probar a mano)',
           'Rápida: optimizada sin LTO, sin empaquetar',
@@ -580,9 +587,10 @@ function Show-NativeBuildWizard {
     # Completa por etapas (windows/build-stages.ps1).
     if ($type -eq 5) {
         $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'windows/build-stages.ps1', '-Label', $label)
-        $suites = Read-Default 'Paso 2 · Suites tras compilar' 'focused,video,downloads,dependency-audit,installer'
+        $suites = Read-Default 'Paso 2 · Suites tras compilar' 'focused,video,downloads,dependency-catalog,installer'
         $arguments += @('-Suites', $suites)
         if (Confirm-MenuAction '¿Comprobación completa antes (check:local y cargo test)? Si falla, no compila') { $arguments += '-CheckFirst' }
+        if (Confirm-MenuAction '¿Saltar el ensayo de lo que hará GitHub al subir el commit?') { $arguments += '-NoGitHubSuite' }
         if (Confirm-MenuAction '¿Saltar WSL en las pruebas?') { $arguments += '-SkipWsl' }
         if (Confirm-MenuAction '¿Reanudarla sola si el equipo se reinicia a mitad?') { $arguments += @('-ResumeAfterReboot', '-InstallResumeAtLogon') }
         $keys = Read-SigningChoice
@@ -598,10 +606,11 @@ function Show-NativeBuildWizard {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'windows/build.ps1', '-NoRun', '-NonInteractive')
     if ($type -eq 3) { $arguments += '-NoInstaller' }
     if ($type -eq 6) { $arguments += '-Latest' }
+    if (Confirm-MenuAction '¿Crear también el portable de un solo .exe? Defender lo bloquea recién descargado') { $arguments += '-SingleFile' }
     $tests = Read-Option 'Paso 2 · Pruebas' @(
         'Ninguna (sin comprobaciones ni pruebas ampliadas; lo más rápido)',
         'Básicas (comprobaciones y pruebas del builder)',
-        'Completas (todas las pruebas y el recorrido E2E de la carpeta y el portable)',
+        'Completas (todas las pruebas y el recorrido E2E de la carpeta)',
         'Completas + suites de release (vídeo, descargas, auditoría e instalador; horas)',
         'Reducida de release (lo mismo sin repetir; más corta)',
         'Elegir: compilar sin pruebas y luego pasar las suites o escenarios que digas'
@@ -618,6 +627,8 @@ function Show-NativeBuildWizard {
             $after = @('--suite', (Read-Default 'Suites separadas por comas' 'focused'))
         }
     }
+    if ($tests -in 4, 5) { if (Confirm-MenuAction '¿Saltar el ensayo de lo que hará GitHub al subir el commit?') { $arguments += '-NoGitHubSuite' } }
+    elseif (Confirm-MenuAction '¿Ensayar antes lo que hará GitHub al subir el commit?') { $arguments += '-GitHubSuite' }
     [void](Read-SkipWslArguments 'build')
     $keys = Read-SigningChoice
     if ($keys) { $arguments += @('-KeysDir', $keys) }
@@ -679,10 +690,10 @@ function Show-TestBuildMenu {
     $what = Read-Option 'Paso 2 · Qué pruebas' @(
         'Regresiones enfocadas (focused)',
         'Recorrido completo (full)',
-        'Las que alguna vez fallaron, 5 veces (intermitentes)',
-        'Pruebas nuevas en rodaje (nuevas)',
+        'Las que fallan a ratos, 3 veces (intermitentes)',
+        'Pruebas en rodaje (nuevas)',
         'Escenarios concretos, N veces',
-        'Todas las de release menos el instalador (focused, video, downloads, dependency-audit)',
+        'Todas las de release menos el instalador (focused, video, downloads, dependency-catalog)',
         'Instalador: instala, prueba lo instalado y desinstala',
         'Instalación real del catálogo (cambia el equipo)'
     ) 1
@@ -708,7 +719,7 @@ function Show-TestBuildMenu {
             Invoke-MenuAction 'Instalación real del catálogo' 'node' $arguments
         }
         default {
-            $suite = @('focused', 'full', 'intermitentes', 'nuevas', '', 'focused,video,downloads,dependency-audit')[$what - 1]
+            $suite = @('focused', 'full', 'intermitentes', 'nuevas', '', 'focused,video,downloads,dependency-catalog')[$what - 1]
             if ($skipWsl.Count -gt 0) { $env:E2E_SKIP_WSL = '1' }
             Invoke-MenuAction "Suites $suite sobre $binary" 'node' @('scripts/run-e2e-suite.mjs', '--binary', $binary, '--suite', $suite)
         }
@@ -737,8 +748,72 @@ function Show-SignMenu {
     Invoke-MenuAction 'Firmando la build' 'node' ($arguments + @('--keys-dir', $keys[1]))
 }
 
+# Informe de la versión de una build ya hecha (23-12, Romen: «una opción en el
+# script de buildeo, para generarlos de forma independiente»). Vale para las
+# builds por etapas (artifacts\build-stages\<etiqueta>) y para cualquier
+# pasada de suites (artifacts\release-validation\<carpeta>: windows/build.ps1,
+# «3. Probar una build ya compilada»…). Se pueden añadir pasadas posteriores
+# sobre el mismo ejecutable: sustituyen los escenarios que repiten y el
+# informe lo dice.
+function Get-ReportSources {
+    $sources = @()
+    $stages = Join-Path $Root 'artifacts\build-stages'
+    if (Test-Path -LiteralPath $stages) {
+        $sources += @(Get-ChildItem -LiteralPath $stages -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'estado.txt') } |
+            ForEach-Object { @{ Kind = 'etapas'; Label = $_.Name; Path = $_.FullName; When = $_.LastWriteTime } })
+    }
+    $validation = Join-Path $Root 'artifacts\release-validation'
+    if (Test-Path -LiteralPath $validation) {
+        $sources += @(Get-ChildItem -LiteralPath $validation -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '-build-' -and ((Test-Path -LiteralPath (Join-Path $_.FullName 'summary.json')) -or
+                @(Get-ChildItem -LiteralPath $_.FullName -Filter 'summary.json' -Recurse -Depth 1 -File -ErrorAction SilentlyContinue).Count -gt 0) } |
+            ForEach-Object { @{ Kind = 'suites'; Label = ($_.Name -replace '^WTerminal-', ''); Path = $_.FullName; When = $_.LastWriteTime } })
+    }
+    return @($sources | Sort-Object { $_.When } -Descending | Select-Object -First 15)
+}
+
+function Show-ReportMenu {
+    $action = Read-Option 'Qué hacer con el informe' @(
+        'Generarlo de una build ya hecha (recoge suites, capturas, vídeos y diagramas)',
+        'Rellenar lo que solo puede contar una persona (preguntas campo a campo)',
+        'Rehacer solo la página con lo rellenado',
+        'Llevarlo a release\ y volver a firmar SHA256SUMS (con todo rellenado)'
+    ) 1
+    if ($action -eq 1) {
+        $sources = Get-ReportSources
+        if ($sources.Count -eq 0) { Write-Host 'No hay builds con resultados en artifacts\build-stages ni en artifacts\release-validation.'; Pause-Menu; return }
+        $options = @($sources | ForEach-Object { "{0} · {1} ({2:dd/MM HH:mm})" -f $_.Label, $_.Kind, $_.When })
+        $source = $sources[(Read-Option 'Qué build' $options 1) - 1]
+        $label = Read-Default 'Etiqueta del informe' $source.Label
+        $arguments = @('scripts/build-report.mjs', '--label', $label)
+        if ($source.Kind -eq 'suites') { $arguments += @('--validation-dir', $source.Path) }
+        $later = Read-Host 'Pasadas posteriores sobre el mismo ejecutable (carpetas separadas por comas; Enter = ninguna)'
+        foreach ($dir in @($later -split ',' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })) {
+            $resolved = if ([IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $Root "artifacts\release-validation\$dir" }
+            if (-not (Test-Path -LiteralPath $resolved -PathType Container)) { Write-Host "No existe: $resolved"; Pause-Menu; return }
+            $arguments += @('--validation-dir', $resolved)
+        }
+        Invoke-MenuAction "Generando el informe $label" 'node' $arguments
+        return
+    }
+    $reports = Join-Path $Root 'artifacts\release-report'
+    $labels = @(if (Test-Path -LiteralPath $reports) { Get-ChildItem -LiteralPath $reports -Directory | Sort-Object LastWriteTime -Descending | ForEach-Object Name })
+    if ($labels.Count -eq 0) { Write-Host 'Aún no hay informes: genera uno antes (opción 1).'; Pause-Menu; return }
+    $label = $labels[(Read-Option 'Qué informe' $labels 1) - 1]
+    switch ($action) {
+        2 { Invoke-MenuAction "Rellenando el informe $label" 'node' @('scripts/report-fill.mjs', '--label', $label) }
+        3 { Invoke-MenuAction "Rehaciendo la página de $label" 'node' @('scripts/build-report.mjs', '--label', $label, '--solo-pagina') }
+        4 {
+            $keys = Read-KeysDirArguments
+            if ($keys.Count -lt 2) { Write-Host 'Sin claves no se firma.'; Pause-Menu; return }
+            Invoke-MenuAction "Informe $label a release\" 'node' @('scripts/build-report.mjs', '--label', $label, '--release', '--keys-dir', $keys[1])
+        }
+    }
+}
+
 # ¿La release de release\ corresponde al código actual? Si hay archivos de la
-# app más nuevos que su manifiesto, se avisa al abrir el menú: así no se prueba
+# app más nuevos que su primer paquete, se avisa al abrir el menú: así no se prueba
 # ni se publica un binario anterior a los últimos cambios sin darse cuenta.
 function Show-ReleaseFreshness {
     $manifest = Join-Path $Root 'release\SHA256SUMS.txt'
@@ -746,7 +821,8 @@ function Show-ReleaseFreshness {
         Write-Host 'Aún no hay una release en release\: «2. Compilar» la genera.' -ForegroundColor DarkGray
         return
     }
-    $builtAt = (Get-Item -LiteralPath $manifest).LastWriteTime
+    # El manifiesto no vale: se vuelve a firmar horas después, con el informe.
+    $builtAt = (Get-ChildItem -LiteralPath (Split-Path $manifest -Parent) -File | Sort-Object LastWriteTime | Select-Object -First 1).LastWriteTime
     $sources = @('src', 'src-tauri\src', 'src-tauri\windows', 'src-tauri\locales', 'src-tauri\crates') |
         ForEach-Object { Join-Path $Root $_ } | Where-Object { Test-Path -LiteralPath $_ }
     $files = @(Get-ChildItem -LiteralPath $sources -Recurse -File -ErrorAction SilentlyContinue |
@@ -775,6 +851,7 @@ while ($true) {
     Write-Host '  6. Desarrollo y preview'
     Write-Host '  7. Limpiar cachés y builds temporales'
     Write-Host '  8. Todas las opciones de compilar de antes'
+    Write-Host '  9. Informe de la versión de una build ya hecha (generar, rellenar, firmar)'
     Write-Host '  0. Salir'
     $choice = Read-MenuChoice 'Elige una opción'
     if ($choice -eq '0') { break }
@@ -787,6 +864,7 @@ while ($true) {
         '6' { Show-DevelopmentMenu }
         '7' { Show-CleanMenu }
         '8' { Show-BuildMenu }
+        '9' { Show-ReportMenu }
         default { Write-Host 'Opción no válida.' }
     }
 }

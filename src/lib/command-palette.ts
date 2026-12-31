@@ -9,10 +9,10 @@
 // entrada, así que el interceptor de `:` y la resincronización con ConPTY son
 // los de una orden escrita a mano.
 //
-// El módulo es puro (solo importa tipos) para poder probarlo en Node con
+// El módulo es puro (solo importa tipos y la lista de atajos) para poder probarlo en Node con
 // `scripts/test-frontend-logic.mjs`.
 
-import type { ShortcutPreferenceKey } from './shortcuts';
+import { SHORTCUT_DEFINITIONS, type ShortcutPreferenceKey } from './shortcuts';
 import type { Environment, LToolsAction, Preferences } from './types';
 
 export type PaletteGroupId =
@@ -65,6 +65,7 @@ export type PaletteAppAction =
     | 'uiScaleDown'
     | 'uiScaleReset'
     | 'closeTab'
+    | 'reopenTab'
     | 'terminalFontUp'
     | 'terminalFontDown'
     | 'terminalFontReset'
@@ -81,6 +82,8 @@ export type PaletteAction =
     /** `app.createTab(envId)`, el mismo que `:repl` y los favoritos ★. */
     | { kind: 'newTabIn'; envId: string }
     | { kind: 'theme'; themeId: string }
+    | { kind: 'skin'; skinId: string }
+    | { kind: 'skinStyle'; style: string }
     | { kind: 'font'; fontId: string }
     | { kind: 'language'; languageId: string }
     /** Se teclea en la terminal activa y lo resuelve su interceptor de `:`. */
@@ -132,6 +135,10 @@ export interface PaletteContext {
     tabCount: number;
     paneCount: number;
     themes: ReadonlyArray<{ id: string; label: string }>;
+    /** Los temas instalables, con el nombre ya traducido. */
+    skins: ReadonlyArray<{ id: string; label: string }>;
+    /** Los estilos del que está puesto. */
+    skinStyles: ReadonlyArray<{ id: string; label: string }>;
     fonts: ReadonlyArray<{ id: string; label: string }>;
     languages: ReadonlyArray<{ id: string; label: string }>;
     /** Solo las fijadas en la Biblioteca y solo si LTools está activado. */
@@ -180,6 +187,7 @@ export const PALETTE_APP_ACTIONS: ReadonlyArray<AppActionDefinition> = [
     { action: 'toggleTerminalOnly', group: 'terminal', labelKey: 'palette.action.toggleTerminalOnly', fallback: 'Alternar el modo de terminal limpia', shortcut: 'shortcutToggleTerminalOnly', keywords: ['clean', 'fullscreen', 'terminal-only'] },
     { action: 'newTab', group: 'tabs', labelKey: 'palette.action.newTab', fallback: 'Nueva pestaña', shortcut: 'shortcutNewTab', keywords: ['tab', 'new'] },
     { action: 'closeTab', group: 'tabs', labelKey: 'palette.action.closeTab', fallback: 'Cerrar la pestaña', shortcut: 'shortcutCloseTab', keywords: ['tab', 'close'] },
+    { action: 'reopenTab', group: 'tabs', labelKey: 'palette.action.reopenTab', fallback: 'Volver a abrir la última pestaña cerrada', shortcut: 'shortcutReopenTab', keywords: ['tab', 'reopen', 'undo', 'restore'] },
     { action: 'renameTab', group: 'tabs', labelKey: 'palette.action.renameTab', fallback: 'Renombrar la pestaña', shortcut: 'shortcutRenameTab', keywords: ['tab', 'rename', 'title'] },
     { action: 'watchRunningTabs', group: 'tabs', labelKey: 'palette.action.watchRunningTabs', fallback: 'Ver juntas las órdenes en marcha', keywords: ['busy', 'running', 'watch', 'ocupadas', 'marcha', 'vigilar'] },
     { action: 'cyclePanes', group: 'tabs', labelKey: 'palette.action.cyclePanes', fallback: 'Dividir: añadir una terminal a la vista', shortcut: 'shortcutCyclePanes', command: ':panes cycle', keywords: ['split', 'panes', ':layout', ':grid'] },
@@ -187,6 +195,15 @@ export const PALETTE_APP_ACTIONS: ReadonlyArray<AppActionDefinition> = [
     { action: 'previousTab', group: 'tabs', labelKey: 'palette.action.previousTab', fallback: 'Pestaña anterior', shortcut: 'shortcutPreviousTab', keywords: ['tab', 'previous'] },
     { action: 'refreshEnvironments', group: 'environments', labelKey: 'palette.action.refreshEnvironments', fallback: 'Volver a detectar entornos', shortcut: 'shortcutRefreshEnvironments', command: ':reload', keywords: ['reload', 'refresh', 'detect'] },
 ];
+
+/** Los atajos de Ajustes con los mismos grupos que la paleta. Los que no son
+ *  una acción de ella van con las pestañas (el foco entre casillas, ir a una). */
+export const SHORTCUT_GROUPS = PALETTE_GROUPS.map((group) => ({
+    ...group,
+    shortcuts: SHORTCUT_DEFINITIONS.filter(({ key }) => group.id === (key === 'shortcutCommandPalette'
+        ? 'panels'
+        : PALETTE_APP_ACTIONS.find((action) => action.shortcut === key)?.group ?? 'tabs')),
+})).filter((group) => group.shortcuts.length > 0);
 
 /** Comandos `:` que solo informan dentro de la terminal (o cambian algo
  *  escribiendo su confirmación allí). Los que equivalen a una acción de la
@@ -197,7 +214,8 @@ export const PALETTE_INTERNAL_COMMANDS: ReadonlyArray<{ line: string; descriptio
     { line: ':alias', descriptionKey: 'palette.internal.alias', fallback: 'Alias disponibles en esta shell' },
     { line: ':shell list', descriptionKey: 'palette.internal.shellList', fallback: 'Lista las shells y entornos detectados' },
     { line: ':shell current', descriptionKey: 'palette.internal.shellCurrent', fallback: 'Muestra la shell de esta pestaña' },
-    { line: ':theme list', descriptionKey: 'palette.internal.themeList', fallback: 'Lista los temas' },
+    { line: ':style list', descriptionKey: 'palette.internal.themeList', fallback: 'Lista los temas' },
+    { line: ':theme list', descriptionKey: 'palette.internal.skinList', fallback: 'Lista los temas instalables' },
     { line: ':font list', descriptionKey: 'palette.internal.fontList', fallback: 'Lista las fuentes de terminal' },
     { line: ':language list', descriptionKey: 'palette.internal.languageList', fallback: 'Lista los idiomas' },
     { line: ':terminal list', descriptionKey: 'palette.internal.terminalList', fallback: 'Parámetros actuales de la terminal' },
@@ -254,6 +272,8 @@ export function environmentGroupLabel(group: string, t: Translate): string {
     if (group === 'Inteligencia artificial') return t('group.ai', 'Inteligencia artificial');
     if (group.startsWith('WSL')) return t('group.wsl', 'WSL · distribuciones Linux');
     if (group.startsWith('Docker')) return t('group.docker', 'Docker · contenedores e imágenes');
+    if (group === 'Contenedores y Kubernetes') return t('group.containers', 'Contenedores');
+    if (group.startsWith('Shells elevadas')) return group.replace('Shells elevadas', t('group.elevated', 'Shells elevadas'));
     if (group.startsWith('Android')) return t('group.android', 'Android · dispositivos ADB');
     return group;
 }
@@ -327,7 +347,7 @@ export function buildPaletteEntries(context: PaletteContext): PaletteEntry[] {
         const visibility = PANEL_VISIBILITY[definition.action];
         let disabledReason = '';
         if (visibility && preferences?.[visibility] === false) {
-            disabledReason = t('palette.disabled.hiddenPanel', 'Está oculto en Ajustes › Comportamiento.');
+            disabledReason = t('palette.disabled.hiddenPanel', 'Está oculto en Ajustes › Personalización.');
         } else if (NEEDS_TAB.has(definition.action) && !context.hasActiveTab) {
             disabledReason = noTab;
         } else if (NEEDS_SHELL.has(definition.action) && context.activeIsRepl) {
@@ -404,11 +424,33 @@ export function buildPaletteEntries(context: PaletteContext): PaletteEntry[] {
         entries.push(entry({
             id: `theme:${theme.id}`,
             group: 'appearance',
-            label: fill(t('palette.action.theme', 'Tema: {name}'), { name: theme.label }),
-            command: `:theme ${theme.id}`,
-            keywords: ['theme', theme.id, groupLabel('appearance')],
+            label: fill(t('palette.action.theme', 'Estilo: {name}'), { name: theme.label }),
+            command: `:style ${theme.id}`,
+            keywords: ['style', 'color', theme.id, groupLabel('appearance')],
             action: { kind: 'theme', themeId: theme.id },
             current: theme.id === themeId,
+        }));
+    }
+    for (const skin of [{ id: '', label: t('settings.skinNone', 'Ninguno') }, ...context.skins]) {
+        entries.push(entry({
+            id: `skin:${skin.id || 'default'}`,
+            group: 'appearance',
+            label: fill(t('palette.action.skin', 'Tema: {name}'), { name: skin.label }),
+            command: `:theme ${skin.id || 'default'}`,
+            keywords: ['theme', 'layout', skin.id, groupLabel('appearance')],
+            action: { kind: 'skin', skinId: skin.id },
+            current: skin.id === (preferences?.skinId ?? ''),
+        }));
+    }
+    for (const style of context.skinStyles) {
+        entries.push(entry({
+            id: `skin-style:${style.id || 'original'}`,
+            group: 'appearance',
+            label: fill(t('palette.action.skinStyle', 'Estilo del tema: {name}'), { name: style.label }),
+            command: `:theme style ${style.id || 'original'}`,
+            keywords: ['theme', 'style', style.id, groupLabel('appearance')],
+            action: { kind: 'skinStyle', style: style.id },
+            current: style.id === (preferences?.skinStyle ?? ''),
         }));
     }
     for (const font of context.fonts) {

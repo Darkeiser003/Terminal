@@ -4,4 +4,4 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Comprueba módulos, recursos y adaptadores de plataforma.
 
-*JavaScript (Node) · 69 líneas · lo ejecuta `npm run check:architecture`*
+*JavaScript (Node) · 77 líneas · lo ejecuta `npm run check:architecture`*

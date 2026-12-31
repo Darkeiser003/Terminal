@@ -422,7 +422,10 @@ pub fn candidates() -> Result<Vec<AdoptItem>, String> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| id.clone());
-            let destination = programs_dir.join(&leaf);
+            let destination = match &program.store_path {
+                Some(path) => programs_dir.join(path),
+                None => programs_dir.join(&leaf),
+            };
             let mut item = AdoptItem {
                 id: id.clone(),
                 label: program.name.clone(),
@@ -456,8 +459,13 @@ pub fn candidates() -> Result<Vec<AdoptItem>, String> {
                 );
             } else if destination.exists() {
                 item.state = State::Blocked;
+                let shown = program
+                    .store_path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| leaf.clone());
                 item.reason = Some(format!(
-                    "Ya hay una carpeta «{leaf}» en la carpeta de programas."
+                    "Ya hay una carpeta «{shown}» en la carpeta de programas."
                 ));
             }
             apply_progress(&mut item, &progress);
@@ -598,6 +606,41 @@ struct Program {
     location: PathBuf,
     msi: bool,
     needs_admin: bool,
+    /// Dónde va dentro de la carpeta de programas, si no es su nombre de
+    /// carpeta (GHCup: `Haskell.GHCup\ghcup`, como lo instala la acción).
+    store_path: Option<PathBuf>,
+}
+
+/// GHCup no se registra en «Aplicaciones instaladas»: vive en
+/// `<GHCUP_INSTALL_BASE_PREFIX>\ghcup` (de fábrica `C:\ghcup`) y su Cabal en
+/// `CABAL_DIR` (`C:\cabal`). 21-12, Romen: «automatízalo» — que «Traer lo ya
+/// instalado» los lleve a `programas\Haskell.GHCup\{ghcup,cabal}`, el mismo
+/// sitio en el que la acción de GHCup instala desde el 20-12. Las uniones
+/// dejan válidos el PATH (`C:\ghcup\bin`, `C:\cabal\bin`) y las variables.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ghcup_folders(
+    base_prefix: Option<PathBuf>,
+    cabal_dir: Option<PathBuf>,
+    system_drive: &Path,
+) -> Vec<(String, PathBuf, PathBuf)> {
+    let base = base_prefix
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| system_drive.to_path_buf());
+    let cabal = cabal_dir
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| system_drive.join("cabal"));
+    vec![
+        (
+            "GHCup (Haskell)".to_string(),
+            base.join("ghcup"),
+            Path::new("Haskell.GHCup").join("ghcup"),
+        ),
+        (
+            "Cabal (GHCup)".to_string(),
+            cabal,
+            Path::new("Haskell.GHCup").join("cabal"),
+        ),
+    ]
 }
 
 /// Programas de «Aplicaciones instaladas» con su carpeta en Program Files o
@@ -661,6 +704,26 @@ fn installed_programs() -> Vec<Program> {
                 location,
                 msi: msi == 1,
                 needs_admin: in_program_files,
+                store_path: None,
+            });
+        }
+    }
+    let system_drive = PathBuf::from(format!(
+        "{}\\",
+        std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())
+    ));
+    for (name, location, store_path) in ghcup_folders(
+        std::env::var_os("GHCUP_INSTALL_BASE_PREFIX").map(PathBuf::from),
+        std::env::var_os("CABAL_DIR").map(PathBuf::from),
+        &system_drive,
+    ) {
+        if location.is_dir() && seen.insert(location.to_string_lossy().to_lowercase()) {
+            programs.push(Program {
+                name,
+                location,
+                msi: false,
+                needs_admin: false,
+                store_path: Some(store_path),
             });
         }
     }
@@ -850,9 +913,19 @@ fn copy_link(link: &Path, target: &Path, source: &Path, destination: &Path) -> R
     let pointed = plain_path(
         std::fs::read_link(link).map_err(|error| format!("{}: {error}", link.display()))?,
     );
-    let pointed = match pointed.strip_prefix(source) {
-        Ok(rest) if pointed.is_absolute() => destination.join(rest),
-        _ => pointed,
+    let pointed = if pointed.is_absolute() {
+        // Windows guarda el destino con otras mayúsculas o con el nombre largo
+        // de una ruta corta (`RUNNER~1`): se comparan las rutas resueltas.
+        let real = toolchain_store::resolved(&pointed);
+        match pointed
+            .strip_prefix(source)
+            .or_else(|_| real.strip_prefix(toolchain_store::resolved(source)))
+        {
+            Ok(rest) => destination.join(rest),
+            Err(_) => pointed,
+        }
+    } else {
+        pointed
     };
     create_link(link, &pointed, target)
         .map_err(|error| format!("No se pudo crear el enlace {}: {error}", target.display()))
@@ -1049,6 +1122,7 @@ fn run_program_script(body: &str, elevated: bool) -> Result<(), String> {
     );
     let script = dir.join(format!("wterminal-store-{stamp}.ps1"));
     let result = dir.join(format!("wterminal-store-{stamp}.txt"));
+    let body = crate::packages::actions::command_in(&crate::i18n::active_language(), body);
     let full = format!(
         "$ErrorActionPreference = 'Stop'\r\n$wtResult = {}\r\ntry {{\r\n{body}\r\nSet-Content -LiteralPath $wtResult -Value 'ok' -Encoding UTF8\r\n}} catch {{ Set-Content -LiteralPath $wtResult -Value ('error: ' + $_.Exception.Message) -Encoding UTF8 }}\r\n",
         ps_quote(&result.to_string_lossy())
@@ -1100,6 +1174,15 @@ fn run_program_script(body: &str, elevated: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 fn run_program_script(_body: &str, _elevated: bool) -> Result<(), String> {
     Err("Solo en Windows.".to_string())
+}
+
+/// Qué copia robocopy de un programa: con las ACL solo si se eleva.
+fn robocopy_copy_flags(elevated: bool) -> &'static str {
+    if elevated {
+        "/COPY:DATS /DCOPY:DAT"
+    } else {
+        "/COPY:DAT /DCOPY:DAT"
+    }
 }
 
 fn backup_path(source: &Path) -> PathBuf {
@@ -1156,7 +1239,12 @@ fn adopt_program(item: &AdoptItem) -> Result<(), String> {
     // Todo lo que va después de robocopy, dentro del try: si algo falla (un
     // código >= 8, una DLL cargada en el Explorador que impide renombrar, la
     // unión), el original recupera su nombre y la copia se borra, para poder
-    // volver a intentarlo. /COPY:DATS lleva también las ACL.
+    // volver a intentarlo. /COPY:DATS lleva también las ACL, pero solo con
+    // permisos de administrador: sin ellos robocopy no puede escribirlas
+    // («ERROR 5 … Copiando seguridad NTFS», 21-12 con C:\ghcup y C:\cabal),
+    // se salta cada carpeta y aun así termina con 0. Sin elevar se copia sin
+    // ACL y la copia hereda las de la carpeta de programas, que es del usuario.
+    let copy_flags = robocopy_copy_flags(item.needs_admin);
     let body = format!(
         "$src = {src}; $dst = {dst}; $old = {old}\r\n\
          if (Test-Path -LiteralPath $dst) {{ throw ('Ya existe ' + $dst + ': otro programa va al mismo sitio.') }}\r\n\
@@ -1164,7 +1252,7 @@ fn adopt_program(item: &AdoptItem) -> Result<(), String> {
          if ($busy.Count -gt 0) {{ throw ('Está abierto (' + (($busy | Select-Object -ExpandProperty ProcessName -Unique) -join ', ') + '): ciérralo y vuelve a intentarlo.') }}\r\n\
          $renamed = $false\r\n\
          try {{\r\n\
-         robocopy $src $dst /E /COPY:DATS /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n\
+         robocopy $src $dst /E {copy_flags} /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n\
          $code = $LASTEXITCODE\r\n\
          if ($code -ge 8) {{ throw ('robocopy terminó con el código ' + $code) }}\r\n\
          $a = @(Get-ChildItem -LiteralPath $src -Recurse -File -Force -ErrorAction SilentlyContinue).Count\r\n\
@@ -1320,7 +1408,7 @@ pub struct StoreExport {
     pub installed: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MissingAction {
     pub id: String,
@@ -1411,19 +1499,7 @@ pub fn import_plan(
             patch.insert(key.into(), (*enabled).into());
         }
     }
-    let mut missing = Vec::new();
-    let mut unknown = Vec::new();
-    for id in &export.installed {
-        match actions.iter().find(|action| &action.id == id) {
-            Some(action) if action.installed != Some(true) => missing.push(MissingAction {
-                id: action.id.clone(),
-                label: action.label.clone(),
-            }),
-            Some(_) => {}
-            None if probed.iter().any(|known| known == id) => {}
-            None => unknown.push(id.clone()),
-        }
-    }
+    let (missing, unknown) = missing_actions(&export.installed, actions, probed);
     Ok((
         serde_json::Value::Object(patch),
         StoreImportResult {
@@ -1433,6 +1509,37 @@ pub fn import_plan(
             unknown,
         },
     ))
+}
+
+/// De `installed` (ids de acciones «Instalar» de otro equipo), las que aquí
+/// faltan, con su nombre, y las que este catálogo no conoce. Lo usan la lista
+/// de la carpeta propia y la parte «Programas» de un perfil (20-12).
+pub fn missing_actions(
+    installed: &[String],
+    actions: &[crate::install_actions::InstallAction],
+    probed: &[String],
+) -> (Vec<MissingAction>, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut unknown = Vec::new();
+    for id in installed {
+        match actions.iter().find(|action| &action.id == id) {
+            Some(action) if action.installed != Some(true) => missing.push(action),
+            Some(_) => {}
+            None if probed.iter().any(|known| known == id) => {}
+            None => unknown.push(id.clone()),
+        }
+    }
+    // Los lenguajes antes que lo que se instala con ellos.
+    missing.sort_by_key(|action| action.requires_cmd.is_some());
+    let language = crate::i18n::active_language();
+    let missing = missing
+        .into_iter()
+        .map(|action| MissingAction {
+            id: action.id.clone(),
+            label: action.name(&language),
+        })
+        .collect();
+    (missing, unknown)
 }
 
 /// Guarda solo las claves del parche, validadas igual que desde Ajustes (lo
@@ -1579,6 +1686,36 @@ fn import_from(state: &crate::state::AppState, path: &str) -> StoreImportResult 
 mod tests {
     use super::*;
 
+    /// 21-12: sin elevar, robocopy no puede escribir las ACL (ERROR 5) y
+    /// terminaba con 0 sin copiar nada; solo se piden elevando.
+    #[test]
+    fn las_acl_de_un_programa_solo_se_copian_elevando() {
+        assert!(robocopy_copy_flags(true).contains("/COPY:DATS"));
+        assert!(!robocopy_copy_flags(false).contains('S'));
+    }
+
+    /// 21-12: GHCup y su Cabal, de fábrica en la raíz del disco, van a
+    /// `Haskell.GHCup\ghcup` y `Haskell.GHCup\cabal`; con sus variables, de donde digan.
+    #[test]
+    fn ghcup_y_cabal_se_buscan_donde_dicen_sus_variables() {
+        let drive = Path::new("C:\\");
+        let fabrica = ghcup_folders(None, None, drive);
+        assert_eq!(fabrica[0].1, drive.join("ghcup"));
+        assert_eq!(fabrica[0].2, Path::new("Haskell.GHCup").join("ghcup"));
+        assert_eq!(fabrica[1].1, drive.join("cabal"));
+        assert_eq!(fabrica[1].2, Path::new("Haskell.GHCup").join("cabal"));
+        let propias = ghcup_folders(
+            Some(PathBuf::from("D:\\dev")),
+            Some(PathBuf::from("D:\\dev\\cabal-store")),
+            drive,
+        );
+        assert_eq!(propias[0].1, PathBuf::from("D:\\dev").join("ghcup"));
+        assert_eq!(propias[1].1, PathBuf::from("D:\\dev\\cabal-store"));
+        // Una variable vacía cuenta como no puesta.
+        let vacias = ghcup_folders(Some(PathBuf::new()), Some(PathBuf::new()), drive);
+        assert_eq!(vacias[0].1, drive.join("ghcup"));
+    }
+
     #[test]
     fn copiar_mezcla_sin_pisar_y_comprueba_cada_archivo() {
         let dir = tempfile::tempdir().unwrap();
@@ -1645,6 +1782,17 @@ mod tests {
             pointed.display()
         );
         verify_copy(&source, &destination, true).unwrap();
+        // Lo mismo si la ruta del original llega escrita de otra forma (en
+        // GitHub, `C:\Users\RUNNER~1\…`): apuntaba a la carpeta de origen.
+        let shouted = PathBuf::from(source.to_string_lossy().to_uppercase());
+        let second = dir.path().join("destino-2");
+        copy_tree(&shouted, &second, &mut |_| {}).unwrap();
+        let pointed = plain_path(std::fs::read_link(second.join("enlace")).unwrap());
+        assert!(
+            toolchain_store::paths_overlap(&pointed, &second.join("real")),
+            "{}",
+            pointed.display()
+        );
         // Una unión que falta en la copia se echa en falta.
         std::process::Command::new("cmd")
             .args(["/c", "rmdir", &copied.to_string_lossy()])
@@ -1771,5 +1919,22 @@ mod tests {
         assert_eq!(result.missing[0].id, "winget-go");
         assert_eq!(result.unknown, vec!["pkg-solo-linux".to_string()]);
         assert!(import_plan("{\"format\":\"otro\"}", &actions, &probed).is_err());
+    }
+
+    /// El instalador deja elegir a la vez un lenguaje y lo que se instala con
+    /// él, y su lista sigue el orden de la página, no el de las dependencias.
+    #[test]
+    fn los_lenguajes_van_antes_que_lo_que_se_instala_con_ellos() {
+        let mut framework = accion("framework-django", None, None);
+        framework.requires_cmd = Some("python".to_string());
+        let actions = [
+            framework,
+            accion("winget-python", None, None),
+            accion("winget-go", None, None),
+        ];
+        let chosen = actions.each_ref().map(|action| action.id.clone());
+        let (missing, _) = missing_actions(&chosen, &actions, &[]);
+        let ids: Vec<_> = missing.iter().map(|action| action.id.as_str()).collect();
+        assert_eq!(ids, ["winget-python", "winget-go", "framework-django"]);
     }
 }

@@ -36,6 +36,7 @@
           "Hindi"
         ],
         "customLanguageFiles": {
+          "German": "windows/installer/German.nsh",
           "Polish": "windows/installer/Polish.nsh",
           "Romanian": "windows/installer/Romanian.nsh",
           "Hindi": "windows/installer/Hindi.nsh"

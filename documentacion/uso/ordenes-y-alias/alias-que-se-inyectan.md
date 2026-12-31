@@ -9,7 +9,7 @@ Se inyectan al crear una pestaña, solo en shells reales.
 | Alias | Qué hace |
 |---|---|
 | `edit`, `ip`, `ll`, `ls`, `pwd` | Vocabulario común a todas las shells reales. El nombre y la intención son iguales; cambia únicamente el comando nativo que hay detrás. |
-| `clear`, `cls` | Limpieza real de pantalla e historial; por defecto vuelve a mostrar el fastfetch esencial. Se puede desactivar en Ajustes (`Reimprimir fastfetch al ejecutar clear`). En cmd es una macro de `doskey` con sus órdenes unidas con `&` (escrito `^&` en el `.cmd`, `&` en el archivo de macros): con `$T` cmd pintaba un prompt entre cada orden y se veían un instante antes del banner. |
+| `clear`, `cls` | Limpieza real de pantalla e historial; por defecto vuelve a mostrar el fastfetch esencial. Se puede desactivar en Ajustes (`Reimprimir fastfetch al ejecutar clear`). En cmd es una macro de `doskey` con sus órdenes unidas con `&` (escrito `^&` en el `.cmd`, `&` en el archivo de macros): con `$T` cmd pintaba un prompt entre cada orden y se veían un instante antes del banner. Lo que va detrás en la misma línea (`cls & dir` en cmd, `cls; dir` en PowerShell) se ejecuta. |
 | `sysinfo` | Reimprime el banner del sistema. |
 | `ayuda` | Ayuda explicada: qué hace cada alias, qué gestor los atiende y qué scripts se han registrado. Se lee de un archivo generado por sesión, así que ocupa varias líneas y va traducida. |
 | `nsudo` | Solo si el ejecutable existe en la máquina. |

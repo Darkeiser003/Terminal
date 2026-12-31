@@ -7,7 +7,7 @@
 //   los atajos más útiles.
 // - La avanzada (04-12, Romen: «un tutorial avanzado, opcional, que explique
 //   con mucho más detalle comandos, usos, ajustes, apps») se abre desde el
-//   último paso de la básica, Ajustes › General o la paleta. Enseña las
+//   último paso de la básica, Ajustes › Aplicación o la paleta. Enseña las
 //   órdenes internas para copiarlas y ofrece abrir cada herramienta.
 //
 // Los textos llevan los atajos como `{shortcutNewTab}`: se rellenan con los
@@ -16,11 +16,15 @@
 
 export type GuideKind = 'basic' | 'advanced';
 
+import type { SettingsTabId } from './settings-tabs';
+
 /** Panel que abre el botón de un paso (`winslim:open-panel`). */
 export interface StepAction {
     panel: 'deps' | 'scripts' | 'projects' | 'settings';
     /** Pestaña de Ajustes, si el panel es `settings`. */
-    section?: 'appearance' | 'terminal' | 'ai' | 'behavior' | 'shortcuts' | 'system' | 'programs';
+    section?: SettingsTabId;
+    /** Apartado de esa pestaña (su `data-testid`). */
+    heading?: string;
     labelKey: string;
     label: string;
 }
@@ -42,7 +46,13 @@ export const FIRST_STEPS: readonly FirstStep[] = [
     {
         id: 'welcome',
         title: 'Bienvenido a WTerminal',
-        text: 'Unos pasos rápidos para ubicarte. Intro o → avanzan, ← vuelve y Esc los salta. Puedes volver a verlos cuando quieras desde Ajustes › General o la paleta de comandos, y al final hay una guía avanzada con todo en detalle.',
+        text: 'Unos pasos rápidos para ubicarte. Intro o → avanzan, ← vuelve y Esc los salta. Puedes volver a verlos cuando quieras desde Ajustes › Aplicación o la paleta de comandos, y al final hay una guía avanzada con todo en detalle.',
+    },
+    // Solo en una copia sin instalar que aún no lo ha preguntado (`windowsChoices`).
+    {
+        id: 'windows',
+        title: 'WTerminal y Windows',
+        text: 'Esta copia no se ha instalado y todavía no ha cambiado nada en Windows. Deja marcado lo que quieras activar. Si saltas la guía, no se cambia nada; todo está también en Ajustes › Integración.',
     },
     {
         id: 'tabs',
@@ -70,12 +80,12 @@ export const FIRST_STEPS: readonly FirstStep[] = [
     {
         id: 'shortcuts',
         title: 'Atajos que ahorran tiempo',
-        text: 'Buscar en la salida: {shortcutSearchTerminal}. Buscar en las órdenes que ya ejecutaste: {shortcutSearchHistory}. Saltar entre órdenes: {shortcutPreviousCommand} y {shortcutNextCommand}. Letra más grande o más pequeña: {shortcutTerminalFontUp} y {shortcutTerminalFontDown}. Todos se cambian en Ajustes › Atajos.',
+        text: 'Buscar en la salida: {shortcutSearchTerminal}. Buscar en las órdenes que ya ejecutaste: {shortcutSearchHistory}. Saltar entre órdenes: {shortcutPreviousCommand} y {shortcutNextCommand}. Letra más grande o más pequeña: {shortcutTerminalFontUp} y {shortcutTerminalFontDown}. Todos se cambian en Ajustes › Personalización.',
     },
     {
         id: 'commands',
         title: 'Órdenes internas',
-        text: 'Lo que empieza por «:» lo atiende WTerminal y no llega a la shell. :help enseña la ayuda, :panes 2 pone dos terminales a la vista, :theme cambia el tema y :set cambia cualquier ajuste sin abrir Ajustes.',
+        text: 'Lo que empieza por «:» lo atiende WTerminal y no llega a la shell. :help enseña la ayuda, :panes 2 pone dos terminales a la vista, :style cambia los colores y :set cambia cualquier ajuste sin abrir Ajustes.',
     },
     {
         id: 'catalog',
@@ -92,7 +102,7 @@ export const FIRST_STEPS: readonly FirstStep[] = [
     {
         id: 'settings',
         title: 'Ajustes y avisos',
-        text: 'Todo se configura aquí. Los avisos que cierres con «No volver a mostrar» se recuperan en Ajustes › Avisos. Si quieres más, la guía avanzada explica órdenes, paneles, ajustes y herramientas con detalle.',
+        text: 'Todo se configura aquí. Los avisos que cierres con «No volver a mostrar» se recuperan en Ajustes › Aplicación. Si quieres más, la guía avanzada explica órdenes, paneles, ajustes y herramientas con detalle.',
         target: '[data-testid="toolbar-settings"]',
     },
 ];
@@ -126,8 +136,8 @@ export const ADVANCED_STEPS: readonly FirstStep[] = [
     {
         id: 'set',
         title: 'Ajustes desde la terminal',
-        text: ':set list enseña todos los ajustes sencillos con su valor, y :set list <texto> solo los que lo contienen. :set <ajuste> <valor> lo cambia al momento, sin abrir Ajustes. :terminal list hace lo mismo con la letra, el cursor, el interlineado y el historial, y :theme, :font y :language cambian el tema, la fuente y el idioma.',
-        commands: [':set list', ':set list banner', ':terminal list', ':theme list', ':font list', ':language list'],
+        text: ':set list enseña todos los ajustes sencillos con su valor, y :set list <texto> solo los que lo contienen. :set <ajuste> <valor> lo cambia al momento, sin abrir Ajustes. :terminal list hace lo mismo con la letra, el cursor, el interlineado y el historial, y :style, :font y :language cambian el estilo, la fuente y el idioma.',
+        commands: [':set list', ':set list banner', ':terminal list', ':style list', ':font list', ':language list'],
     },
     {
         id: 'banner',
@@ -156,7 +166,7 @@ export const ADVANCED_STEPS: readonly FirstStep[] = [
     {
         id: 'deps',
         title: 'Entorno y dependencias',
-        text: 'El catálogo sabe qué tienes instalado y qué falta: lenguajes, compiladores, gestores de paquetes, bases de datos, WSL… Cada acción enseña la orden exacta antes de ejecutarla en una pestaña visible, lo que necesita administrador usa gsudo, y las herramientas van a la carpeta propia, que se gestiona en Ajustes › General.',
+        text: 'El catálogo sabe qué tienes instalado y qué falta: lenguajes, compiladores, gestores de paquetes, bases de datos, WSL… Cada acción enseña la orden exacta antes de ejecutarla en una pestaña visible, lo que necesita administrador usa gsudo, y las herramientas van a la carpeta propia, que se gestiona en Ajustes › Entornos.',
         target: '[data-testid="toolbar-dependencies"]',
         commands: [':panel deps'],
         action: { panel: 'deps', labelKey: 'firstSteps.action.deps', label: 'Abrir Entorno y dependencias' },
@@ -187,27 +197,28 @@ export const ADVANCED_STEPS: readonly FirstStep[] = [
     {
         id: 'settings',
         title: 'Ajustes que conviene conocer',
-        text: 'Apariencia: temas, colores y tu propio tema. Terminal: letra, cursor, enlaces y marcas. General: paneles visibles, carpeta propia y avisos. Atajos: todos los de esta guía se cambian ahí. Sistema: PATH, menús del Explorador, administrador y perfiles portables. Programas: cmd, PowerShell y Git.',
+        text: 'Personalización: temas, botones, clic derecho y atajos. Terminal: letra, cursor, sugerencias, banner y alias. IA: el chat y sus permisos. Entornos: qué shell se abre, la detección y tu carpeta propia. Programas: cmd, PowerShell y Git. Aplicación: idioma, actualizaciones y avisos. Integración: PATH, menús del Explorador y administrador. Perfiles: guardar y recuperar todo.',
         target: '[data-testid="toolbar-settings"]',
-        action: { panel: 'settings', section: 'shortcuts', labelKey: 'firstSteps.action.settingsShortcuts', label: 'Abrir Ajustes › Atajos' },
+        action: { panel: 'settings', section: 'appearance', heading: 'settings-shortcuts', labelKey: 'firstSteps.action.settingsShortcuts', label: 'Abrir Ajustes › Personalización' },
     },
     {
         id: 'modes',
         title: 'Modos y perfiles',
-        text: '{shortcutToggleTerminalOnly} deja solo la terminal, sin barras ni paneles. {shortcutUiScaleUp} y {shortcutUiScaleDown} agrandan o achican toda la interfaz. El modo de bajo consumo aligera la app en equipos modestos, y un perfil portable guarda todo tu WTerminal (ajustes, atajos, temas) para llevarlo a otro equipo, desde Ajustes › Sistema.',
-        action: { panel: 'settings', section: 'system', labelKey: 'firstSteps.action.settingsSystem', label: 'Abrir Ajustes › Sistema' },
+        text: '{shortcutToggleTerminalOnly} deja solo la terminal, sin barras ni paneles. {shortcutUiScaleUp} y {shortcutUiScaleDown} agrandan o achican toda la interfaz. El modo de bajo consumo aligera la app en equipos modestos, y un perfil portable guarda todo tu WTerminal (ajustes, atajos, temas) para llevarlo a otro equipo, desde Ajustes › Perfiles.',
+        action: { panel: 'settings', section: 'system', labelKey: 'firstSteps.action.settingsSystem', label: 'Abrir Ajustes › Integración' },
     },
     {
         id: 'done',
         title: 'Ya lo tienes',
-        text: ':help en cualquier pestaña tiene la ayuda completa, y la paleta ({shortcutCommandPalette}) encuentra cualquier acción o ajuste por su nombre. Esta guía sigue en Ajustes › General y en la paleta de comandos.',
+        text: ':help en cualquier pestaña tiene la ayuda completa, y la paleta ({shortcutCommandPalette}) encuentra cualquier acción o ajuste por su nombre. Esta guía sigue en Ajustes › Aplicación y en la paleta de comandos.',
         commands: [':help'],
     },
 ];
 
-/** Los pasos de cada guía. */
-export function guideSteps(guide: GuideKind): readonly FirstStep[] {
-    return guide === 'advanced' ? ADVANCED_STEPS : FIRST_STEPS;
+/** Los pasos de cada guía. `askWindows`: queda por preguntar qué hacer con Windows. */
+export function guideSteps(guide: GuideKind, askWindows = false): readonly FirstStep[] {
+    if (guide === 'advanced') return ADVANCED_STEPS;
+    return askWindows ? FIRST_STEPS : FIRST_STEPS.filter((step) => step.id !== 'windows');
 }
 
 /** Clave de catálogo del título o el texto de un paso. */
@@ -216,18 +227,18 @@ export function stepKey(guide: GuideKind, id: string, field: 'title' | 'text'): 
 }
 
 /** `{shortcutNewTab}` → el atajo que tiene el usuario, ya formateado
- *  (`Ctrl+Shift+T`). Si lo dejó vacío, `missing` («sin atajo»). Lo que no es
- *  un atajo se queda como está. */
+ *  (`Ctrl+Shift+T`). Si lo dejó vacío, `missing` («sin atajo»), y si iba solo
+ *  entre paréntesis se van con él. Lo que no es un atajo se queda como está. */
 export function fillShortcuts(
     text: string,
     shortcuts: Record<string, unknown>,
     format: (raw: string) => string,
     missing: string,
 ): string {
-    return text.replace(/\{(shortcut[A-Za-z0-9]+)\}/gu, (whole, name: string) => {
-        if (!(name in shortcuts)) return whole;
-        return format(String(shortcuts[name] ?? '')) || missing;
-    });
+    const shown = (name: string): string => format(String(shortcuts[name] ?? ''));
+    return text
+        .replace(/\s*\u200f?\(\{(shortcut[A-Za-z0-9]+)\}\)/gu, (whole, name: string) => name in shortcuts && !shown(name) ? '' : whole)
+        .replace(/\{(shortcut[A-Za-z0-9]+)\}/gu, (whole, name: string) => name in shortcuts ? shown(name) || missing : whole);
 }
 
 /** Los atajos que nombra un texto (`{shortcutNewTab}` → `shortcutNewTab`). */

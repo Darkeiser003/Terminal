@@ -4,7 +4,8 @@
 
 ## 2. Topes del escáner
 
-El escáner mantiene topes de tiempo, carpetas y resultados (máximo 500) para no
+El escáner mantiene topes de tiempo, carpetas y resultados (300 archivos, 1000
+carpetas u 800 ms en **Ruta actual**) para no
 bloquear la terminal, y omite dependencias, VCS, cachés y artefactos
 (`node_modules`, `dist`, `build`, virtualenvs…).
 

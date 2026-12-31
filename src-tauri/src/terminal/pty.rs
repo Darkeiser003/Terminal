@@ -103,6 +103,33 @@ pub struct PtySession {
     /// ([`Self::set_coalesce`]) y retener el eco de una orden de una acción
     /// ([`Self::hold_echo`]).
     control: Arc<ReadControl>,
+    /// El programa usa el runtime de MSYS2 o Cygwin ([`uses_msys_runtime`]).
+    msys: bool,
+    /// Último cambio de tamaño sin una tecla después, solo con `msys`: la
+    /// próxima escritura pasa antes por [`Self::spare_first_key`].
+    msys_resized: Mutex<Option<(Instant, Viewport)>>,
+}
+
+/// Cuánto se espera tras un cambio de tamaño a que MSYS2 lo haya atendido: su
+/// hilo de consola mira la entrada cada 40 ms.
+const MSYS_RESIZE_SETTLE: Duration = Duration::from_millis(100);
+/// Cuánto se da a la consola para repartir el segundo aviso antes de la tecla:
+/// el tamaño y las teclas llegan por tuberías distintas.
+const MSYS_NUDGE_DELIVERY: Duration = Duration::from_millis(30);
+
+/// Si el programa lleva el runtime de MSYS2 o Cygwin: la DLL está a su lado
+/// (`usr\bin\bash.exe`) o es el lanzador de Git (`bin\bash.exe`).
+// shortcut: un bash abierto a mano desde cmd o PowerShell no se detecta,
+// mirar los procesos de la consola si alguien lo nota.
+fn uses_msys_runtime(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    ["", "../usr/bin"].iter().any(|bin| {
+        ["msys-2.0.dll", "cygwin1.dll"]
+            .iter()
+            .any(|dll| dir.join(bin).join(dll).is_file())
+    })
 }
 
 /// Cómo entrega `read_loop` lo que lee. Lo comparten la sesión, que lo cambia,
@@ -115,6 +142,9 @@ pub(crate) struct ReadControl {
     echo_hold: Mutex<Option<(Instant, usize)>>,
     /// Cuándo se pidió la retención: lo leído antes no es el eco de la orden.
     echo_hold_requested: Mutex<Instant>,
+    /// El final de esa orden, sin espacios ([`echo_tail`]): hasta que sale, un
+    /// salto de línea no es su Intro.
+    echo_hold_tail: Mutex<String>,
     /// Lo leído y lo entregado: el aviso de fin espera a que esté todo
     /// entregado ([`OutputActivity::wait_drained`]).
     activity: Arc<OutputActivity>,
@@ -179,6 +209,7 @@ impl ReadControl {
             coalesce: AtomicBool::new(coalesce),
             echo_hold: Mutex::new(None),
             echo_hold_requested: Mutex::new(Instant::now()),
+            echo_hold_tail: Mutex::new(String::new()),
             activity: Arc::new(OutputActivity::new()),
         }
     }
@@ -241,6 +272,7 @@ impl PtySession {
 
     pub fn write(&self, data: &str) -> std::io::Result<()> {
         let _operation = self.operation.lock();
+        self.spare_first_key();
         match &self.backend {
             PtyBackend::Native { writer, .. } => {
                 let mut writer = writer.lock();
@@ -265,8 +297,39 @@ impl PtySession {
         }
     }
 
+    /// Tras un cambio de tamaño, Git Bash se comía la primera tecla 1 de cada
+    /// 3 veces («clear» llegaba como «lear»). Es del runtime de MSYS2/Cygwin
+    /// (3.6.12, `fhandler_console::discard_key_events`): suelta el cerrojo de la
+    /// entrada al avisar del tamaño, otro hilo suyo retira ese evento y la
+    /// lectura que iba a descartarlo se queda bloqueada hasta el siguiente, que
+    /// también descarta. Aquí el siguiente es otro aviso de tamaño: una fila más
+    /// y vuelta, que deja la consola como estaba.
+    fn spare_first_key(&self) {
+        let Some((resized_at, viewport)) = self.msys_resized.lock().take() else {
+            return;
+        };
+        std::thread::sleep(MSYS_RESIZE_SETTLE.saturating_sub(resized_at.elapsed()));
+        let taller = Viewport {
+            rows: viewport.rows.saturating_add(1),
+            ..viewport
+        };
+        // Si la consola ya se cerró, el error lo da la escritura que sigue.
+        let _ = self
+            .apply_viewport(taller)
+            .and_then(|()| self.apply_viewport(viewport));
+        std::thread::sleep(MSYS_NUDGE_DELIVERY);
+    }
+
     pub fn resize(&self, viewport: Viewport) -> anyhow::Result<()> {
         let _operation = self.operation.lock();
+        self.apply_viewport(viewport)?;
+        if self.msys {
+            *self.msys_resized.lock() = Some((Instant::now(), viewport));
+        }
+        Ok(())
+    }
+
+    fn apply_viewport(&self, viewport: Viewport) -> anyhow::Result<()> {
         match &self.backend {
             PtyBackend::Native { master, .. } => master.lock().resize(viewport.into())?,
             // Las pipes no tienen una geometría que cambiar. El frontend aún
@@ -301,16 +364,17 @@ impl PtySession {
     /// usuario la quiere ver de una vez (`actionCommandsAtOnce`). La shell
     /// recibe las teclas de golpe, pero Clink, PSReadLine o ble.sh repintan la
     /// línea a cada una y la orden se veía escribir letra a letra. Si la shell
-    /// empieza a repintar antes de `max`, se retiene la salida hasta ver
-    /// `newlines` saltos de línea (los Intro escritos) mientras siga llegando
+    /// empieza a repintar antes de `max`, se retiene la salida hasta ver el
+    /// final de `data` y sus Intro ([`echo_finished`]) mientras siga llegando
     /// eco ([`ECHO_HOLD_GAP`], [`ECHO_HOLD_TOTAL`]), y se entrega junta. Si
     /// algo sale antes de tiempo, se entrega igual: nunca se pierde nada,
     /// como mucho se ve como antes.
-    pub fn hold_echo(&self, max: Duration, newlines: usize) {
+    pub fn hold_echo(&self, max: Duration, data: &str) {
         let mut hold = self.control.echo_hold.lock();
         let now = Instant::now();
         *self.control.echo_hold_requested.lock() = now;
-        *hold = Some((now + max, newlines.max(1)));
+        *self.control.echo_hold_tail.lock() = echo_tail(data);
+        *hold = Some((now + max, data.matches('\r').count().max(1)));
     }
 
     /// Vuelve cuando todo lo leído está entregado a la pestaña y la shell lleva
@@ -523,6 +587,8 @@ where
         operation: Mutex::new(()),
         kill_tree: std::sync::atomic::AtomicBool::new(false),
         control,
+        msys: uses_msys_runtime(Path::new(config.exe)),
+        msys_resized: Mutex::new(None),
     })
 }
 
@@ -632,6 +698,8 @@ where
         operation: Mutex::new(()),
         kill_tree: std::sync::atomic::AtomicBool::new(false),
         control,
+        msys: false,
+        msys_resized: Mutex::new(None),
     })
 }
 
@@ -698,6 +766,10 @@ where
         operation: Mutex::new(()),
         kill_tree: std::sync::atomic::AtomicBool::new(false),
         control,
+        msys: client_pid
+            .and_then(crate::terminal::handoff::process_exe)
+            .is_some_and(|exe| uses_msys_runtime(&exe)),
+        msys_resized: Mutex::new(None),
     })
 }
 
@@ -725,6 +797,13 @@ const ECHO_HOLD_TOTAL: Duration = if cfg!(test) {
     Duration::from_millis(800)
 } else {
     Duration::from_secs(8)
+};
+/// …y lo más que se espera al final de la orden una vez vistos sus Intro: si la
+/// shell no la repite tal cual, su salida no se queda retenida.
+const ECHO_HOLD_UNSEEN: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(1)
 };
 
 /// Lee la salida y la entrega decodificada. Un hilo solo lee (bloqueante) y
@@ -786,22 +865,27 @@ where
         if let Some((_, newlines)) = control.take_echo_hold(read_at) {
             batch.clear();
             batch.extend_from_slice(&first);
-            let mut missing = newlines.saturating_sub(count_newlines(&first));
+            let tail = control.echo_hold_tail.lock().clone();
             // El plazo cuenta desde que la shell empieza a repintar y se
             // alarga mientras siga llegando eco: con el equipo cargado, Clink
             // tardaba más de 2 s en repintar la orden y la retención, que
             // contaba desde que se pidió, se soltaba antes (15-11, dirigidas
             // de la 64: el .bat de la Biblioteca llegó en 23 trozos).
             let started = Instant::now();
-            while missing > 0 && batch.len() < COALESCE_MAX_BYTES {
+            let mut unseen_since: Option<Instant> = None;
+            while batch.len() < COALESCE_MAX_BYTES && !echo_finished(&batch, newlines, &tail) {
                 let elapsed = started.elapsed();
-                if elapsed >= ECHO_HOLD_TOTAL {
+                if count_newlines(&batch) >= newlines {
+                    unseen_since.get_or_insert_with(Instant::now);
+                }
+                if elapsed >= ECHO_HOLD_TOTAL
+                    || unseen_since.is_some_and(|since| since.elapsed() >= ECHO_HOLD_UNSEEN)
+                {
                     break;
                 }
                 match receiver.recv_timeout(ECHO_HOLD_GAP.min(ECHO_HOLD_TOTAL - elapsed)) {
                     Ok((_, more)) => {
                         chunks += 1;
-                        missing = missing.saturating_sub(count_newlines(&more));
                         batch.extend_from_slice(&more);
                     }
                     Err(_) => break,
@@ -840,6 +924,34 @@ where
 
 fn count_newlines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|byte| **byte == b'\n').count()
+}
+
+/// Los últimos caracteres de la orden, sin espacios: Clink y PSReadLine a veces
+/// los pintan moviendo el cursor.
+fn echo_tail(data: &str) -> String {
+    let line = data.trim_end().rsplit(['\r', '\n']).next().unwrap_or("");
+    let visible: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    visible[visible.len().saturating_sub(16)..].iter().collect()
+}
+
+/// Si lo retenido trae ya la orden entera y sus Intro. Un salto de línea antes
+/// del final de la orden es de un redibujado: al cambiar de tamaño, Clink repite
+/// el prompt y lo escrito, baja una línea y vuelve a subir (build 49).
+fn echo_finished(batch: &[u8], newlines: usize, tail: &str) -> bool {
+    if count_newlines(batch) < newlines {
+        return false;
+    }
+    let text = crate::terminal::current_dir::strip_ansi(&String::from_utf8_lossy(batch));
+    let mut seen = String::new();
+    for c in text.chars() {
+        if c == '\n' && seen.contains(tail) {
+            return true;
+        }
+        if !c.is_whitespace() {
+            seen.push(c);
+        }
+    }
+    false
 }
 
 /// La lectura de siempre, una entrega por lectura: solo si no se pudo crear el
@@ -989,6 +1101,77 @@ mod tests {
             control.echo_hold.lock().is_none(),
             "la retención se consume"
         );
+    }
+
+    /// Build 49: el redibujado de Clink al cambiar de alto, a media orden.
+    #[test]
+    fn el_salto_de_linea_de_un_redibujado_no_es_el_intro_de_la_orden() {
+        let redraw = "\r\x1b[J\rC:\\>\x1b[m\x1b[4G\x1b[0;1mwinget\x1b[m\x1b[K\r\n\r\x1b[m\x1b[K\x1b[A\x1b[10G";
+        let chunks = [
+            "\x1b[0;1mwin\x1b[m",
+            "get",
+            redraw,
+            " \x1b[1mup",
+            "\x1b[mgrade",
+            "\r\n",
+            "Hecho\r\n",
+        ];
+        let control = ReadControl::new(false);
+        *control.echo_hold_tail.lock() = echo_tail("winget upgrade\r");
+        *control.echo_hold.lock() = Some((Instant::now() + Duration::from_secs(5), 1));
+        let data = delivered_with(
+            ChunkedReader {
+                chunks: chunks
+                    .iter()
+                    .map(|chunk| chunk.as_bytes().to_vec())
+                    .collect(),
+                pause: Duration::from_millis(8),
+            },
+            &control,
+        );
+        assert_eq!(data[0], chunks[..6].concat(), "la orden entera, de una vez");
+        assert_eq!(data[1..].concat(), "Hecho\r\n");
+    }
+
+    #[test]
+    fn si_la_shell_no_repite_la_orden_su_salida_no_se_queda_retenida() {
+        let control = ReadControl::new(false);
+        *control.echo_hold_tail.lock() = echo_tail("orden que no se repite\r");
+        *control.echo_hold.lock() = Some((Instant::now() + Duration::from_secs(5), 1));
+        // 600 ms de salida seguida, sin huecos y sin la orden.
+        let lines: std::collections::VecDeque<Vec<u8>> = (0..30)
+            .map(|line| format!("línea {line}\r\n").into_bytes())
+            .collect();
+        let expected: Vec<u8> = lines.iter().flatten().copied().collect();
+        let data = delivered_with(
+            ChunkedReader {
+                chunks: lines,
+                pause: Duration::from_millis(20),
+            },
+            &control,
+        );
+        assert!(data.len() > 5, "retenida {} de 30 líneas", 31 - data.len());
+        assert_eq!(data.concat().into_bytes(), expected, "sin perder nada");
+    }
+
+    #[test]
+    fn el_final_de_la_orden_se_reconoce_con_colores_espacios_y_cortes_de_linea() {
+        let tail = echo_tail("\rcall \"C:\\Mis cosas\\algo.bat\" & fin.cmd\r");
+        assert_eq!(tail, r#"algo.bat"&fin.cmd"#[1..].to_string());
+        for (echo, newlines, done) in [
+            ("algo.bat\" & fin.cmd\r\n", 1, true),
+            ("algo.bat\"\x1b[1C&\x1b[1Cfin.\x1b[1mcmd\x1b[m\r\n", 1, true),
+            ("algo.bat\" & fi\r\nn.cmd\r\n", 1, true),
+            ("algo.bat\" & fi\r\n", 1, false),
+            ("algo.bat\" & fin.cmd", 1, false),
+            ("algo.bat\" & fin.cmd\r\n", 2, false),
+        ] {
+            assert_eq!(
+                echo_finished(echo.as_bytes(), newlines, &tail),
+                done,
+                "{echo:?}"
+            );
+        }
     }
 
     #[test]
@@ -1556,6 +1739,94 @@ mod tests {
         exit_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("el waiter detecta el cierre del proceso");
+    }
+
+    #[test]
+    fn el_runtime_de_msys2_se_reconoce_por_su_dll() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |path: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        file("git/usr/bin/msys-2.0.dll");
+        file("cygwin/bin/cygwin1.dll");
+        for (exe, expected) in [
+            (file("git/bin/bash.exe"), true),
+            (file("git/usr/bin/bash.exe"), true),
+            (file("cygwin/bin/zsh.exe"), true),
+            (file("otra/bin/nu.exe"), false),
+            ("cmd.exe".into(), false),
+        ] {
+            assert_eq!(uses_msys_runtime(&exe), expected, "{}", exe.display());
+        }
+    }
+
+    /// Con Git Bash de verdad: teclear tras cada cambio de tamaño, en el acto
+    /// y más tarde. Sin `spare_first_key` falla 1 de cada 3 veces.
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_no_pierde_la_primera_tecla_tras_cambiar_de_tamano() {
+        if !conpty_disponible_en_este_runtime() {
+            eprintln!("ConPTY se valida en Windows nativo; Wine no implementa esta API.");
+            return;
+        }
+        let Some(bash) = crate::environments::find_git_bash() else {
+            eprintln!("Sin Git Bash en este equipo: nada que comprobar.");
+            return;
+        };
+        let output = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&output);
+        let args = ["--noprofile", "--norc", "-i"].map(String::from);
+        let session = spawn(
+            SpawnConfig {
+                exe: bash.to_str().unwrap(),
+                args: &args,
+                cwd: &std::env::temp_dir(),
+                viewport: Viewport::default(),
+                coalesce: false,
+                extra_env: &[],
+            },
+            move |event| {
+                if let PtyEvent::Data(text) = event {
+                    sink.lock().push_str(&text);
+                }
+            },
+            |_| {},
+        )
+        .expect("Git Bash arranca");
+        let wait_for = |marker: &str| {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(20) {
+                if output.lock().contains(marker) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        // Lo que contesta la pestaña a las consultas con las que nace.
+        assert!(wait_for("\x1b[6n"), "sin consulta: {:?}", output.lock());
+        session.write("\x1b[1;1R\x1b[?1;2c").unwrap();
+        assert!(wait_for("$ "), "sin prompt: {:?}", output.lock());
+
+        for turn in 0..16u64 {
+            let rows = [39, 34, 31, 45][turn as usize % 4];
+            session.resize(Viewport { cols: 200, rows }).unwrap();
+            std::thread::sleep(Duration::from_millis([0, 20, 60, 300][turn as usize / 4]));
+            output.lock().clear();
+            for key in format!("echo A{turn}''B").chars() {
+                session.write(&key.to_string()).unwrap();
+            }
+            session.write("\r").unwrap();
+            assert!(
+                wait_for(&format!("A{turn}B")),
+                "turno {turn}: {:?}",
+                output.lock()
+            );
+        }
+        session.kill();
     }
 
     #[test]

@@ -12,7 +12,7 @@
 > compara también con `KeyboardEvent.code`. Esto evita que el atajo de división
 > dependa de si el teclado entrega `\\` o `|` al pulsar Shift.
 
-*TypeScript · 265 líneas*
+*TypeScript · 267 líneas*
 
 ## Lo que expone
 
@@ -33,7 +33,7 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`shortcutClearTerminal`, `shortcutClosePanel`, `shortcutCloseTab`, `shortcutCommandPalette`, `shortcutCopyLastOutput`, `shortcutCyclePanes`, `shortcutExplorerCd`, `shortcutExplorerFollow`, `shortcutGoToTab`, `shortcutNewTab`, `shortcutNextCommand`, `shortcutNextTab`, `shortcutOpenDependencies`, `shortcutOpenProjects`, `shortcutOpenScripts`, `shortcutOpenSettings`, `shortcutOpenSystemExplorer`, `shortcutPaneDown`, `shortcutPaneLeft`, `shortcutPaneRight`, `shortcutPaneUp`, `shortcutPreviousCommand`, `shortcutPreviousTab`, `shortcutRefreshEnvironments`, `shortcutRenameTab`, `shortcutSaveTerminalOutput`, `shortcutSearchHistory`, `shortcutSearchTerminal`, `shortcutTerminalFontDown`, `shortcutTerminalFontReset`, `shortcutTerminalFontUp`, `shortcutToggleAgentChat`, `shortcutToggleExplorer`, `shortcutToggleTerminalOnly`, `shortcutUiScaleDown`, `shortcutUiScaleReset`, `shortcutUiScaleUp`
+`shortcutClearTerminal`, `shortcutClosePanel`, `shortcutCloseTab`, `shortcutCommandPalette`, `shortcutCopyLastOutput`, `shortcutCyclePanes`, `shortcutExplorerCd`, `shortcutExplorerFollow`, `shortcutGoToTab`, `shortcutNewTab`, `shortcutNextCommand`, `shortcutNextTab`, `shortcutOpenDependencies`, `shortcutOpenProjects`, `shortcutOpenScripts`, `shortcutOpenSettings`, `shortcutOpenSystemExplorer`, `shortcutPaneDown`, `shortcutPaneLeft`, `shortcutPaneRight`, `shortcutPaneUp`, `shortcutPreviousCommand`, `shortcutPreviousTab`, `shortcutRefreshEnvironments`, `shortcutRenameTab`, `shortcutReopenTab`, `shortcutSaveTerminalOutput`, `shortcutSearchHistory`, `shortcutSearchTerminal`, `shortcutTerminalFontDown`, `shortcutTerminalFontReset`, `shortcutTerminalFontUp`, `shortcutToggleAgentChat`, `shortcutToggleExplorer`, `shortcutToggleTerminalOnly`, `shortcutUiScaleDown`, `shortcutUiScaleReset`, `shortcutUiScaleUp`
 
 ## Relaciones
 
@@ -41,10 +41,10 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Textos traducidos
 
-Usa 37 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 38 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`common.close` · `explorer.cd` · `explorer.follow` · `explorer.openInSystem` · `help.clear` · `menu.copyLastOutput` · `palette.action.closeTab` · `palette.action.nextCommand` · `palette.action.previousCommand` · `palette.action.renameTab` · `palette.action.saveTerminalOutput` · `palette.action.searchHistory` · `palette.action.terminalFontDown` · `palette.action.terminalFontReset` · `palette.action.terminalFontUp` · `palette.action.toggleAgentChat` · `palette.action.uiScaleDown` · `palette.action.uiScaleReset` · `palette.action.uiScaleUp` · `settings.shortcutCommandPalette` · `settings.shortcutCyclePanes` · `settings.shortcutGoToTab` · `settings.shortcutNewTab` · `settings.shortcutNextTab` · `settings.shortcutPaneDown` · `settings.shortcutPaneLeft` · `settings.shortcutPaneRight` · `settings.shortcutPaneUp` · `settings.shortcutPreviousTab` · `settings.shortcutSearchTerminal` · `settings.shortcutToggleExplorer` · `settings.shortcutToggleTerminalOnly` · `toolbar.deps` · `toolbar.envRefresh` · `toolbar.projects` · `toolbar.scripts` · `toolbar.settings`
+`menu.copyLastOutput` · `palette.action.clearTerminal` · `palette.action.closePanel` · `palette.action.closeTab` · `palette.action.cyclePanes` · `palette.action.explorerCd` · `palette.action.explorerFollow` · `palette.action.nextCommand` · `palette.action.openDependencies` · `palette.action.openProjects` · `palette.action.openScripts` · `palette.action.openSettings` · `palette.action.openSystemExplorer` · `palette.action.previousCommand` · `palette.action.refreshEnvironments` · `palette.action.renameTab` · `palette.action.reopenTab` · `palette.action.saveTerminalOutput` · `palette.action.searchHistory` · `palette.action.terminalFontDown` · `palette.action.terminalFontReset` · `palette.action.terminalFontUp` · `palette.action.toggleAgentChat` · `palette.action.toggleExplorer` · `palette.action.uiScaleDown` · `palette.action.uiScaleReset` · `palette.action.uiScaleUp` · `settings.shortcutCommandPalette` · `settings.shortcutGoToTab` · `settings.shortcutNewTab` · `settings.shortcutNextTab` · `settings.shortcutPaneDown` · `settings.shortcutPaneLeft` · `settings.shortcutPaneRight` · `settings.shortcutPaneUp` · `settings.shortcutPreviousTab` · `settings.shortcutSearchTerminal` · `settings.shortcutToggleTerminalOnly`
 
 </details>

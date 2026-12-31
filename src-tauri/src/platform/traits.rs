@@ -20,6 +20,11 @@ pub trait PathPlatform {
     fn normalize_path_key(&self, entry: &str) -> String;
     fn find_executable(&self, command: &str, path: &str) -> Option<PathBuf>;
     fn persistent_path_entries(&self) -> Vec<String>;
+    /// Variables persistentes (máquina y usuario) que el proceso aún no
+    /// tiene, ya expandidas, sin el PATH. Fuera de Windows no hay almacén.
+    fn persistent_new_variables(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 pub trait HostPlatform: ProcessPlatform + PathPlatform {

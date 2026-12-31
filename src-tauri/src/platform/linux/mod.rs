@@ -85,6 +85,10 @@ pub fn nsudo_path() -> Option<String> {
     None
 }
 
+pub fn gsudo_path() -> Option<std::path::PathBuf> {
+    None
+}
+
 pub fn open_path(_app: &tauri::AppHandle, path: &str) -> Result<(), String> {
     crate::file_viewers::open_linux_associated_path(path)
 }

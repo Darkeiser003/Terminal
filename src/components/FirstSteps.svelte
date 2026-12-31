@@ -14,10 +14,8 @@
     import { onMount } from 'svelte';
     import { app } from '../lib/appState.svelte';
     import * as api from '../lib/api';
-    import { formatShortcut } from '../lib/command-palette';
     import {
         FIRST_STEPS_OPEN_EVENT,
-        fillShortcuts,
         guideSteps,
         stepKey,
         type GuideKind,
@@ -44,20 +42,36 @@
         perf.timeToOnce('first-steps-visible', 'first-steps.visible', { step: index + 1, guide });
     });
 
-    const steps = $derived(guideSteps(guide));
+    // Lo que se activa en Windows desde una copia sin instalar: marcado de fábrica,
+    // y solo se aplica al aceptar ese paso.
+    let windowsAnswered = $state(false);
+    const offered = $derived(windowsAnswered ? null : app.appInfo?.windowsChoices ?? null);
+    let chosen = $state<Record<string, boolean>>({});
+    let applied = false;
+    const windowsOptions = $derived(offered ? [
+        { id: 'path', label: app.t('installer.path', 'Añadir WTerminal al PATH (para abrirlo desde cualquier terminal)'), on: offered.path },
+        { id: 'explorer', label: app.t('installer.explorer', 'Menú «Abrir WTerminal aquí» en las carpetas y enlaces wterminal://'), on: true },
+        ...(offered.defaultTerminal ? [{ id: 'defaultTerminal', label: app.t('installer.defaultTerminal', 'WTerminal como terminal predeterminada de Windows'), on: true }] : []),
+        { id: 'programs', label: app.t('settings.applyProgramDefaults', 'Aplicar los valores recomendados de WTerminal a los programas'), on: app.preferences?.applyProgramDefaults !== false },
+    ] : []);
+    const isOn = (id: string): boolean => chosen[id] ?? windowsOptions.find((option) => option.id === id)?.on ?? false;
+
+    async function applyWindows(): Promise<void> {
+        applied = true;
+        if (isOn('programs') !== (app.preferences?.applyProgramDefaults !== false)) {
+            await app.savePreferences({ applyProgramDefaults: isOn('programs') });
+        }
+        await api.windowsChoicesApply(isOn('path'), isOn('explorer'), isOn('defaultTerminal')).catch(() => undefined);
+    }
+
+    const steps = $derived(guideSteps(guide, offered !== null));
     const step = $derived(steps[index]);
     const last = $derived(index === steps.length - 1);
 
     /** Título o texto del paso, traducido y con los atajos del usuario. */
     function textOf(field: 'title' | 'text'): string {
         if (!step) return '';
-        const raw = app.t(stepKey(guide, step.id, field), step[field]);
-        return fillShortcuts(
-            raw,
-            (app.preferences ?? {}) as unknown as Record<string, unknown>,
-            formatShortcut,
-            app.t('firstSteps.noShortcut', 'sin atajo'),
-        );
+        return app.t(stepKey(guide, step.id, field), step[field]);
     }
 
     function open(kind: GuideKind = 'basic'): void {
@@ -75,6 +89,7 @@
     function close(finished = false): void {
         if (guide === 'advanced') advancedResume = finished ? 0 : index;
         else turnOffAutoShow();
+        windowsAnswered ||= applied;
         active = false;
         highlight = null;
     }
@@ -86,6 +101,7 @@
     }
 
     function next(): void {
+        if (step.id === 'windows') void applyWindows();
         if (last) close(true);
         else index += 1;
     }
@@ -93,6 +109,7 @@
     /** Del último paso de la básica a la avanzada: la básica cuenta como hecha. */
     function startAdvanced(): void {
         turnOffAutoShow();
+        windowsAnswered ||= applied;
         advancedResume = 0;
         open('advanced');
     }
@@ -103,7 +120,7 @@
         active = false;
         highlight = null;
         window.dispatchEvent(new CustomEvent('winslim:open-panel', {
-            detail: { panel: action.panel, section: action.section },
+            detail: { panel: action.panel, section: action.section, heading: action.heading },
         }));
     }
 
@@ -187,6 +204,7 @@
     {/if}
     <div
         class="first-steps"
+        data-part="dialog"
         class:advanced={guide === 'advanced'}
         role="dialog"
         aria-modal="true"
@@ -199,12 +217,27 @@
         data-shown-ms={shownMs}
     >
         <div class="counter">
-            {#if guide === 'advanced'}<strong>{app.t('firstSteps.advancedLabel', 'Guía avanzada')}</strong> · {/if}{app.t('firstSteps.counter', 'Paso {n} de {total}')
+            {#if guide === 'advanced'}<strong>{app.t('firstSteps.advancedLabel', 'Guía avanzada')}</strong>{' · '}{/if}{app.t('firstSteps.counter', 'Paso {n} de {total}')
                 .replace('{n}', String(index + 1))
                 .replace('{total}', String(steps.length))}
         </div>
         <h2 id="first-steps-title">{textOf('title')}</h2>
         <p>{textOf('text')}</p>
+        {#if step.id === 'windows'}
+            <div class="choices">
+                {#each windowsOptions as option (option.id)}
+                    <label>
+                        <input
+                            type="checkbox"
+                            data-testid={`first-steps-windows-${option.id}`}
+                            checked={isOn(option.id)}
+                            onchange={(event) => (chosen[option.id] = event.currentTarget.checked)}
+                        />
+                        <span>{option.label}</span>
+                    </label>
+                {/each}
+            </div>
+        {/if}
         {#if step.commands?.length}
             <div class="commands" aria-label={app.t('firstSteps.commandsLabel', 'Órdenes para copiar')}>
                 {#each step.commands as command (command)}
@@ -263,7 +296,7 @@
                 data-testid="first-steps-next"
                 onclick={next}
             >
-                {last ? app.t('firstSteps.done', 'Empezar') : app.t('firstSteps.next', 'Siguiente')}
+                {last ? app.t('firstSteps.done', 'Empezar') : step.id === 'windows' ? app.t('firstSteps.windowsApply', 'Activar lo marcado') : app.t('firstSteps.next', 'Siguiente')}
             </button>
         </div>
     </div>
@@ -311,7 +344,6 @@
 
     .counter {
         font-size: 12px;
-        opacity: 0.7;
     }
 
     h2 {
@@ -323,6 +355,20 @@
         margin: 0 0 12px;
         line-height: 1.45;
         font-size: 13px;
+    }
+
+    .choices {
+        display: grid;
+        gap: 6px;
+        margin: -4px 0 12px;
+        font-size: 13px;
+    }
+
+    .choices label {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        cursor: pointer;
     }
 
     .commands {

@@ -25,5 +25,5 @@
   {"id":"wolfram","label":"Wolfram Language","category":"scientific","windowsExe":"wolframscript","unixExe":"wolframscript","args":[]},
   {"id":"matlab","label":"MATLAB","category":"scientific","windowsExe":"matlab","unixExe":"matlab","args":["-nodesktop","-nosplash"]},
   {"id":"smalltalk","label":"Smalltalk · GNU","category":"historic","windowsExe":"gst","unixExe":"gst","args":[]},
-  {"id":"postscript","label":"PostScript · Ghostscript","category":"historic","windowsExe":"gswin64c","unixExe":"gs","args":["-q"],"note":"Ghostscript es un intérprete de PostScript; usa quit para salir."}
+  {"id":"postscript","label":"PostScript · Ghostscript","category":"historic","windowsExe":"gswin64c","unixExe":"gs","args":["-q","-dNODISPLAY"],"note":"Ghostscript es un intérprete de PostScript; usa quit para salir. Arranca sin dispositivo de salida (-dNODISPLAY): sin pantalla X, el de serie en Linux y WSL cierra Ghostscript nada más abrirlo."}
 ]

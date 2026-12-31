@@ -22,10 +22,11 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::open_contract::{
-    codes, command_line, fill_template, help_text, resolve_shell, run_override_for, AdoptRequest,
-    Cli, ControlRequest, ControlResponse, IntegrationCli, OpenRequest, QuoteStyle, WindowTarget,
+    codes, command_line, fill_template, help_text, resolve_shell, AdoptRequest, Cli,
+    ControlRequest, ControlResponse, IntegrationCli, OpenRequest, QuoteStyle, WindowTarget,
     CAPABILITIES, CONTRACT_VERSION, EXIT_FAILED, EXIT_OK, EXIT_USAGE,
 };
+use super::run_rule::RunRule;
 use crate::environments::Environment;
 use crate::state::AppState;
 
@@ -56,6 +57,7 @@ fn is_elevated() -> bool {
 
 /// E2E y smoke: sin `WTERMINAL_PIPE` explícita no se abre la tubería, para
 /// no quedarse la del WTerminal de verdad del usuario.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn automated() -> bool {
     std::env::var("LTERMINAL_E2E_TESTING").as_deref() == Ok("1")
 }
@@ -109,6 +111,7 @@ pub fn start_server(app: AppHandle) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn handle_line(app: &AppHandle, line: &str) -> String {
     let response = match ControlRequest::parse_json_line(line) {
         Ok(request) => handle(app, request),
@@ -127,7 +130,7 @@ pub fn handle(app: &AppHandle, request: ControlRequest) -> ControlResponse {
     if !matches!(request, ControlRequest::Ping) && !crate::preferences::current().external_control {
         return ControlResponse::failure(
             codes::DISABLED,
-            "Esta WTerminal no acepta peticiones de otros programas (Ajustes › General › Integración de Windows).",
+            "Esta WTerminal no acepta peticiones de otros programas (Ajustes › Integración).",
         );
     }
     let response = match request {
@@ -312,25 +315,29 @@ fn environment_for(
             format!("No hay ningún entorno «{wanted}» disponible en esta WTerminal."),
         ));
     }
-    if let Some(script) = request.run.as_deref() {
-        let preference = crate::preferences::current().script_run_commands;
-        if run_override_for(&preference, script).is_none() {
-            if let Some(entry) = crate::scripts::scan::describe_path(Path::new(script)) {
-                let kinds = crate::scripts::environment_kinds_for_script(&entry);
-                if !kinds.is_empty() {
-                    if let Some(env) =
-                        crate::app::panel_commands::preferred_script_environment(state, &kinds)
-                    {
-                        return Ok(env);
-                    }
-                }
-            }
-        }
+    request
+        .run
+        .as_deref()
+        .and_then(|file| environment_for_file(state, file))
+        .or_else(|| state.default_environment())
+        .ok_or((
+            codes::NOT_FOUND,
+            "No se detectó ninguna shell en este sistema.".to_string(),
+        ))
+}
+
+/// El entorno con el que se ejecuta un archivo según su tipo; `None` si vale
+/// el de siempre (también cuando su orden la puso el usuario en Ajustes).
+fn environment_for_file(state: &AppState, file: &str) -> Option<Environment> {
+    let rule = RunRule::of(file)?;
+    if let RunRule::Table(row) = &rule {
+        return crate::app::panel_commands::program_environment(state, row.only_windows);
     }
-    state.default_environment().ok_or((
-        codes::NOT_FOUND,
-        "No se detectó ninguna shell en este sistema.".to_string(),
-    ))
+    let kinds = rule.shells();
+    if kinds.is_empty() {
+        return None;
+    }
+    crate::app::panel_commands::preferred_script_environment(state, &kinds)
 }
 
 /// Lo que se enseña, la orden de verdad y el nombre del script.
@@ -360,37 +367,25 @@ fn command_for(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| script.clone());
         let args: Vec<String> = request.args.iter().map(|arg| style.quote(arg)).collect();
-        if let Some(template) = run_override_for(&preferences.script_run_commands, script) {
-            let mut line = fill_template(&template, script, style);
-            if !args.is_empty() {
-                line.push(' ');
-                line.push_str(&args.join(" "));
-            }
-            return Ok(Some((line.clone(), line, name)));
-        }
-        let Some(entry) = crate::scripts::scan::describe_path(Path::new(script)) else {
+        let Some(rule) = RunRule::of(script) else {
             return Err((
                 codes::UNSUPPORTED,
                 format!("WTerminal no sabe ejecutar «{name}»: añade su extensión en Ajustes (scriptRunCommands)."),
             ));
         };
-        let context = crate::app::panel_commands::launch_context(env);
-        let Some(line) = crate::scripts::build_launch_command(
-            &entry,
-            env.kind,
-            false,
-            &args.join(" "),
-            &context,
-        )
-        .map(|line| crate::scripts::with_active_language(env.kind, line)) else {
+        let Some(line) = rule.command(script, env, &args.join(" "), false) else {
             return Err((
                 codes::UNSUPPORTED,
                 format!("«{name}» no se puede ejecutar desde {}.", env.label),
             ));
         };
+        // La orden del usuario se enseña tal cual la escribió.
+        if matches!(rule, RunRule::Own(_)) {
+            return Ok(Some((line.clone(), line, name)));
+        }
         let t = crate::i18n::Translator::new(&crate::i18n::active_language());
         let notice = crate::console_ui::Notice::new(t.t("verb.run", "Ejecutar"), &name, &line);
-        let shown = crate::console_ui::decorate(&line, &notice, env.kind, env.transport, false, &t);
+        let shown = crate::console_ui::decorate(&line, &notice, env, false, &t);
         return Ok(Some((shown, line, name)));
     }
     if let Some(file) = &request.edit {
@@ -449,6 +444,13 @@ pub fn apply_in_window(
                 "No se pudo escribir la orden en la pestaña.".to_string(),
             ));
         }
+    }
+    let missing = request
+        .run
+        .as_deref()
+        .and_then(|file| RunRule::of(file)?.missing_program(file, &env));
+    if let Some(program) = missing {
+        state.tabs.suggest_missing(app, &tab_id, program);
     }
     log_info!(
         "Pestaña abierta desde fuera",
@@ -570,16 +572,7 @@ pub fn startup_environment(state: &AppState, request: &OpenRequest) -> Option<En
     if let Some(wanted) = request.shell.as_deref() {
         return resolve_shell(wanted, &state.environments()).cloned();
     }
-    let script = request.run.as_deref()?;
-    if run_override_for(&crate::preferences::current().script_run_commands, script).is_some() {
-        return None;
-    }
-    let entry = crate::scripts::scan::describe_path(Path::new(script))?;
-    let kinds = crate::scripts::environment_kinds_for_script(&entry);
-    if kinds.is_empty() {
-        return None;
-    }
-    crate::app::panel_commands::preferred_script_environment(state, &kinds)
+    environment_for_file(state, request.run.as_deref()?)
 }
 
 // ------------------------------------------------------ lado cliente ----
@@ -668,7 +661,13 @@ fn report(response: &ControlResponse, json: bool) -> i32 {
     response.exit_code()
 }
 
-fn open_from_cli(request: OpenRequest, json: bool) -> Dispatch {
+/// La carpeta desde la que se lanzó la orden.
+fn here() -> PathBuf {
+    std::env::current_dir().unwrap_or_default()
+}
+
+fn open_from_cli(mut request: OpenRequest, json: bool) -> Dispatch {
+    request.resolve_paths(&here());
     let elevated = is_elevated();
     if request.admin && !elevated {
         return Dispatch::Exit(match launch_elevated(&request) {
@@ -743,8 +742,19 @@ fn integration_cli(command: IntegrationCli) -> i32 {
     }
 }
 
+/// Como [`dispatch`], pero si va a abrir la ventana espera su turno. Si otra
+/// estaba abriéndose, se vuelve a mirar: ya puede atender la petición en una
+/// pestaña suya.
+pub fn dispatch_in_turn(cli: Result<Cli, String>) -> Dispatch {
+    match dispatch(cli.clone()) {
+        Dispatch::Exit(code) => Dispatch::Exit(code),
+        _ if super::startup::take_turn() => dispatch(cli),
+        start => start,
+    }
+}
+
 /// Atiende una orden del contrato antes de abrir ninguna ventana.
-pub fn dispatch(cli: Result<Cli, String>) -> Dispatch {
+fn dispatch(cli: Result<Cli, String>) -> Dispatch {
     attach_console();
     let cli = match cli {
         Ok(cli) => cli,
@@ -806,6 +816,7 @@ pub fn dispatch(cli: Result<Cli, String>) -> Dispatch {
         } => {
             #[cfg(windows)]
             {
+                let cwd = cwd.map(|cwd| super::open_contract::absolute_path(&here(), &cwd));
                 Dispatch::Exit(crate::terminal::handoff::launch(&command, title, cwd, json))
             }
             #[cfg(not(windows))]
@@ -824,17 +835,6 @@ pub fn dispatch(cli: Result<Cli, String>) -> Dispatch {
             #[cfg(not(windows))]
             {
                 Dispatch::Exit(EXIT_FAILED)
-            }
-        }
-        Cli::Banner { label } => {
-            #[cfg(windows)]
-            {
-                Dispatch::Exit(crate::platform::handoff_banner::print_if_adopted(&label))
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = label;
-                Dispatch::Exit(EXIT_OK)
             }
         }
         Cli::Open { request, json } => open_from_cli(request, json),
@@ -905,15 +905,29 @@ mod tests {
             args: vec!["uno".into()],
             ..OpenRequest::default()
         };
-        // `mysh=mysh {file}` de fábrica.
-        let (_, line, name) = command_for(&request, &env).unwrap().unwrap();
-        assert_eq!(line, format!("mysh '{}' 'uno'", script.to_string_lossy()));
+        let (shown, line, name) = command_for(&request, &env).unwrap().unwrap();
+        assert!(
+            line.ends_with(&format!("mysh '{}' 'uno'", script.to_string_lossy())),
+            "{line}"
+        );
         assert_eq!(name, "hola mundo.mysh");
+        // Lo que se ve en la pestaña es la orden, como en los paneles.
+        assert!(shown.contains("mysh"), "{shown}");
         let missing = OpenRequest {
             run: Some(dir.path().join("no.bat").to_string_lossy().into_owned()),
             ..OpenRequest::default()
         };
         assert_eq!(command_for(&missing, &env).unwrap_err().0, codes::NOT_FOUND);
+        // Una fila que compila deja lista la carpeta del resultado.
+        let source = dir.path().join("x.rs");
+        std::fs::write(&source, "fn main() {}").unwrap();
+        let request = OpenRequest {
+            run: Some(source.to_string_lossy().into_owned()),
+            ..OpenRequest::default()
+        };
+        let (_, line, _) = command_for(&request, &env).unwrap().unwrap();
+        assert!(line.contains("rustc --edition 2021"), "{line}");
+        assert!(crate::scripts::runners::build_dir().is_dir());
         let unknown = dir.path().join("x.zzz");
         std::fs::write(&unknown, "x").unwrap();
         let request = OpenRequest {

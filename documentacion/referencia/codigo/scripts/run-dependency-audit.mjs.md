@@ -4,7 +4,7 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Lanza la auditoría E2E de dependencias.
 
-*JavaScript (Node) · 35 líneas · lo ejecuta `npm run e2e:dependencies`*
+*JavaScript (Node) · 36 líneas · lo ejecuta `npm run e2e:dependencies`*
 
 ## Relaciones
 

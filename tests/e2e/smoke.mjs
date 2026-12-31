@@ -1,13 +1,13 @@
-import { execFile as execFileCallback, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { access, chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { execFile as execFileCallback, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, release as osKernelRelease, tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { createServer as createHttpServer } from 'node:http';
-import { createServer } from 'node:net';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import {
     environmentProbe,
     optionalEnvironmentProbe,
@@ -25,10 +25,15 @@ import {
 } from '../../scripts/e2e-environment-probes.mjs';
 import { resolveWindowsNativeDriver } from '../../scripts/e2e-native-driver.mjs';
 import { containsExactHttpsUrl } from './terminal-url-matcher.mjs';
+import { findFreePort } from './free-port.mjs';
+import { cutTexts, hoverMissing, hoverTarget, measureParts } from './skin-reach.mjs';
 import { measureToolbarLayout, toolbarLayoutIsValid } from './toolbar-layout.mjs';
 import { decodePng, footerPaintProblem, markedRows } from './footer-paint.mjs';
 import { restoreWindowsPathIntegration, snapshotWindowsPathIntegration } from './windows-path-guard.mjs';
 import { dropPowerShell7ModulePath } from './powershell-env.mjs';
+import {
+    readRegistryValue, restoreDefaultTerminal, SERVER_CLSID, SERVER_KEY, snapshotDefaultTerminal, STARTUP_KEY, writeRegistryDefault,
+} from './default-terminal-guard.mjs';
 
 // Lanzado desde PowerShell 7, el PSModulePath heredado rompe los powershell.exe 5.1
 // que lanzan estas pruebas (ver tests/e2e/powershell-env.mjs).
@@ -80,6 +85,8 @@ const settingsSearchOnly = process.env.E2E_SETTINGS_SEARCH_ONLY === '1';
 // desplegables, la rueda y algún cambio, mirando el pie en el DOM y en los
 // píxeles en cada paso.
 const settingsNavOnly = process.env.E2E_SETTINGS_NAV_ONLY === '1';
+// La suite «a-fondo», a mano: cada paso por separado, como antes del 30-12.
+const inDepth = process.env.E2E_IN_DEPTH === '1';
 // Con los componentes (12-11, visto por Romen): cualquier escenario puede
 // correr con las sugerencias encendidas (Clink y PSReadLine), como las tiene
 // el usuario, en vez de apagadas. Es la suite `components`. ble.sh en WSL
@@ -100,8 +107,34 @@ if ((shellAssistOnly || withComponents) && process.platform === 'win32') {
 // probar WSL en esa build): E2E_SKIP_WSL=1 deja fuera todas las distros de
 // WSL, como en un equipo que no lo tiene. Las demás shells se prueban igual y
 // el informe lo apunta (`environment-probe-skipped` con el motivo).
-const SKIP_WSL = process.platform === 'win32' && process.env.E2E_SKIP_WSL === '1';
-const SKIP_WSL_REASON = 'E2E_SKIP_WSL=1: esta ronda no prueba WSL';
+// 23-12 (Romen: «quitar las pruebas de wsl1, y advertir que pasa con ellas y
+// por qué, ponerlas en una suite a parte»): una distro en WSL1 también deja
+// fuera WSL salvo con E2E_ALLOW_WSL1=1 (la suite opcional `wsl1`). En la VM de
+// pruebas, el controlador de WSL1 (LXCORE.SYS 10.0.26100.8521) tumbó Windows
+// siete veces en dos días con un pantallazo azul KMODE_EXCEPTION_NOT_HANDLED
+// (0x1E, c0000005 en LXCORE+0x8dd7d, proceso «dash»), siempre mientras los E2E
+// abrían pestañas y REPL de Ubuntu. El minidump del 22-12 lo confirma. Con la
+// distro en WSL2, que no usa LXCORE, no se ha vuelto a caer.
+function wsl1Distros() {
+    if (process.platform !== 'win32') return [];
+    try {
+        const raw = execFileSync('wsl.exe', ['--list', '--verbose'], { timeout: 15_000, windowsHide: true });
+        const utf16 = raw.length % 2 === 0 ? raw.toString('utf16le').replace(/\0/g, '') : '';
+        const text = /[A-Za-z]/.test(utf16) ? utf16 : raw.toString('utf8').replace(/\0/g, '');
+        return text.split(/\r?\n/)
+            .map((line) => line.trim().replace(/^\*\s*/, '').split(/\s+/))
+            .filter((tokens) => tokens.length >= 3 && tokens[tokens.length - 1] === '1')
+            .map((tokens) => tokens[0]);
+    } catch {
+        return [];
+    }
+}
+const WSL1_DISTROS = process.env.E2E_ALLOW_WSL1 === '1' || process.env.E2E_SKIP_WSL === '1' ? [] : wsl1Distros();
+const SKIP_WSL = process.platform === 'win32' && (process.env.E2E_SKIP_WSL === '1' || WSL1_DISTROS.length > 0);
+const SKIP_WSL_REASON = WSL1_DISTROS.length > 0
+    ? `WSL1 en ${WSL1_DISTROS.join(', ')}: su controlador (LXCORE.SYS) tumbó la VM con un pantallazo azul 0x1E durante los E2E; pásala a WSL2 (wsl --set-version <distro> 2) o pruébala aparte con la suite wsl1 (E2E_ALLOW_WSL1=1)`
+    : 'E2E_SKIP_WSL=1: esta ronda no prueba WSL';
+if (WSL1_DISTROS.length > 0) process.stderr.write(`AVISO: se omite WSL. ${SKIP_WSL_REASON}.\n`);
 const isWslId = (id) => String(id ?? '').toLowerCase().startsWith('wsl:');
 // bash en WSL con ble.sh: se instala en el /tmp de la distro (no en su carpeta
 // personal) y la app lo carga desde ahí. E2E_SHELL_ASSIST_WSL=0 lo omite.
@@ -183,17 +216,6 @@ if (process.platform === 'win32' && !nativeDriver) {
 if (process.platform === 'win32' && !nativeDriver) {
     throw new Error('No se encontró Edge WebDriver compatible con WebView2. Ejecuta windows/build.ps1 -InstallE2eDriver o define TAURI_NATIVE_DRIVER.');
 }
-async function findFreePort() {
-    return new Promise((resolve, reject) => {
-        const server = createServer();
-        server.once('error', reject);
-        server.listen({ host: '127.0.0.1', port: 0 }, () => {
-            const address = server.address();
-            const port = typeof address === 'object' && address ? address.port : null;
-            server.close((error) => error ? reject(error) : port ? resolve(port) : reject(new Error('No se pudo reservar un puerto E2E')));
-        });
-    });
-}
 const driverPort = process.env.TAURI_DRIVER_PORT ?? String(await findFreePort());
 const nativePort = process.env.TAURI_NATIVE_PORT ?? String(await findFreePort());
 const webdriverRequestTimeoutMs = Math.min(300_000, Math.max(1_000, Number(process.env.E2E_WEBDRIVER_TIMEOUT_MS) || 90_000));
@@ -258,6 +280,24 @@ async function applicationProcessIds() {
 }
 
 const preExistingApplicationPids = new Set(await applicationProcessIds());
+// Con otra prueba a la vez (E2E_TOGETHER=1), «los que no estaban» incluiría su
+// ventana: se cierran solo los que cuelgan del driver de esta.
+let ownApplicationAsked = null;
+let ownApplicationPids = null;
+const isOwnApplication = (pid) => (process.env.E2E_TOGETHER === '1' ? ownApplicationPids?.includes(pid) === true : !preExistingApplicationPids.has(pid));
+async function findOwnApplicationPids() {
+    const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }',
+    ], { windowsHide: true, timeout: 30_000, maxBuffer: 1 << 24 });
+    const processes = String(stdout).split(/\r?\n/u).map((line) => /^(\d+) (\d+) (.*)$/u.exec(line.trim())).filter(Boolean)
+        .map(([, pid, parent, name]) => ({ pid: Number(pid), parent: Number(parent), name: name.toLowerCase() }));
+    const family = new Set([driver.pid]);
+    for (let size = 0; size !== family.size;) {
+        size = family.size;
+        for (const { pid, parent } of processes) if (family.has(parent)) family.add(pid);
+    }
+    return processes.filter(({ pid, name }) => family.has(pid) && name === 'wterminal.exe').map(({ pid }) => pid);
+}
 const adminCompatTestPath = process.platform === 'win32' ? resolve(application) : null;
 let previousAdminCompatValue;
 let adminCompatProbePrepared = false;
@@ -358,7 +398,7 @@ const parseDuration = (name, fallback, minimum, maximum) => {
         ? Math.min(maximum, Math.max(minimum, Math.floor(value)))
         : fallback;
 };
-const POLL_INTERVAL_MS = parseDuration('E2E_POLL_INTERVAL_MS', 100, 25, 1000);
+const POLL_INTERVAL_MS = parseDuration('E2E_POLL_INTERVAL_MS', 40, 25, 1000);
 const WM_TRANSITION_TIMEOUT_MS = parseDuration('E2E_WM_TIMEOUT_MS', 1800, 500, 5000);
 const FOCUS_SETTLE_MS = parseDuration('E2E_FOCUS_SETTLE_MS', 100, 25, 1000);
 // Cubre el reposo de la salida y los reajustes que programa a 1,2 s y 2,4 s.
@@ -461,6 +501,9 @@ const ansiStylesOnly = process.env.E2E_ANSI_STYLES_ONLY === '1';
 // tema propio, paleta ANSI propia pintada de verdad en xterm, y la lista de
 // tipos de la Biblioteca que sigue abierta al marcar casillas.
 const appearanceOnly = process.env.E2E_APPEARANCE_ONLY === '1';
+// 20-12 (Romen: «un recorrido de Ajustes que cambie un ajuste, compruebe su
+// efecto, lo restaure y pase al siguiente»).
+const settingsWalkthroughOnly = process.env.E2E_SETTINGS_WALKTHROUGH_ONLY === '1';
 // Paleta de comandos: Ctrl+Shift+P, navegación con teclado, filtrado y acciones
 // reales (Ajustes, un comando `:` con salida, limpiar, nueva pestaña). El eco
 // de la orden siguiente debe seguir pegado al prompt: nada se escribe solo en
@@ -488,15 +531,26 @@ const realInstallOnly = process.env.E2E_REAL_INSTALL_ONLY === '1' && process.pla
 // hace él: un .bat en la pestaña cmd, un .ps1 que abre una pestaña de
 // PowerShell nueva y el mismo .ps1 otra vez en esa pestaña.
 const libraryAtOnceOnly = process.env.E2E_LIBRARY_AT_ONCE_ONLY === '1';
+// Los tipos de archivo de la Biblioteca y la Ruta actual (26-12): los mismos
+// que la integración con Windows, y se ejecutan con la misma orden.
+const libraryTypesOnly = process.env.E2E_LIBRARY_TYPES_ONLY === '1';
 // `:set` (12-11): cualquier ajuste por su nombre desde la terminal.
 const internalSetOnly = process.env.E2E_INTERNAL_SET_ONLY === '1';
 // Intro con la ventana minimizada (13-11): una orden larga, y una corta de
 // control, se tienen que ejecutar aunque la ventana no se vea. Es el
 // experimento del fallo intermitente de `tab-tools` (builds 56 y 58).
 const hiddenEnterOnly = process.env.E2E_HIDDEN_ENTER_ONLY === '1';
+// Carpetas de una prueba que se borran al final, con la aplicación ya cerrada:
+// antes, la shell de una pestaña que está dentro no las suelta.
+const temporaryFolders = [];
+async function temporaryFolder(prefix) {
+    const folder = await mkdtemp(join(tmpdir(), prefix));
+    temporaryFolders.push(folder);
+    return folder;
+}
 let saveOutputFile = null;
-if (tabToolsOnly) {
-    saveOutputFile = join(await mkdtemp(join(tmpdir(), 'wterminal-e2e-salida-')), 'salida.txt');
+if (tabToolsOnly || process.env.E2E_SKIN_EDITOR_ONLY === '1') {
+    saveOutputFile = join(await temporaryFolder('wterminal-e2e-salida-'), 'salida.txt');
     process.env.LTERMINAL_E2E_SAVE_OUTPUT_PATH = saveOutputFile;
     process.env.LTERMINAL_E2E_TESTING = '1';
 }
@@ -583,6 +637,42 @@ if (adbRefreshOnly) {
     await chmod(fakeAdbPath, 0o755);
     process.env.PATH = [fakeAdbDirectory, process.env.PATH].filter(Boolean).join(delimiter);
 }
+// La cola de lo elegido en el instalador, con un `winget` simulado delante en el
+// PATH: cada programa espera a que la prueba le diga con qué código acabar.
+const installQueueOnly = process.env.E2E_INSTALL_QUEUE_ONLY === '1';
+// Ya instalado, y cuatro que casi nadie tiene, en el orden del instalador.
+const QUEUE_READY = 'winget-git';
+const QUEUE_PROGRAMS = [['winget-octave', 'GNU.Octave'], ['winget-maxima', 'MaximaTeam.Maxima'], ['winget-supercollider', 'SuperCollider.SuperCollider'], ['winget-swipl', 'SWI-Prolog.SWI-Prolog']];
+let fakeWingetDirectory = null;
+if (installQueueOnly) {
+    if (process.platform !== 'win32') throw new Error('E2E_INSTALL_QUEUE_ONLY simula winget, que solo existe en Windows');
+    fakeWingetDirectory = await temporaryFolder('wterminal-e2e-winget-');
+    await mkdir(join(fakeWingetDirectory, 'bin'));
+    await writeFile(join(fakeWingetDirectory, 'bin', 'winget.cmd'), [
+        '@echo off',
+        // Lo que contesta el de verdad cuando no encuentra el paquete.
+        'if /i not "%~1"=="install" exit /b -1978335212',
+        `>>"${join(fakeWingetDirectory, 'llamadas.txt')}" echo %~3`,
+        'echo WTERMINAL_FAKE_WINGET %~3',
+        ':espera',
+        `if exist "${fakeWingetDirectory}\\%~3.codigo" goto fin`,
+        'ping -n 2 127.0.0.1 >nul',
+        'goto espera',
+        ':fin',
+        `set /p CODIGO=<"${fakeWingetDirectory}\\%~3.codigo"`,
+        'exit /b %CODIGO%',
+        '',
+    ].join('\r\n'));
+    // Sin el de verdad a mano: esta prueba no puede instalar nada.
+    const realWinget = (process.env.PATH ?? '').split(delimiter).filter((dir) => dir && existsSync(join(dir, 'winget.exe')));
+    const appAliases = join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps');
+    process.env.PATH = [join(fakeWingetDirectory, 'bin'), ...process.env.PATH.split(delimiter).filter((dir) => dir && !realWinget.includes(dir) && resolve(dir) !== resolve(appAliases))].join(delimiter);
+    process.env.LTERMINAL_E2E_HIDDEN_PATH_DIRS = [...realWinget, appAliases].join(delimiter);
+    process.env.LTERMINAL_E2E_NO_PROGRAM_DIRS = '1';
+    const dataDir = join(process.env.LTERMINAL_E2E_APP_DATA_DIR, 'wterminal');
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(join(dataDir, 'perfil-programas-pendientes.json'), JSON.stringify({ profile: '', ids: [...QUEUE_PROGRAMS.map(([id]) => id), QUEUE_READY] }));
+}
 // Asistentes de IA simulados: un `ollama.cmd` en un PATH propio (npm instala
 // así las CLIs en Windows), el manifiesto de un modelo descargado y un Claude
 // Code FUERA del PATH, donde lo deja la app de escritorio de Claude
@@ -597,7 +687,7 @@ const aiEnvironmentsOnly = process.env.E2E_AI_ENVIRONMENTS_ONLY === '1';
 let fakeAiDirectory = null;
 // Los avisos (24-11) también: el consejero solo sale con un agente al que
 // preguntar, y el simulado no depende de lo que tenga instalado el equipo.
-if (aiEnvironmentsOnly || process.env.E2E_NOTICES_ONLY === '1') {
+if (aiEnvironmentsOnly || process.env.E2E_NOTICES_ONLY === '1' || process.env.E2E_SKIN_REACH_ONLY === '1') {
     if (process.platform !== 'win32') throw new Error('E2E_AI_ENVIRONMENTS_ONLY simula las CLIs con archivos .cmd de Windows');
     fakeAiDirectory = await mkdtemp(join(tmpdir(), 'wterminal-e2e-ai-'));
     const fakeAiBin = join(fakeAiDirectory, 'bin');
@@ -681,7 +771,7 @@ let fakeTuiDirectory = null;
 let fakeTuiReport = null;
 if (aiTuiOnly) {
     if (process.platform !== 'win32') throw new Error('E2E_AI_TUI_ONLY simula la CLI con un archivo .cmd de Windows');
-    fakeTuiDirectory = await mkdtemp(join(tmpdir(), 'wterminal-e2e-tui-'));
+    fakeTuiDirectory = await temporaryFolder('wterminal-e2e-tui-');
     const fakeTuiBin = join(fakeTuiDirectory, 'bin');
     await mkdir(fakeTuiBin, { recursive: true });
     fakeTuiReport = join(fakeTuiDirectory, 'report.jsonl');
@@ -691,7 +781,7 @@ if (aiTuiOnly) {
     await writeFile(join(fakeTuiBin, 'amp.cmd'), `@echo off\r\n"${process.execPath}" "${fakeTuiSimulator}" --alt %*\r\n`);
     await writeFile(join(fakeTuiBin, 'claude.cmd'), `@echo off\r\n"${process.execPath}" "${fakeTuiSimulator}" %*\r\n`);
     // Un programa que no es una IA (como vim o htop) en pantalla alternativa.
-    await writeFile(join(fakeTuiBin, 'fakevim.cmd'), `@echo off\r\n"${process.execPath}" "${fakeTuiSimulator}" --alt %*\r\n`);
+    await writeFile(join(fakeTuiBin, 'fakevim.cmd'), `@echo off\r\n"${process.execPath}" "${fakeTuiSimulator}" --alt --keep-colors %*\r\n`);
     const realAmpDirs = [];
     const keptPath = [];
     for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
@@ -946,7 +1036,7 @@ if (process.env.E2E_LOW_POWER_ONLY === '1') {
 // 11-12: el contrato público usa una tubería de control propia de la prueba
 // (`WTERMINAL_PIPE`): sin ella la copia de prueba no abre ninguna, y así nunca
 // se queda la del WTerminal de verdad del usuario.
-if (process.env.E2E_EXTERNAL_OPEN_ONLY === '1') {
+if (process.env.E2E_EXTERNAL_OPEN_ONLY === '1' || process.env.E2E_STARTUP_INPUT_ONLY === '1') {
     process.env.WTERMINAL_PIPE = `wterminal-e2e-${process.pid}`;
     process.env.LTERMINAL_E2E_TESTING = '1';
 }
@@ -1092,7 +1182,11 @@ const comprehensiveVisualAudit = process.env.E2E_FULL_VISUAL_AUDIT === '1';
 // Una auditoría completa siempre conserva vídeo: sin él solo se valida el
 // DOM y no el recorrido visual de la ventana, el teclado, el scroll y los
 // cambios de tamaño. Los demás escenarios siguen optando por E2E_CAPTURE_VIDEO.
-const captureVideo = process.env.E2E_CAPTURE_VIDEO === '1' || dependencyAuditOnly || comprehensiveVisualAudit;
+// La del catálogo (`dependency-catalog`) comprueba lo mismo de cada acción,
+// pero lee cada grupo de una vez y solo se desplaza hasta una muestra: sin
+// vídeo y sin la segunda vuelta tarjeta a tarjeta (95 min en la build 40).
+const dependencySampleWalk = process.env.E2E_DEPENDENCY_SAMPLE_WALK === '1';
+const captureVideo = process.env.E2E_CAPTURE_VIDEO === '1' || (dependencyAuditOnly && !dependencySampleWalk) || comprehensiveVisualAudit;
 // En la auditoría completa el vídeo también recorre cada tarjeta visible de
 // acción. No pulsa sus botones: solo desplaza la opción al centro y deja que
 // el muestreador de la ventana la grabe. Se puede desactivar para smoke cortos.
@@ -1218,7 +1312,7 @@ let windowVideoSampleBurst = null;
 let nativeWindowPreludeTask = null;
 let nativeWindowPreludeRecorder = null;
 let nativeWindowPreludeDirectory = null;
-let diagnosticWindowHiderTimer = null;
+let diagnosticWindowHider = null;
 let runnerConsoleHidden = false;
 // Fallos que no deben cortar la pasada: la matriz de shells y REPL sigue con
 // el resto de entornos y el E2E con sus fases siguientes. Se declaran todos
@@ -1226,6 +1320,8 @@ let runnerConsoleHidden = false;
 const deferredFailures = [];
 const smokeReport = {
     schemaVersion: 1,
+    // El informe de la versión solo admite repetir una prueba sobre el mismo ejecutable.
+    binarySha256: createHash('sha256').update(readFileSync(application)).digest('hex'),
     token: smokeToken,
     startedAt: new Date(smokeStartedAt).toISOString(),
     host: {
@@ -2045,8 +2141,9 @@ async function extendVideoThroughE2eTeardown() {
     }
 }
 
-async function hideWebView2DiagnosticWindows() {
-    if (process.platform !== 'win32') return;
+/** Una vez, o repitiéndolo `seconds` segundos dentro del mismo proceso. */
+function hideWebView2DiagnosticWindows(seconds = 0) {
+    if (process.platform !== 'win32') return null;
     // WebView2 puede abrir una consola de diagnóstico cuando se activa CDP.
     // No es una ventana de WTerminal y no debe aparecer como falso fallo en el
     // último fotograma del vídeo. Se oculta solo después de cerrar la sesión
@@ -2071,6 +2168,8 @@ public static class E2EWindowHider {
     }
 }
 '@;
+\$until = (Get-Date).AddSeconds(${seconds});
+do {
 \$targets = @{};
 Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { \$targets[[uint32]\$_.Id] = \$true };
 \$webViewPids = @([uint32[]](\$targets.Keys));
@@ -2080,28 +2179,22 @@ if (\$webViewPids.Count -gt 0) {
         Where-Object { \$webViewPids -contains [uint32]\$_.ParentProcessId } |
         ForEach-Object { \$targets[[uint32]\$_.ProcessId] = \$true };
 }
-[E2EWindowHider]::Hide([uint32[]](\$targets.Keys | ForEach-Object { [uint32]\$_ }))`;
-    await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+[E2EWindowHider]::Hide([uint32[]](\$targets.Keys | ForEach-Object { [uint32]\$_ }));
+if (\$until -gt (Get-Date)) { Start-Sleep -Milliseconds 500 }
+} while (\$until -gt (Get-Date))`;
+    const running = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
         windowsHide: true,
-        timeout: 5000,
-    }).catch(() => {});
+        timeout: seconds * 1000 + 5000,
+    });
+    return Object.assign(running.catch(() => {}), { child: running.child });
 }
 
 function startDiagnosticWindowHider() {
-    if (process.platform !== 'win32' || diagnosticWindowHiderTimer) return;
     // La consola puede aparecer unos cientos de milisegundos después de
-    // crear WebView2. Repetimos la ocultación solo durante el arranque para
-    // que no entre en las capturas, sin mantener un proceso auxiliar durante
-    // el resto del recorrido.
-    diagnosticWindowHiderTimer = setInterval(() => {
-        void hideWebView2DiagnosticWindows();
-    }, 500);
-    setTimeout(() => {
-        if (diagnosticWindowHiderTimer) {
-            clearInterval(diagnosticWindowHiderTimer);
-            diagnosticWindowHiderTimer = null;
-        }
-    }, 20000);
+    // crear WebView2: se repite solo durante el arranque. En un único proceso:
+    // abrir un PowerShell cada medio segundo los acumulaba si arrancar uno
+    // tarda más que eso (tras una actualización de .NET), y ahogaban la CPU.
+    diagnosticWindowHider ??= hideWebView2DiagnosticWindows(20);
 }
 
 async function setRunnerConsoleVisible(visible) {
@@ -2220,8 +2313,158 @@ async function request(path, method = 'GET', body, timeoutMs = webdriverRequestT
 // trama parcialmente repintada en xterm. Guardamos capturas PNG en los
 // puntos de transición que históricamente daban problemas y las enlazamos al
 // informe para poder inspeccionarlas después de una ejecución real.
+// Controles que desentonan en lo que se ve: con el aspecto de fábrica del
+// navegador, o un botón de texto distinto de los de su misma fila. El botón de
+// importar perfil .ps1 llevaba así varias versiones y ninguna prueba lo miraba
+// (26-12). Se revisa en cada captura y, si hay alguno, la pasada falla.
+async function controlStyleOutliers() {
+    return request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `
+            const found = [];
+            const name = (node) => (node.dataset.testid || node.getAttribute('aria-label') || node.textContent || node.id || node.tagName).trim().slice(0, 60);
+            const shown = (node) => {
+                const rect = node.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0 && !node.closest('.xterm') && node.checkVisibility();
+            };
+            const plain = 'button, select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"])';
+            for (const node of document.querySelectorAll(plain)) {
+                if (shown(node) && (/outset|inset/u.test(getComputedStyle(node).borderTopStyle) || /^"?Arial/u.test(getComputedStyle(node).fontFamily))) {
+                    found.push({ control: name(node), problem: 'aspecto de fábrica del navegador' });
+                }
+            }
+            const rows = new Map();
+            for (const node of document.querySelectorAll('button:not([role="tab"], .panel-close)')) {
+                // Sin borde a la vista es un rótulo que se pulsa (el título de una lista), no un botón.
+                const border = getComputedStyle(node);
+                if (!shown(node) || node.innerText.trim().length < 3 || border.borderTopStyle === 'none' || border.borderTopWidth === '0px' || border.borderTopColor === 'rgba(0, 0, 0, 0)') continue;
+                const siblings = rows.get(node.parentElement) ?? [];
+                siblings.push(node);
+                rows.set(node.parentElement, siblings);
+            }
+            for (const buttons of rows.values()) {
+                const looks = buttons.map((node) => {
+                    const style = getComputedStyle(node);
+                    return { node, top: Math.round(node.getBoundingClientRect().top), look: [style.fontFamily, style.fontSize, style.borderTopLeftRadius].join(' | ') };
+                });
+                for (const { node, top, look } of looks) {
+                    const others = looks.filter((other) => other.node !== node && Math.abs(other.top - top) <= 2);
+                    if (others.length && others.every((other) => other.look !== look)) {
+                        found.push({ control: name(node), problem: 'distinto de su fila', look, others: others[0].look, next: name(others[0].node) });
+                    }
+                }
+            }
+            // Un valor que no cabe se lee como otro: «10» por 100 en el tamaño de la interfaz (26-12).
+            const pen = document.createElement('canvas').getContext('2d');
+            for (const node of document.querySelectorAll('input[type="number"], select')) {
+                if (!shown(node)) continue;
+                const style = getComputedStyle(node);
+                pen.font = style.font;
+                // De un desplegable, cualquiera de sus valores: se puede elegir el
+                // más largo. Si crece con su valor (field-sizing), el que enseña.
+                const text = node.tagName === 'SELECT' && style.fieldSizing === 'content'
+                    ? node.selectedOptions[0]?.textContent.trim() ?? ''
+                    : node.tagName === 'SELECT'
+                    ? [...node.options].map((option) => option.textContent.trim()).reduce((a, b) => (pen.measureText(b).width > pen.measureText(a).width ? b : a), '')
+                    : node.value;
+                // Las flechas del número tapan unos 16 px por la derecha.
+                const room = node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - (node.tagName === 'SELECT' ? 0 : 16);
+                if (pen.measureText(text).width > room + 1) found.push({ control: name(node), problem: 'valor cortado', look: text });
+            }
+            // Casillas de la misma fila a distinta altura.
+            for (const grid of document.querySelectorAll('.grid')) {
+                const controls = [...grid.children].map((field) => field.querySelector(':scope > input, :scope > select')).filter((node) => node && shown(node));
+                for (const [index, node] of controls.entries()) {
+                    const gap = index ? Math.abs(node.getBoundingClientRect().bottom - controls[index - 1].getBoundingClientRect().bottom) : 0;
+                    if (gap > 2 && gap < 24) found.push({ control: name(node), problem: 'desalineado con su fila', look: gap + ' px' });
+                }
+            }
+            return found;
+        `,
+        args: [],
+    });
+}
+
+const styleOutliers = new Map();
+
+// Un banner con margen para la imagen y sin ella: solo se veía mirando las
+// capturas. Se revisa en todas, en cualquier panel a la vista, con margen para
+// que termine de pintarse.
+const bannersWithoutImage = new Set();
+async function noteBannersWithoutImage(label) {
+    const missing = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `return [...document.querySelectorAll('.cell:not(.hidden)')].flatMap((cell) => {
+            const rows = [...cell.querySelectorAll('.xterm-rows > div')];
+            const text = rows.map((row) => row.textContent.replace(/\\u00a0/g, ' ').trimEnd());
+            const images = [...cell.querySelectorAll('.banner-image-decoration img')]
+                .filter((image) => image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().height > 0)
+                .map((image) => image.closest('.banner-image-decoration').getBoundingClientRect().top);
+            return rows.filter((row, index) => {
+                const margin = /^( {10,42})\\S.* \\d+\\.\\d+\\.\\d+$/.exec(text[index])?.[1];
+                return margin && new RegExp('^' + margin + '\\\\S').test(text[index + 1] ?? '')
+                    && !images.some((top) => Math.abs(top - row.getBoundingClientRect().top) <= 2);
+            }).map((row) => row.textContent.trim());
+        });`,
+        args: [],
+    });
+    const deadline = Date.now() + 3000;
+    let found = await missing();
+    while (found.length && Date.now() < deadline) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
+        found = await missing();
+    }
+    if (!found.length || !(await invokeJson('settings_get')).preferences.bannerImage) return;
+    bannersWithoutImage.add(String(label));
+}
+
+// Una barra horizontal sin nada más ancho que el panel: lleva a un hueco vacío.
+// También se revisa en todas, con margen para que la app vuelva a medir.
+const barsWithoutText = new Map();
+async function noteBarsWithoutText(label) {
+    const extra = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `return [...document.querySelectorAll('.cell:not(.hidden) .terminal-host')].flatMap((host) => {
+            if (host.clientWidth < 2 || getComputedStyle(host).overflowX === 'hidden' || host.scrollWidth <= host.clientWidth + 1) return [];
+            const right = host.getBoundingClientRect().left - host.scrollLeft + host.clientWidth;
+            const ends = [...host.querySelectorAll('.xterm-rows > div')].map((row) => {
+                const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+                let end = 0;
+                while (walker.nextNode()) {
+                    const glyphs = walker.currentNode.data.trimEnd().length;
+                    if (!glyphs) continue;
+                    const range = document.createRange();
+                    range.setStart(walker.currentNode, 0);
+                    range.setEnd(walker.currentNode, glyphs);
+                    end = Math.max(end, range.getBoundingClientRect().right);
+                }
+                return end;
+            });
+            if (Math.max(0, ...ends) > right - 2) return [];
+            return [{ scrollWidth: host.scrollWidth, clientWidth: host.clientWidth, scrollLeft: host.scrollLeft,
+                textEnd: Math.round(Math.max(0, ...ends) - (right - host.clientWidth)),
+                published: host.style.getPropertyValue('--terminal-content-width'), data: { ...host.closest('[data-fit-skip]')?.dataset, ...host.dataset },
+                wide: [...host.querySelectorAll('*')].filter((node) => node.getBoundingClientRect().right > right + 1).slice(0, 8)
+                    .map((node) => \`\${node.tagName}.\${node.className} \${Math.round(node.getBoundingClientRect().width)} [\${(node.getAttribute('style') ?? '').slice(0, 160)}]\`) }];
+        });`,
+        args: [],
+    });
+    const deadline = Date.now() + 5000;
+    const first = await extra();
+    let found = first;
+    while (found.length && Date.now() < deadline) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
+        found = await extra();
+    }
+    if (first.length) recordEvent('horizontal-bar-without-text', { label: String(label), stays: found.length > 0, first });
+    if (found.length) barsWithoutText.set(String(label), found);
+}
+
 async function captureScreenshot(label) {
     if (!captureScreenshots || !sessionId) return null;
+    for (const outlier of await controlStyleOutliers().catch(() => []) ?? []) {
+        const key = `${outlier.control}: ${outlier.problem}`;
+        if (!styleOutliers.has(key)) styleOutliers.set(key, { ...outlier, capture: String(label) });
+    }
+    await noteBannersWithoutImage(label).catch(() => {});
+    await noteBarsWithoutText(label).catch(() => {});
     const safeLabel = String(label).replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 120) || 'capture';
     const index = String(smokeReport.captures.length + 1).padStart(2, '0');
     const path = join(captureDirectory, `${index}-${safeLabel}.png`);
@@ -2401,6 +2644,7 @@ async function stopApplicationProcessTree() {
 
     let processIds;
     try {
+        if (process.env.E2E_TOGETHER === '1') ownApplicationPids = await (ownApplicationAsked ?? findOwnApplicationPids());
         processIds = await applicationProcessIds();
     } catch (error) {
         return {
@@ -2412,7 +2656,7 @@ async function stopApplicationProcessTree() {
             durationMs: Date.now() - startedAt,
         };
     }
-    const ownedProcessIds = processIds.filter((pid) => !preExistingApplicationPids.has(pid));
+    const ownedProcessIds = processIds.filter(isOwnApplication);
     const terminatedPids = new Set(ownedProcessIds);
     const killApplicationPids = async (pids) => {
         for (const pid of pids) {
@@ -2429,10 +2673,10 @@ async function stopApplicationProcessTree() {
     const deadline = Date.now() + 8000;
     let remaining = [];
     let stableEmptyChecks = 0;
-    while (Date.now() < deadline && stableEmptyChecks < 10) {
+    while (Date.now() < deadline && stableEmptyChecks < 3) {
         await new Promise((resolve) => setTimeout(resolve, 150));
         try {
-            remaining = (await applicationProcessIds()).filter((pid) => !preExistingApplicationPids.has(pid));
+            remaining = (await applicationProcessIds()).filter(isOwnApplication);
             const newlyDetected = remaining.filter((pid) => !terminatedPids.has(pid));
             if (newlyDetected.length > 0) {
                 newlyDetected.forEach((pid) => terminatedPids.add(pid));
@@ -2585,7 +2829,21 @@ async function scrollIntoView(element) {
 
 async function clickInView(element) {
     await scrollIntoView(element);
-    await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_MS));
+    // Hasta que se queda quieto: dos fotogramas en el mismo sitio.
+    await request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `const node = arguments[0], limit = performance.now() + 500;
+            return new Promise((done) => {
+                let last = '', still = 0;
+                const look = () => {
+                    const { left, top } = node.getBoundingClientRect();
+                    still = last === left + ',' + top ? still + 1 : 0;
+                    last = left + ',' + top;
+                    if (still >= 2 || performance.now() > limit) done(true); else requestAnimationFrame(look);
+                };
+                look();
+            });`,
+        args: [{ [elementKey]: element }],
+    });
     await click(element);
 }
 
@@ -2808,13 +3066,12 @@ async function installPageErrorCollector() {
 async function waitForSettingsAutosave() {
     // El guardado automático se agrupa durante unos cientos de milisegundos
     // para no escribir preferencias por cada carácter de un campo de texto.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // Un cambio se ve en el acto («pending»); si no se ve ninguno, medio segundo.
+    const settled = async () => ['saved', 'idle'].includes(await attribute(await findWhenReady('[data-testid="settings-autosave"]'), 'data-state'));
+    const seenBy = Date.now() + 500;
+    while (Date.now() < seenBy && await settled()) await new Promise((resolve) => setTimeout(resolve, 25));
     try {
-        await waitUntil(async () => {
-            const state = await findWhenReady('[data-testid="settings-autosave"]');
-            const value = await attribute(state, 'data-state');
-            return value === 'saved' || value === 'idle';
-        }, 10000, 'guardado automático de Ajustes');
+        await waitUntil(settled, 10000, 'guardado automático de Ajustes');
     } catch (error) {
         // ¿Responde el backend? Si `settings_get` y un `settings_save` directo
         // (con las mismas preferencias) contestan, lo atascado es la cola de
@@ -2911,18 +3168,11 @@ async function assertLanguageAnchors(language, expected) {
     if (mismatches.length) {
         throw new Error(`Texto hardcodeado o traducción incompleta para ${language}: ${JSON.stringify({ mismatches, actual })}`);
     }
-    // Las ocho pestañas de la reorganización del 22-11 (SettingsPanel.svelte).
-    const expectedTabs = [
-        expected['settings.appearance'],
-        expected['settings.terminal'],
-        expected['settings.aiTab'],
-        expected['settings.general'],
-        expected['settings.shortcutsTab'],
-        expected['settings.system'],
-        expected['settings.programs'],
-        expected['settings.about'],
-    ];
-    if (!expectedTabs.every((label) => actual.tabs.includes(label))) {
+    // Las categorías salen de `settings-tabs.ts`: escritas aquí, se quedaron
+    // viejas al rehacer Ajustes.
+    const source = await readFile(join(projectRoot, 'src', 'lib', 'settings-tabs.ts'), 'utf8');
+    const expectedTabs = [...source.matchAll(/labelKey: '([^']+)'/gu)].map((match) => expected[match[1]]);
+    if (expectedTabs.length < 5 || JSON.stringify(actual.tabs) !== JSON.stringify(expectedTabs)) {
         throw new Error(`Las pestañas de Ajustes no están traducidas en ${language}: ${JSON.stringify({ expectedTabs, actualTabs: actual.tabs })}`);
     }
     return actual;
@@ -2997,7 +3247,8 @@ async function exerciseLanguageSweep() {
         for (let attempt = 0; attempt < 15; attempt += 1) {
             await new Promise((resolve) => setTimeout(resolve, 400));
             const current = JSON.stringify(await visibleText());
-            if (current === previous) return JSON.parse(current);
+            // Una lista que sigue cargando todavía no ha enseñado sus textos.
+            if (current === previous && !(await findAll('[data-testid$="-pending"]')).length) return JSON.parse(current);
             previous = current;
         }
         return JSON.parse(previous);
@@ -3274,8 +3525,8 @@ async function settingsTabOf(testid) {
 async function openSettingsTabOf(css) {
     const testid = /data-testid="((?:settings|shortcut)-[A-Za-z0-9-]+)"/u.exec(css)?.[1];
     if (!testid || testid.startsWith('settings-tab-')) return false;
-    // Los campos de atajos (`shortcut-…`) se pintan en bucle: todos en Atajos.
-    const tab = testid.startsWith('shortcut-') ? 'shortcuts' : await settingsTabOf(testid);
+    // Los campos de atajos (`shortcut-…`) se pintan en bucle: todos en Personalización.
+    const tab = testid.startsWith('shortcut-') ? 'appearance' : await settingsTabOf(testid);
     if (!tab) return false;
     return request(`/session/${sessionId}/execute/sync`, 'POST', {
         script: `const tab = document.querySelector('[role="dialog"] [data-testid="settings-tab-' + arguments[0] + '"]');
@@ -3504,6 +3755,8 @@ async function exerciseExplorerDoubleClick() {
             script: `arguments[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 120, button: 2 }));`,
             args: [{ [elementKey]: sizeTarget }],
         });
+        await findWhenReady('[data-testid="explorer-menu-size"]');
+        await captureScreenshot('explorador-menu');
         await clickWhenReady('[data-testid="explorer-menu-size"]');
         const measuredSize = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
             script: `const entry = [...document.querySelectorAll('.explorer .entry')].find((item) => item.querySelector('.name')?.textContent?.trim() === arguments[0]);
@@ -3729,6 +3982,45 @@ async function waitForPaneStartup(pane, timeoutMs) {
         return pane?.dataset.startupReady === 'true';`,
         args: [{ [elementKey]: pane }],
     }), timeoutMs, 'arranque visual completo de una shell lenta en frío');
+}
+
+/** Una pestaña nueva acepta teclas en cuanto enseña su prompt: en cualquier
+ *  idioma, con filas del banner ocultas y en una carpeta que se llame como la
+ *  app. Reconocer mal el banner retenía el teclado hasta el seguro de 35 s. */
+async function exerciseStartupInput() {
+    const original = (await invokeJson('settings_get')).preferences;
+    const folder = await mkdtemp(join(tmpdir(), 'WTerminal Projects-'));
+    const languages = (await readdir(join(process.cwd(), 'src-tauri', 'locales')))
+        .filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -5));
+    const cases = [
+        ...languages.map((language) => ({ name: language, change: { language } })),
+        { name: 'sin memoria ni tiempo activo', change: { bannerHiddenItems: 'memory,uptime' } },
+        { name: 'solo el título', change: { bannerHiddenItems: 'system,host,kernel,environment,motherboard,cpu,gpu,memory,storage,uptime,datetime' } },
+        { name: 'sin imagen', change: { bannerImage: false } },
+        { name: 'PowerShell', shell: 'powershell', change: {} },
+    ];
+    const times = {};
+    try {
+        for (const { name, change, shell = 'cmd' } of cases) {
+            await invokeJson('settings_save', { incoming: { ...original, ...change } });
+            const opened = JSON.parse((await execFile(application, ['open', '--cwd', folder, '--shell', shell, '--json'],
+                { env: process.env, timeout: 90000, windowsHide: true })).stdout.trim());
+            if (!opened.tabId) throw new Error(`No se abrió la pestaña de «${name}»: ${JSON.stringify(opened)}`);
+            const pane = await findWhenReady(`.cell:not(.hidden)[data-tab-id="${opened.tabId}"]`);
+            await waitUntil(async () => (await tabTextOf(opened.tabId)).includes(`${basename(folder)}>`), 30000, `prompt de «${name}»`);
+            const promptAt = Date.now();
+            await waitForPaneStartup(pane, 5000).catch((error) => {
+                throw new Error(`«${name}»: el prompt está a la vista y no se puede escribir`, { cause: error });
+            });
+            times[name] = Date.now() - promptAt;
+            await clickWhenReady(`.tab[data-tab-id="${opened.tabId}"] .tab-close`);
+            await waitUntil(async () => !(await openTabIds()).includes(opened.tabId), 20000, `cierre de la pestaña de «${name}»`);
+        }
+    } finally {
+        await invokeJson('settings_save', { incoming: original });
+        await rm(folder, { recursive: true, force: true }).catch(() => {});
+    }
+    return times;
 }
 
 async function sendTerminalKeys(line, pane = null, { enter = true, settle = true } = {}) {
@@ -4148,18 +4440,22 @@ async function terminalHorizontalSnapshot(cell) {
     });
 }
 
-async function visibleHorizontalTextAtEnd(cell) {
+/** Lleva la barra al extremo (o a la fracción `move` del recorrido) y mide lo
+ *  que se ve; con `move: false` solo mide. */
+async function visibleHorizontalTextAtEnd(cell, { move = 1 } = {}) {
     return request(`/session/${sessionId}/execute/sync`, 'POST', {
         script: `const root = arguments[0];
             const host = root.querySelector('[data-testid="terminal-host"]');
             if (!host) return null;
             const maximum = Math.max(0, host.scrollWidth - host.clientWidth);
+            if (arguments[1]) {
             host.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
-            host.scrollLeft = maximum;
+            host.scrollLeft = maximum * arguments[1];
             // La asignación programática puede no generar un evento en todos
             // los WebView. Forzar el mismo evento que usaría una barra real
             // deja que xterm invalide su atlas antes de la captura PNG.
             host.dispatchEvent(new Event('scroll', { bubbles: true }));
+            }
             const clip = host.getBoundingClientRect();
             const chars = [];
             const rows = [...root.querySelectorAll('.xterm-rows > div')];
@@ -4241,7 +4537,7 @@ async function visibleHorizontalTextAtEnd(cell) {
                     return output;
                 })(),
             };`,
-        args: [{ [elementKey]: cell }],
+        args: [{ [elementKey]: cell }, move],
     });
 }
 
@@ -4584,6 +4880,297 @@ async function exerciseProgressOutputLayout() {
  * arbitraria; esta sonda exige que el primer, último y todos los números sigan
  * presentes después de reducir y recuperar la ventana.
  */
+async function openFreshTab(previousCount, label) {
+    const previousActiveId = await attribute(await findWhenReady('.tab.active[data-tab-id]'), 'data-tab-id');
+    await clickWhenReady('.tab-new');
+    await waitUntil(async () => (await findAll('.tab')).length === previousCount + 1,
+        10000, `pestaña limpia para ${label}`);
+    await waitUntil(async () => {
+        const active = await findWhenReady('.tab.active[data-tab-id]');
+        return (await attribute(active, 'data-tab-id')) !== previousActiveId;
+    }, 10000, `activación de pestaña para ${label}`);
+    await waitForBannerPanes(1, 20000);
+}
+
+/** La última fila, donde se escribe, no se queda debajo de la barra horizontal
+ *  (build 40: al dividir la tapaba casi un segundo, hasta el siguiente ajuste).
+ *  shortcut: admite los 2 px que ocupan los separadores de encima de la rejilla
+ *  y que el cálculo de filas no resta; a 0 cuando `fitAndReport` los descuente. */
+async function waitForLastRowVisible(label, timeoutMs = 5000) {
+    let covered = [];
+    await waitUntil(async () => {
+        covered = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `return [...document.querySelectorAll('.cell:not(.hidden) .tab-pane:not(.hidden) .terminal-host')].map((host) => {
+                const box = host.getBoundingClientRect();
+                const row = host.querySelector('.xterm-rows > div:last-child').getBoundingClientRect();
+                return { bar: host.offsetHeight - host.clientHeight, overlap: Math.round((row.bottom - (box.top + host.clientTop + host.clientHeight)) * 10) / 10,
+                    rows: host.querySelectorAll('.xterm-rows > div').length, rowHeight: row.height, height: host.clientHeight };
+            }).filter(({ overlap }) => overlap > 0.5);`,
+            args: [],
+        });
+        return covered.length === 0;
+    }, timeoutMs, label).catch(() => { throw new Error(`${label}: la última fila queda tapada o fuera de la terminal: ${JSON.stringify(covered)}`); });
+}
+
+/** Lo que el usuario deja a la vista con la barra horizontal sigue ahí.
+ *  Build 31 (27-12): la app vuelve a medir la salida hasta 4 s después y, según
+ *  el instante, devolvía la vista a la izquierda (4 de 8 veces) o la dejaba en
+ *  blanco, pasado el texto (2 de 8). Por eso se desplaza a distintos momentos.
+ *  A mitad, además, un gesto que caía justo tras una recolocación de la app se
+ *  tomaba por suyo y se deshacía. */
+async function exerciseHorizontalReadingHold() {
+    const output = `WTERMNUMSEQ:${Array.from({ length: 120 }, (_, index) => String(index + 1)).join('-')}`;
+    const cases = [
+        { delay: 0, at: 1 }, { delay: 300, at: 1 }, { delay: 600, at: 1 }, { delay: 900, at: 1 }, { delay: 2000, at: 1 },
+        { delay: 0, at: 0.5 }, { delay: 300, at: 0.5 }, { delay: 600, at: 0.5 }, { delay: 900, at: 0.5 },
+    ];
+    const results = [];
+    await resizeWindow(1100, 720, { waitForBanner: false });
+    for (const { delay, at } of cases) {
+        const label = `${at === 1 ? 'extremo' : 'mitad'} a los ${delay} ms`;
+        const tabCount = (await findAll('.tab')).length;
+        await openFreshTab(tabCount, label);
+        const cell = await activeTerminalCell();
+        await sendLineAndAssertPrompt(await printLinesCommand([output]), cell, output, label);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        let start = null;
+        await waitUntil(async () => {
+            start = await visibleHorizontalTextAtEnd(cell);
+            return String(start?.visibleText ?? '').includes('119-120');
+        }, 5000, `llegar con la barra: ${label}`);
+        if (at !== 1) start = await visibleHorizontalTextAtEnd(cell, { move: at });
+        const samples = [];
+        const deadline = Date.now() + 5500;
+        while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            const now = await visibleHorizontalTextAtEnd(cell, { move: false });
+            samples.push({
+                left: Math.round(now?.scrollLeft ?? -1), width: now?.scrollWidth,
+                kept: at === 1
+                    ? String(now?.visibleText ?? '').includes('119-120')
+                    : Math.abs(now?.scrollLeft - start.scrollLeft) <= 2,
+            });
+        }
+        // Una lectura suelta a medio repintar no cuenta; dos seguidas ya se ven.
+        const lost = samples.some((sample, index) => !sample.kept && !(samples[index + 1] ?? sample).kept);
+        await captureScreenshot(`horizontal-read-${at === 1 ? 'extremo' : 'mitad'}-${delay}`);
+        results.push({ label, start: Math.round(start.scrollLeft), lost, samples });
+        await clickWhenReady('.tab.active .tab-close');
+        await waitUntil(async () => (await findAll('.tab')).length === tabCount, 10000, `cierre de pestaña: ${label}`);
+    }
+    recordEvent('horizontal-reading-hold', { results });
+    const lost = results.filter((result) => result.lost);
+    if (lost.length) {
+        throw new Error(`La vista horizontal se movió sola en ${lost.length} de ${results.length}: ${JSON.stringify(lost.map(({ label, start, samples }) => ({
+            label, start, moves: samples.filter((sample, index) => !index || sample.left !== samples[index - 1].left || sample.width !== samples[index - 1].width),
+        })))}`);
+    }
+    return results;
+}
+
+/** Subir a leer una línea larga ensancha el panel para alcanzarla; de vuelta
+ *  sobre líneas cortas, la barra se va y la vista no se mueve. */
+async function exerciseWideLineLeftBehind() {
+    const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const long = `WTERMNUMSEQ:${Array.from({ length: 120 }, (_, index) => String(index + 1)).join('-')}`;
+    await resizeWindow(1100, 720, { waitForBanner: false });
+    const tabCount = (await findAll('.tab')).length;
+    await openFreshTab(tabCount, 'línea larga atrás');
+    const cell = await activeTerminalCell();
+    const lines = [long, ...Array.from({ length: 120 }, (_, index) => `corta-${index + 1}`)];
+    await sendLineAndAssertPrompt(await printLinesCommand(lines), cell, 'corta-120', 'línea larga atrás');
+    const view = () => run(`const host = arguments[0].querySelector('[data-testid="terminal-host"]');
+        return { bar: getComputedStyle(host).overflowX !== 'hidden' && host.scrollWidth > host.clientWidth + 1,
+            state: { ...host.dataset, ...host.closest('[data-fit-skip]')?.dataset, left: host.scrollLeft, width: host.scrollWidth, client: host.clientWidth },
+            rows: [...host.querySelectorAll('.xterm-rows > div')].map((row) => row.textContent.trimEnd()) };`, [{ [elementKey]: cell }]);
+    const noBar = (where) => waitUntil(async () => !(await view()).bar, 6000, `sin barra horizontal ${where}`).catch(async (cause) => {
+        await captureScreenshot('horizontal-linea-larga-atras-fallo');
+        const { state, rows } = await view();
+        throw new Error(`${cause.message}: ${JSON.stringify({ state, longest: Math.max(...rows.map((row) => row.length)) })}`, { cause });
+    });
+    await noBar('tras la salida');
+    const results = [];
+    // Con un cambio de tamaño arriba, la app mide el panel con la línea larga a la vista.
+    for (const [where, reach, width] of [['a media altura', 'corta-60'], ['al final', 'corta-120'], ['a media altura tras medir arriba', 'corta-60', 1060], ['al final tras medir arriba', 'corta-120', 1100]]) {
+        await waitUntil(async () => {
+            if ((await view()).rows.some((row) => row.startsWith('WTERMNUMSEQ:1-'))) return true;
+            await dispatchTerminalWheel(cell, -600);
+            return false;
+        }, 20000, 'subir hasta la línea larga');
+        await waitUntil(async () => (await view()).bar, 5000, 'barra para la línea larga');
+        if (width) {
+            await resizeWindow(width, 720, { waitForBanner: false });
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+        await waitUntil(async () => {
+            const { rows } = await view();
+            if (rows.includes(reach) && !rows.some((row) => row.length > 60)) return true;
+            await dispatchTerminalWheel(cell, 240);
+            return false;
+        }, 20000, `bajar ${where}`);
+        const before = (await view()).rows;
+        await noBar(`de vuelta ${where}`);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const after = (await view()).rows;
+        results.push({ where, first: before.find(Boolean), kept: before.find(Boolean) === after.find(Boolean) });
+    }
+    // Un reajuste tardío vuelve a publicar la reserva sin que la vista cambie de
+    // sitio, también justo cuando la app acaba de encogerla.
+    for (const attempt of [1, 2, 3]) {
+        const widened = await run(`const host = arguments[0].querySelector('[data-testid="terminal-host"]');
+            const widen = () => {
+                host.style.setProperty('--terminal-content-width', '7200px');
+                host.style.overflowX = 'auto';
+                for (const node of host.querySelectorAll('.xterm, .terminal-width-spacer')) {
+                    for (const property of ['width', 'min-width']) node.style.setProperty(property, '7200px', 'important');
+                }
+            };
+            widen();
+            new MutationObserver((_, observer) => {
+                if (host.style.getPropertyValue('--terminal-content-width') === '7200px') return;
+                observer.disconnect();
+                widen();
+            }).observe(host, { attributes: true, attributeFilter: ['style'] });
+            return host.scrollWidth > host.clientWidth + 1;`, [{ [elementKey]: cell }]);
+        if (!widened) throw new Error('La prueba no ha podido ensanchar el panel.');
+        await noBar(`tras ensanchar sin mover la vista (${attempt})`);
+    }
+    await captureScreenshot('horizontal-linea-larga-atras');
+    recordEvent('horizontal-wide-line-left-behind', { results, passed: results.every(({ kept }) => kept) });
+    if (results.some(({ kept }) => !kept)) throw new Error(`Al quitar la barra, la vista se movió: ${JSON.stringify(results)}`);
+    await clickWhenReady('.tab.active .tab-close');
+    await waitUntil(async () => (await findAll('.tab')).length === tabCount, 10000, 'cierre de pestaña: línea larga atrás');
+}
+
+/** Perder y recuperar el foco (cambiar de ventana y volver) mientras se lee una
+ *  línea larga: el navegador enseña el textarea del prompt y se llevaba la
+ *  vista a la izquierda. Con esperas sueltas salía 1 de 4 veces (30-12). */
+async function exerciseHorizontalReadingFocus() {
+    const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const output = `WTERMNUMSEQ:${Array.from({ length: 120 }, (_, index) => String(index + 1)).join('-')}`;
+    await resizeWindow(1100, 720, { waitForBanner: false });
+    const tabCount = (await findAll('.tab')).length;
+    await openFreshTab(tabCount, 'foco al leer');
+    const cell = await activeTerminalCell();
+    await sendLineAndAssertPrompt(await printLinesCommand([output]), cell, output, 'foco al leer');
+    const results = [];
+    // Durante los recálculos de después de la salida y ya en reposo.
+    for (const [at, delay] of [[1, 900], [0.5, 900], [1, 5000]]) {
+        const start = await visibleHorizontalTextAtEnd(cell, { move: at });
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        const jumped = await run(`return (async () => {
+            const host = arguments[0].querySelector('[data-testid="terminal-host"]');
+            const area = host.querySelector('.xterm-helper-textarea');
+            area.blur();
+            area.focus();
+            const jumped = host.scrollLeft;
+            // Lo que se llega a pintar: tras el evento de desplazamiento.
+            await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+            return { jumped, painted: host.scrollLeft };
+        })();`, [{ [elementKey]: cell }]);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const now = await visibleHorizontalTextAtEnd(cell, { move: false });
+        results.push({ at, delay, start: Math.round(start.scrollLeft), jumped: Math.round(jumped.jumped), painted: Math.round(jumped.painted), left: Math.round(now.scrollLeft) });
+    }
+    await captureScreenshot('horizontal-foco-al-leer');
+    recordEvent('horizontal-reading-focus', { results });
+    if (results.every(({ start, jumped }) => Math.abs(start - jumped) <= 2)) throw new Error(`El navegador no movió la vista al volver el foco: la prueba no demuestra nada ${JSON.stringify(results)}`);
+    // Quien está al final sigue al final si la línea se termina de medir y crece.
+    const moved = results.filter(({ at, start, painted, left }) => (at === 1 ? left < start - 2 : Math.abs(start - left) > 2) || Math.abs(start - painted) > 2);
+    if (moved.length > 0) throw new Error(`Al volver el foco, la vista se movió sola: ${JSON.stringify(moved)}`);
+    await clickWhenReady('.tab.active .tab-close');
+    await waitUntil(async () => (await findAll('.tab')).length === tabCount, 10000, 'cierre de pestaña: foco al leer');
+}
+
+/** El gesto justo entre un recálculo de columnas y su recolocación, que dura dos
+ *  fotogramas: con esperas sueltas solo salía a veces (27-12, 2 de 9). La página
+ *  mueve la barra nada más colocarla la app. */
+async function exerciseHorizontalGestureDuringFit() {
+    const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const output = `WTERMNUMSEQ:${Array.from({ length: 120 }, (_, index) => String(index + 1)).join('-')}`;
+    await resizeWindow(1100, 720, { waitForBanner: false });
+    const tabCount = (await findAll('.tab')).length;
+    await openFreshTab(tabCount, 'gesto durante el recálculo');
+    const cell = await activeTerminalCell();
+    await sendLineAndAssertPrompt(await printLinesCommand([output]), cell, output, 'gesto durante el recálculo');
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const results = [];
+    for (const [width, at] of [[1060, 0.5], [1020, 0.25], [1060, 1]]) {
+        // De vuelta al principio con la barra: mientras se lee, la app no recalcula.
+        await visibleHorizontalTextAtEnd(cell, { move: 0.0001 });
+        await run(`const host = arguments[0].querySelector('[data-testid="terminal-host"]');
+            const at = arguments[1];
+            window.__wtGestureDuringFit = null;
+            // La propia casilla avisa de que la app acaba de colocar la barra.
+            const native = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollLeft');
+            Object.defineProperty(host, 'scrollLeft', { configurable: true, get() { return native.get.call(this); }, set(value) {
+                native.set.call(this, value);
+                delete host.scrollLeft;
+                queueMicrotask(() => {
+                    host.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+                    host.scrollLeft = (host.scrollWidth - host.clientWidth) * at;
+                    host.dispatchEvent(new Event('scroll', { bubbles: true }));
+                    window.__wtGestureDuringFit = host.scrollLeft;
+                });
+            } });
+            return true;`, [{ [elementKey]: cell }, at]);
+        await resizeWindow(width, 720, { waitForBanner: false });
+        await waitUntil(async () => (await run('return window.__wtGestureDuringFit;')) !== null, 10000, 'gesto durante el recálculo de columnas');
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await captureScreenshot(`horizontal-gesto-en-recalculo-${at}`);
+        const [wanted, left] = await run('return [window.__wtGestureDuringFit, arguments[0].querySelector(\'[data-testid="terminal-host"]\').scrollLeft];', [{ [elementKey]: cell }]);
+        results.push({ width, at, wanted: Math.round(wanted), left: Math.round(left) });
+    }
+    recordEvent('horizontal-gesture-during-fit', { results });
+    const undone = results.filter(({ wanted, left }) => Math.abs(wanted - left) > 2);
+    if (undone.length > 0) throw new Error(`La app deshizo el gesto hecho mientras recalculaba: ${JSON.stringify(undone)}`);
+    await clickWhenReady('.tab.active .tab-close');
+    await waitUntil(async () => (await findAll('.tab')).length === tabCount, 10000, 'cierre de pestaña: gesto durante el recálculo');
+}
+
+/** Con líneas anchas a la vista, escribir una orden corta no mueve nada: la
+ *  primera columna no se corta. Una grabadora dentro de la página mira cada
+ *  fotograma: una captura suelta casi nunca lo pilla. Se teclea sin el clic de
+ *  `sendTerminalLine`: ese clic del controlador de WebDriver centra la rejilla,
+ *  más ancha que la ventana, y mueve la vista 3 píxeles por su cuenta. */
+async function exerciseHorizontalTypingSteady() {
+    const tabCount = (await findAll('.tab')).length;
+    await openFreshTab(tabCount, 'escribir con líneas anchas a la vista');
+    await resizeWindow(900, 620, { waitForBanner: false });
+    const cell = await activeTerminalCell();
+    const wide = `WTERMWIDE:${'ancha '.repeat(30)}`.trim();
+    await sendLineAndAssertPrompt(await printLinesCommand([wide]), cell, wide, 'línea ancha');
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    await request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `const host = arguments[0].querySelector('[data-testid="terminal-host"]');
+            const moves = window.__horizontalMoves = [];
+            const boxes = [host, ...host.querySelectorAll('*')].filter((el) => !(el instanceof HTMLTextAreaElement));
+            const name = (el) => el.dataset.testid || String(el.className).slice(0, 40);
+            const last = new Map();
+            const started = performance.now();
+            const look = () => {
+                if (performance.now() - started > 20000) return;
+                for (const el of boxes) {
+                    const left = Math.round(el.scrollLeft * 10) / 10;
+                    if (left !== (last.get(el) ?? 0)) { last.set(el, left); moves.push({ ms: Math.round(performance.now() - started), box: name(el), left }); }
+                }
+                requestAnimationFrame(look);
+            };
+            look();`,
+        args: [{ [elementKey]: cell }],
+    });
+    const marker = `WTERM_FIJO_${Date.now()}`;
+    for (const key of [...`echo ${marker}`, '\uE007']) await sendWindowShortcut([key]);
+    await waitUntil(async () => String(await fullTerminalTextWithin(cell) ?? '').split(marker).length > 2, 15000, 'salida de la orden corta');
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    const moves = await request(`/session/${sessionId}/execute/sync`, 'POST', { script: 'return window.__horizontalMoves;', args: [] });
+    recordEvent('horizontal-typing-steady', { moves });
+    await captureScreenshot('horizontal-escribir-fijo');
+    if (moves.length) throw new Error(`Al escribir una orden corta la vista se movió ${moves.length} veces: ${JSON.stringify(moves.slice(0, 40))}`);
+    await clickWhenReady('.tab.active .tab-close');
+    await waitUntil(async () => (await findAll('.tab')).length === tabCount, 10000, 'cierre de la pestaña de escritura');
+}
+
 async function exerciseHorizontalSequenceIntegrity() {
     const configuredSequenceCount = Number.parseInt(process.env.E2E_HORIZONTAL_SEQUENCE_COUNT ?? '360', 10);
     const sequenceCount = Number.isInteger(configuredSequenceCount)
@@ -4600,17 +5187,6 @@ async function exerciseHorizontalSequenceIntegrity() {
     const numericRangesToCheck = configuredNumericRanges.length
         ? [...new Set(configuredNumericRanges)]
         : [100, 150, 500, 2048];
-    const openFreshTab = async (previousCount, label) => {
-        const previousActiveId = await attribute(await findWhenReady('.tab.active[data-tab-id]'), 'data-tab-id');
-        await clickWhenReady('.tab-new');
-        await waitUntil(async () => (await findAll('.tab')).length === previousCount + 1,
-            10000, `pestaña limpia para ${label}`);
-        await waitUntil(async () => {
-            const active = await findWhenReady('.tab.active[data-tab-id]');
-            return (await attribute(active, 'data-tab-id')) !== previousActiveId;
-        }, 10000, `activación de pestaña para ${label}`);
-        await waitForBannerPanes(1, 20000);
-    };
     // Ejecutar la secuencia en una pestaña limpia evita que una línea larga
     // anterior determine el máximo horizontal y oculte la cola de `1-120`.
     const originalTabCount = (await findAll('.tab')).length;
@@ -4807,7 +5383,8 @@ async function exerciseHorizontalSequenceIntegrity() {
         await captureScreenshot('scroll-numeric-sequence-missing-at-end');
         throw new Error(`El extremo horizontal perdió números: ${JSON.stringify({ numericEndProbe, missingNumeric, visibleNumeric })}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await visibleHorizontalTextAtEnd(numericCell);
+    await new Promise((resolve) => setTimeout(resolve, 150));
     const numericEndCapture = await captureScreenshot('scroll-numeric-sequence-120-at-end');
     // Esta captura representa un estado visual concreto, no solo una lectura
     // del DOM. Fuerza un frame de la misma ventana justo después de fijar el
@@ -5067,11 +5644,54 @@ async function exerciseHorizontalSequenceIntegrity() {
  * cabecera mientras el contenido sube y baja. El E2E de dependencias no debe
  * afirmar cobertura visual de toda la aplicación sin pasar por esta ruta.
  */
+/** Con el catálogo ya detectado: familias de frameworks una dentro de otra,
+ *  acciones confirmadas de una familia y volver a comprobar la actualización.
+ *  Cada una por su lado, con su propia detección, en la suite «a-fondo». */
+async function exerciseDependencyFamilies() {
+    const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const open = async (css, header) => {
+        if ((await attribute(await findWhenReady(css), 'open')) === null) await clickInView(await findWhenReady(`${css} > ${header}`));
+    };
+    const group = (key) => `[data-testid="dependency-group"][data-group-key="${key}"]`;
+    const openFamily = async (key, level, name) => {
+        const summary = await run(`return [...document.querySelectorAll(arguments[0])].find((node) => new RegExp(arguments[1], 'i').test(node.textContent)) ?? null;`,
+            [`${group(key)} [data-testid="dependency-subgroup"]${level} > summary`, name]);
+        if (!summary) throw new Error(`Dependencias: falta la familia ${name}`);
+        if ((await attribute(await parentOf(summary[elementKey]), 'open')) === null) await clickInView(summary[elementKey]);
+        return parentOf(summary[elementKey]);
+    };
+    await open('[data-testid="dependency-section"][data-section-id="development"]', 'summary.section-header');
+    await open(group('group.frameworks'), 'summary.group-title');
+    const dotnet = await openFamily('group.frameworks', '[data-subgroup-level="parent"]', '\\.NET');
+    const nested = await run(`return [...arguments[0].querySelectorAll('[data-testid="dependency-subgroup"][data-subgroup-level="child"]')]
+        .find((node) => /Paket/i.test(node.querySelector('summary').textContent))?.querySelectorAll('[data-action-id^="framework-paket"]').length ?? 0;`, [{ [elementKey]: dotnet }]);
+    if (nested === 0) throw new Error('Paket no está con sus acciones dentro de .NET');
+    await captureScreenshot('dependencias-familias-anidadas');
+    await open(group('group.languages'), 'summary.group-title');
+    let actions = [];
+    await waitUntil(async () => {
+        const llvm = await openFamily('group.languages', '', 'Clang|LLVM');
+        actions = await run(`return [...arguments[0].querySelectorAll('[data-testid="dependency-action"]')].map((node) => ({
+            id: node.getAttribute('data-action-id'), status: node.getAttribute('data-detection-status'), text: node.textContent }));`, [{ [elementKey]: llvm }]);
+        return actions.length > 0 && actions.every(({ status, text }) => status !== 'unknown' && !/Comprobar|Comprobando/i.test(text));
+    }, 30000, 'acciones confirmadas de LLVM');
+    const updates = '[data-testid="dependency-section"][data-section-id="updates"]';
+    const button = '[data-testid="dependency-self-update"]';
+    await open(updates, 'summary.section-header');
+    await clickInView(await findWhenReady(button));
+    await waitUntil(async () => !(await property(await findWhenReady(button), 'disabled')), 30000, 'fin de la comprobación de actualización');
+    const text = await textOf(await findWhenReady(updates));
+    if (/no (?:incluye|tiene) las claves de confianza/iu.test(text)) throw new Error(`La build sigue sin confianza embebida tras reintentar: ${text}`);
+    recordEvent('dependency-families', { nested, llvm: actions.map(({ id }) => id), passed: true });
+}
+
 async function exerciseSettingsVisualAudit() {
     await resizeWindow(1100, 900, { waitForBanner: false });
     await clickWhenReady('[data-testid="toolbar-settings"]');
     const dialog = await findWhenReady('[role="dialog"]');
-    const tabs = ['appearance', 'terminal', 'behavior', 'about'];
+    const tabs = (await request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `return [...document.querySelectorAll('[role="dialog"] [data-testid^="settings-tab-"]')].map((tab) => tab.dataset.testid);`, args: [],
+    })).map((id) => id.replace('settings-tab-', ''));
     const results = [];
     for (const tab of tabs) {
         const control = await findWhenReady(`[data-testid="settings-tab-${tab}"]`);
@@ -5122,7 +5742,8 @@ async function exerciseSettingsVisualAudit() {
             && Math.abs(top.header.top - bottom.header.top) <= 2
             && Math.abs(top.header.bottom - bottom.header.bottom) <= 2);
         const contentBelowHeader = Boolean(bottom.scroll && bottom.subheader
-            && bottom.scroll.top >= bottom.subheader.bottom - 2);
+            // Con las categorías en columna, el contenido va a su lado.
+            && (bottom.scroll.top >= bottom.subheader.bottom - 2 || bottom.scroll.left >= bottom.subheader.right - 2));
         const scrolled = Number(bottom.scrollHeight ?? 0) <= Number(bottom.clientHeight ?? 0) + 2
             || Number(bottom.scrollTop ?? 0) > 0;
         if (!headerStable || !contentBelowHeader || !scrolled) {
@@ -5710,6 +6331,1039 @@ async function activeTerminalCell() {
     const activeTab = await findWhenReady('.tab.active[data-tab-id]');
     const tabId = await attribute(activeTab, 'data-tab-id');
     return findWhenReady(`.cell:not(.hidden)[data-tab-id="${tabId}"]`);
+}
+
+/**
+ * Espera a que un ajuste esté guardado y lo use la interfaz. El backend lo tiene
+ * unas décimas antes que ella (rehace banners y ayuda antes de contestar): lo que
+ * se prueba en la ventana justo después aún seguía el de antes (build 27).
+ */
+async function waitForPreference(key, value, label = `${key} guardado como ${JSON.stringify(value)}`, timeoutMs = 15000) {
+    const wanted = typeof value === 'function' ? value : (current) => isDeepStrictEqual(current, value);
+    await waitUntil(async () => wanted((await invokeJson('settings_get')).preferences[key]), timeoutMs, label);
+    await waitUntil(async () => wanted(await request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: 'return window.__wtE2ePreference?.(arguments[0]);', args: [key],
+    })), timeoutMs, `${label}, en la interfaz`);
+}
+
+/** Lo que comparten las pruebas de temas instalables y la de su editor. */
+async function themeHelpers() {
+    const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const prefs = async () => (await invokeJson('settings_get')).preferences;
+    // Las columnas y filas las apunta la terminal sola al cambiar de tamaño.
+    const { skinId: skinBefore, skinStyle: styleBefore, viewportCols, viewportRows, ...original } = await prefs();
+    if (skinBefore !== '') throw new Error(`De fábrica no hay tema instalable y skinId vale «${skinBefore}»`);
+    // Dónde está cada parte y con qué colores se pinta.
+    const look = () => run(`const box = (part) => {
+            const node = document.querySelector('[data-part="' + part + '"]');
+            if (!node || node.offsetParent === null && getComputedStyle(node).position !== 'fixed') return null;
+            const { left, top, right, bottom } = node.getBoundingClientRect();
+            return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) };
+        };
+        return { skin: document.documentElement.dataset.skin ?? null,
+            accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase(),
+            toolbar: box('toolbar'), tabs: box('tabs'), workspace: box('workspace') };`);
+    // Los controles a la vista a los que no se llega con el ratón: fuera
+    // de la ventana o con otra cosa encima.
+    const unreachable = (selector) => run(`return [...document.querySelectorAll(arguments[0])]
+        .filter((node) => node.offsetParent !== null && !node.disabled)
+        .filter((node) => {
+            const box = node.getBoundingClientRect();
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            return box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1 || !hit || !(node.contains(hit) || hit.contains(node));
+        }).map((node) => node.dataset.testid || node.className || node.tagName);`, [selector]);
+    const allReachable = async (selector, what) => {
+        await waitUntil(async () => (await unreachable(selector)).length === 0, 5000, what).catch(async () => {
+            await captureScreenshot('temas-sin-acceso');
+            throw new Error(`${what}: no se llega a ${JSON.stringify(await unreachable(selector))}`);
+        });
+    };
+    const skinIs = (id, what) => waitUntil(async () => (await look()).skin === id, 10000, what);
+    const settings = async () => {
+        if ((await findAll('[data-testid="settings-skin"]')).length > 0) return;
+        await pressControl('settings');
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
+        await findWhenReady('[data-testid="settings-skin"]');
+    };
+    const closePanel = async () => {
+        if ((await findAll('[role="dialog"] .panel-close')).length > 0) await clickWhenReady('[role="dialog"] .panel-close');
+        await waitUntil(async () => (await findAll('[role="dialog"] .panel-close')).length === 0, 10000, 'panel cerrado');
+    };
+    const rowButton = async (id, button) => clickInView(await findWhenReady(`[data-testid="settings-skin"][data-skin-id="${id}"] [data-testid="settings-skin-${button}"]`));
+    const unchanged = async (what) => {
+        const { skinId, skinStyle, ...now } = await prefs();
+        const changed = Object.keys(original).filter((key) => JSON.stringify(now[key]) !== JSON.stringify(original[key]));
+        if (changed.length > 0) throw new Error(`${what}: el tema instalable cambió ajustes del usuario: ${changed.join(', ')}`);
+        return skinId;
+    };
+    /** Un menú de barra abierto: entero a la vista y con iconos de tamaño normal. */
+    const menuLooksRight = async (what) => {
+        await allReachable('[data-testid="bar-menu-items"] button', `menú de barra, ${what}`);
+        const huge = await run(`return [...document.querySelectorAll('[data-testid="bar-menu-items"] .face-icon')].map((icon) => icon.getBoundingClientRect()).filter(({ width, height }) => width > 48 || height > 48).length;`);
+        if (huge) throw new Error(`Menú de barra, ${what}: ${huge} iconos desbocados`);
+    };
+    /** Pulsa un botón de una barra, también si el tema lo ha metido en un menú. */
+    const pressControl = async (id) => {
+        const css = `[data-control="${id}"]:not([data-skin-preview] *)`;
+        if ((await findAll(css)).length === 0) {
+            const count = (await findAll('[data-testid="bar-menu"]')).length;
+            for (let menu = 0; menu < count && (await findAll(css)).length === 0; menu += 1) {
+                if (menu > 0) await run(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;`);
+                await click((await findAll('[data-testid="bar-menu"]'))[menu][elementKey]);
+                await menuLooksRight(id);
+            }
+        }
+        await clickWhenReady(css);
+    };
+    /** Cada barra, en el lado que dice el tema. */
+    const onTheirEdge = async (layout, what) => {
+        const now = await look();
+        for (const part of ['toolbar', 'tabs']) {
+            const [bar, work] = [now[part], now.workspace];
+            const right = { top: () => bar.bottom <= work.top + 1, bottom: () => bar.top >= work.bottom - 1, left: () => bar.right <= work.left + 1, right: () => bar.left >= work.right - 1 }[layout[part]]();
+            if (!right) throw new Error(`${what}: ${part} no está en ${layout[part]}: ${JSON.stringify(now)}`);
+        }
+        // Y ningún botón de la barra con el texto por fuera.
+        const spilled = await run(`return [...document.querySelectorAll('[data-part="toolbar"]:not([data-skin-preview] *) button .face-label')].filter((label) => label.getClientRects().length > 0).filter((label) => {
+                const [text, button] = [label.getBoundingClientRect(), label.closest('button').getBoundingClientRect()];
+                return text.left < button.left - 1 || text.right > button.right + 1 || text.top < button.top - 1 || text.bottom > button.bottom + 1;
+            }).map((label) => label.textContent);`);
+        if (spilled.length > 0) throw new Error(`${what}: textos cortados en la barra: ${spilled}`);
+    };
+    return { run, prefs, original, look, allReachable, skinIs, settings, closePanel, rowButton, unchanged, pressControl, onTheirEdge, menuLooksRight };
+}
+
+/** El editor de temas: cada opción cambia lo suyo en la vista previa, se deshace,
+ *  y lo guardado es lo que se veía (en la ventana, al exportar y al reinstalar). */
+async function exerciseSkinEditor({ run, look, allReachable, skinIs, settings, closePanel, rowButton, unchanged, onTheirEdge, menuLooksRight }) {
+    const preview = '[data-skin-preview]';
+    const at = (part) => `${preview} [data-pick="${part}"]`;
+    const styleOf = (part, property) => run('return getComputedStyle(document.querySelector(arguments[0]))[arguments[1]];', [at(part), property]);
+    // Cada opción está en su apartado: se abre el que la tiene.
+    const reach = (testId) => run(`const seen = () => document.querySelector('[data-testid="' + arguments[0] + '"]');
+        const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+        for (const tab of document.querySelectorAll('[data-testid^="skin-tab-"]')) { if (seen()) break; tab.click(); await tick(); }
+        return true;`, [testId]);
+    // Un campo del editor, como lo cambia el usuario: escribe y sale de él.
+    const type = async (testId, value) => {
+        await reach(testId);
+        const found = await run(`const field = document.querySelector('[data-testid="' + arguments[0] + '"]');
+            if (!field) return false;
+            if (field.type === 'checkbox') { if (field.checked !== arguments[1]) field.click(); return true; }
+            field.value = arguments[1];
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;`, [testId, value]);
+        if (!found) throw new Error(`El editor no tiene «${testId}»`);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+    };
+    const homes = {};
+    const pick = async (part) => {
+        if (homes[part] && !await run(`return [...document.querySelector('[data-testid="skin-edit-piece"]')?.options ?? []].some(({ value }) => value === arguments[0]);`, [part])) await press(`skin-view-${homes[part]}`);
+        await type('skin-edit-piece', part);
+        if (await run(`return document.querySelector('[data-testid="skin-part"]').dataset.partId;`) !== part) throw new Error(`No se pudo elegir la pieza ${part}`);
+    };
+    const disabled = async (testId) => { await reach(testId); return run('return document.querySelector(arguments[0]).disabled;', [`[data-testid="${testId}"]`]); };
+    const press = async (testId) => { await reach(testId); await clickInView(await findWhenReady(`[data-testid="${testId}"]`)); };
+    const order = (bar) => run(`return [...document.querySelectorAll('${preview} [data-item][data-bar="' + arguments[0] + '"]')].map((node) => node.dataset.side + ':' + node.dataset.item);`, [bar]);
+    const expectOrder = async (bar, wanted, what) => {
+        const now = await order(bar);
+        if (!wanted(now)) throw new Error(`${what}: ${now.join(' ')}`);
+    };
+    let options = 0;
+    // Lo que sale cortado en la vista previa: una pieza fuera de lo que la
+    // contiene, o un texto que no cabe en su sitio.
+    const cutPieces = () => run(`const stage = document.querySelector('${preview}'); const cut = [];
+        const name = (node) => node.dataset.pick || node.dataset.control || node.dataset.part || node.className || node.tagName;
+        for (const node of stage.querySelectorAll('*')) {
+            if (node.closest('svg') && node.tagName !== 'svg' || !node.getClientRects().length || node.closest('.scroller') && !node.matches('.scroller')) continue;
+            const box = node.getBoundingClientRect();
+            if (!box.width || !box.height) continue;
+            for (let up = node.parentElement; up; up = up === stage ? null : up.parentElement) {
+                if (up !== stage && getComputedStyle(up).overflowX === 'visible') continue;
+                const frame = up.getBoundingClientRect();
+                const over = Math.max(frame.left - box.left, box.right - frame.right, frame.top - box.top, box.bottom - frame.bottom);
+                if (over > 1.5) cut.push(name(node) + ' se sale ' + Math.round(over) + ' px de ' + name(up));
+            }
+            if ([...node.childNodes].some((child) => child.nodeType === 3 && child.data.trim()) && (node.tagName === 'BUTTON' || getComputedStyle(node).overflowX !== 'visible') && node.scrollWidth > node.clientWidth + 1) cut.push('«' + node.textContent.trim() + '» no cabe en ' + name(node));
+        }
+        return cut;`);
+    const cuts = new Set();
+    let looked = 0;
+    const nothingCut = async (what) => {
+        looked += 1;
+        const found = await cutPieces();
+        if (found.length && cuts.size === 0) await captureScreenshot('editor-cortado');
+        for (const cut of found) cuts.add(`${what}: ${cut}`);
+    };
+    const variable = (name) => run(`const probe = document.createElement('i'); probe.style.color = 'var(' + arguments[0] + ')'; document.querySelector('${preview}').append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color;`, [name]);
+    const middle = async (css) => run(`const box = document.querySelector(arguments[0]).getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2), right: Math.round(box.right - 2) };`, [css]);
+    const dragTo = async (part, target) => {
+        await run(`document.querySelector('[data-testid="skin-preview"]').scrollIntoView({ block: 'center' }); return true;`);
+        const [start, end] = [await middle(at(part)), await middle(at(target))];
+        await request(`/session/${sessionId}/actions`, 'POST', { actions: [{ type: 'pointer', id: 'raton', parameters: { pointerType: 'mouse' }, actions: [
+            { type: 'pointerMove', duration: 0, x: start.x, y: start.y }, { type: 'pointerDown', button: 0 },
+            { type: 'pointerMove', duration: 120, x: Math.round((start.x + end.right) / 2), y: end.y }, { type: 'pointerMove', duration: 120, x: end.right, y: end.y }, { type: 'pointerUp', button: 0 }] }] });
+        await request(`/session/${sessionId}/actions`, 'DELETE');
+    };
+    const viewIds = () => run(`return [...document.querySelectorAll('[data-testid^="skin-view-"]')].map((node) => node.dataset.testid.slice('skin-view-'.length));`);
+
+    // 0. Se abre por los colores, sin barras que tapen, y ya se ve en la ventana.
+    await settings();
+    await press('settings-skin-new');
+    await findWhenReady('[data-testid="skin-editor"]');
+    await findWhenReady('[data-testid="skin-live"]');
+    if (!await run(`return document.querySelector('[data-testid="skin-view-colors"]').getAttribute('aria-selected') === 'true';`)) throw new Error('El editor no empieza por los colores');
+    if (await run(`return getComputedStyle(document.querySelector('[data-testid="skin-preview"]')).position;`) === 'sticky') throw new Error('La vista previa se queda anclada y tapa las opciones al bajar');
+    const views = await viewIds();
+    const withPieces = views.filter((view) => !['colors', 'window', 'file'].includes(view));
+
+    // Cada parte: se ve entera, cada pieza de su lista está en ella y se marca, y
+    // sus apartados enseñan todo lo que un tema puede cambiar de ella, una vez.
+    const layoutNow = await run('return structuredClone(window.__wtE2eSkin.layout());');
+    for (const view of views) {
+        await press(`skin-view-${view}`);
+        // «Datos y CSS» no lleva vista previa: es texto.
+        if (view !== 'file') await nothingCut(view);
+        await captureScreenshot(`editor-parte-${view}`);
+        if (!withPieces.includes(view)) continue;
+        const pieces = await run(`return [...document.querySelector('[data-testid="skin-edit-piece"]').options].map(({ value }) => value);`);
+        for (const piece of pieces) {
+            if (homes[piece]) throw new Error(`${piece} se cambia en dos sitios: ${homes[piece]} y ${view}`);
+            homes[piece] = view;
+            await pick(piece);
+            if (!await run(`return [...document.querySelectorAll('${preview} .selected')].some((node) => node.getClientRects().length > 0);`)) throw new Error(`${view}: la pieza ${piece} no se ve en su vista previa`);
+            if (piece.startsWith('menu:')) continue;
+            // Con el icono solo, la letra no se ofrece: se mira con los dos.
+            const faced = await run('return window.__wtE2eSkin.keys(arguments[0]).includes("content");', [piece]);
+            if (faced) await type('skin-edit-content', 'both');
+            const offered = await run(`const seen = [];
+                for (const tab of document.querySelectorAll('[data-testid^="skin-tab-"]')) {
+                    tab.click(); await new Promise((resolve) => setTimeout(resolve, 0));
+                    for (const node of document.querySelectorAll('[data-testid="skin-part"] [data-testid^="skin-edit-"]')) seen.push(node.dataset.testid.slice('skin-edit-'.length));
+                    if (document.querySelector('[data-testid^="skin-icon-"]')) seen.push('icon');
+                }
+                return { seen, wanted: window.__wtE2eSkin.keys(arguments[0], arguments[1]) };`, [piece, layoutNow]);
+            const [lost, twice] = [offered.wanted.filter((key) => !offered.seen.includes(key)), offered.wanted.filter((key) => offered.seen.filter((other) => other === key).length > 1)];
+            if (lost.length || twice.length) throw new Error(`${piece}: el editor no enseña ${lost.join() || 'nada de menos'} y repite ${twice.join() || 'nada'}`);
+            if (faced) await type('skin-edit-content', '');
+            options += offered.wanted.length;
+        }
+        await run('document.querySelector(\'[data-testid="skin-tab-colors"]\')?.click(); return true;');
+    }
+    // Pulsar una pieza en la ventana entera lleva a donde se cambia.
+    for (const [from, part] of [['colors', 'settings'], ['window', 'new-tab']]) {
+        await press(`skin-view-${from}`);
+        await clickInView(await findWhenReady(at(part)));
+        const now = await run(`return document.querySelector('[data-testid="skin-part"]')?.dataset.partId;`);
+        if (now !== part || !await run(`return document.querySelector('[data-testid="skin-view-' + arguments[0] + '"]').getAttribute('aria-selected') === 'true';`, [homes[part]])) throw new Error(`Pulsar ${part} en «${from}» lleva a ${now}`);
+    }
+    // Un tema nuevo sin tocar no se queda a medias al salir.
+    await press('skin-edit-back');
+    await skinIs(null, 'salir sin tocar nada quita el borrador de la ventana');
+    if ((await findAll('[data-testid="settings-skin-discard"]')).length > 0) throw new Error('Un tema nuevo sin tocar se queda «sin guardar»');
+    await press('settings-skin-new');
+    await findWhenReady('[data-testid="skin-editor"]');
+
+    // Los colores de una sola clase de terminal, los menús del clic derecho, las
+    // ventanas emergentes y los avisos: en la vista previa y en los de verdad.
+    const own = await run(`return document.querySelector('.cell:not(.hidden) .tab-pane:not(.hidden)').closest('[data-shell]').dataset.shell;`);
+    const other = own === 'cmd' ? 'powershell' : 'cmd';
+    await press(`skin-view-${own}`);
+    await type(`skin-${own}-color-terminalBackground`, '#102030');
+    await type(`skin-${own}-edit-ansi`, true);
+    await type(`skin-${own}-ansi-4`, '#fedcba');
+    const inPreview = () => run(`const box = document.querySelector('${preview} .terminal'); return { back: getComputedStyle(box).backgroundColor, blue: getComputedStyle([...box.querySelectorAll('i')].find((node) => node.textContent === 'src') ?? box).color };`);
+    const seen = await inPreview();
+    if (seen.back !== 'rgb(16, 32, 48)' || seen.blue !== 'rgb(254, 220, 186)') throw new Error(`Los colores de ${own} no se ven en su vista previa: ${JSON.stringify(seen)}`);
+    await press(`skin-view-${other}`);
+    if ((await inPreview()).back === 'rgb(16, 32, 48)') throw new Error(`Los colores de ${own} se ven también en ${other}`);
+    await press('skin-view-menus');
+    const paste = 'menu-paste';
+    await pick(paste);
+    while (!await disabled('skin-edit-before')) await press('skin-edit-before');
+    await expectOrder('terminal-menu', (now) => now[0] === `start:${paste}`, '«Pegar», la primera del menú');
+    await type('skin-edit-label', 'Pegar aquí');
+    await type('skin-edit-bold', 'true');
+    await pick('menu-cut');
+    await type('skin-edit-hidden', true);
+    await pick('tab-close');
+    while (!await disabled('skin-edit-after')) await press('skin-edit-after');
+    await expectOrder('tab-menu', (now) => now.at(-1) === 'end:tab-close', '«Cerrar pestaña», la última y en su grupo');
+    await pick('entry-size');
+    await press('skin-edit-before');
+    await expectOrder('explorer-menu', (now) => now.indexOf('start:entry-size') === 1, 'La medida, una antes en el menú del explorador');
+    await dragTo('entry-trash', 'entry-open');
+    await expectOrder('explorer-menu', (now) => now.indexOf('start:entry-trash') < 2, 'Arrastrar una opción de un menú');
+    await captureScreenshot('editor-menus-cambiados');
+    // Las rayas y las barras de desplazamiento, con su grosor y su color.
+    await pick('menu-separator');
+    await type('skin-edit-thickness', '4');
+    await type('skin-edit-background', 'uiDangerColor');
+    if (await styleOf('menu-separator', 'height') !== '4px') throw new Error(`Raya de los menús: ${await styleOf('menu-separator', 'height')}`);
+    await press('skin-view-panels');
+    await pick('scrollbar');
+    await type('skin-edit-thickness', '13');
+    await type('skin-edit-background', 'uiSuccessColor');
+    const bars = (css) => run('const node = document.querySelector(arguments[0]); return [getComputedStyle(node, "::-webkit-scrollbar").width, getComputedStyle(node, "::-webkit-scrollbar-thumb").backgroundColor];', [css]);
+    const wantedBars = ['13px', await variable('--success')].join();
+    if ((await bars(`${preview} .scroller`)).join() !== wantedBars) throw new Error(`Barra de desplazamiento en la vista previa: ${await bars(`${preview} .scroller`)}`);
+    await press('skin-view-chat');
+    await pick('chat-question');
+    await type('skin-edit-background', 'own');
+    await type('skin-edit-background-own', '#204060');
+    await type('skin-edit-shadow', '12');
+    if (await styleOf('chat-question', 'backgroundColor') !== 'rgb(32, 64, 96)' || !(await styleOf('chat-question', 'boxShadow')).includes('12px')) throw new Error('El mensaje del chat no lleva su fondo y su sombra');
+    await press('skin-view-explorer');
+    await pick('explorer-item');
+    await type('skin-edit-borderBottom', '3');
+    await captureScreenshot('editor-explorador-con-lineas');
+    await press('skin-view-popups');
+    await pick('dialog');
+    await type('skin-edit-radius', '17');
+    await press('skin-view-notices');
+    await pick('notice');
+    await type('skin-edit-paddingY', '19');
+    const wantedMenus = Object.fromEntries(await (async () => {
+        await press('skin-view-menus');
+        return Promise.all(['terminal-menu', 'tab-menu', 'explorer-menu'].map(async (bar) => [bar, (await order(bar)).map((item) => item.split(':')[1])]));
+    })());
+    await type('skin-edit-live', true);
+    await findWhenReady('[data-testid="skin-live"]');
+    await closePanel();
+    const terminalBack = () => run(`return getComputedStyle(document.querySelector('.cell:not(.hidden)')).backgroundColor;`);
+    await waitUntil(async () => await terminalBack() === 'rgb(16, 32, 48)', 5000, `la terminal de ${own} con sus colores`);
+    // Las opciones a la vista de un menú abierto, en su orden, contra las del editor.
+    const sameMenu = async (css, bar, hidden = []) => {
+        await findWhenReady(css, 5000);
+        const real = await run('return [...document.querySelectorAll(arguments[0] + " [data-control]")].filter((node) => node.offsetParent !== null).map((node) => node.dataset.control);', [css]);
+        const wanted = wantedMenus[bar].filter((id) => real.includes(id) || !hidden.includes(id));
+        if (real.join() !== wanted.join()) throw new Error(`${bar}: el editor enseña ${wanted} y el menú de verdad ${real}`);
+        return real;
+    };
+    const closeMenus = async (css) => {
+        await run(`const box = document.querySelector(arguments[0]); (box?.contains(document.activeElement) ? document.activeElement : box ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;`, [css]);
+        await waitUntil(async () => (await findAll(css)).length === 0, 5000, `cierre de ${css}`);
+    };
+    await rightClick(await activeTerminalCell());
+    const terminalMenu = await sameMenu('[data-testid="terminal-context-menu"]', 'terminal-menu', ['menu-cut', 'menu-copy-output', 'menu-select-all', 'menu-clear']);
+    if (terminalMenu[0] !== paste || terminalMenu.includes('menu-cut')) throw new Error(`Menú de la terminal: ${terminalMenu}`);
+    const first = await run(`const node = document.querySelector('[data-testid="terminal-menu-paste"]'); return { text: node.innerText, bold: getComputedStyle(node).fontWeight };`);
+    if (!first.text.includes('Pegar aquí') || first.bold !== '700') throw new Error(`«Pegar» no lleva lo del tema: ${JSON.stringify(first)}`);
+    await captureScreenshot('menu-de-la-terminal-con-tema');
+    await closeMenus('[data-testid="terminal-context-menu"]');
+    await rightClick(await findWhenReady('.tab.active[data-tab-id]'));
+    await sameMenu('[data-testid="tab-menu"]', 'tab-menu', ['tab-split']);
+    const line = await run(`const node = document.querySelector('[data-testid="tab-menu"] [role="separator"]'); return node && getComputedStyle(node).height;`);
+    if (line !== '4px') throw new Error(`La raya del grupo de «Cerrar pestaña» mide ${line}`);
+    await captureScreenshot('menu-de-la-pestana-con-tema');
+    await closeMenus('[data-testid="tab-menu"]');
+    // Otra clase de terminal no lleva los colores de esta, y al volver, sí.
+    const change = async (id, shell) => {
+        await clickWhenReady('.env-select');
+        const before = await attribute(await findWhenReady('.env-menu .env-item.selected'), 'data-environment-id');
+        await clickWhenReady(`.env-menu [data-environment-id="${id}"]`);
+        await waitUntil(async () => run(`const cell = document.querySelector('.cell:not(.hidden)'); return cell.dataset.shell === arguments[0] && cell.querySelector('.tab-pane:not(.hidden)').dataset.startupReady === 'true';`, [shell]), 30000, `pestaña en ${id}`);
+        return before;
+    };
+    if (process.platform === 'win32') {
+        const before = await change(other, other);
+        if (await terminalBack() === 'rgb(16, 32, 48)') throw new Error(`${other} lleva los colores de ${own}`);
+        await change(before, own);
+        await waitUntil(async () => await terminalBack() === 'rgb(16, 32, 48)', 5000, `${own} recupera sus colores`);
+    }
+    // El explorador, con sus líneas y sus barras.
+    await clickWhenReady('[data-control="explorer-toggle"]:not([data-skin-preview] *)');
+    await findWhenReady('[data-part="explorer-item"]', 10000);
+    const row = await run(`return getComputedStyle(document.querySelector('[data-part="explorer-item"]')).borderBottomWidth;`);
+    if (row !== '3px') throw new Error(`Las filas del explorador no llevan lo del tema: ${row}`);
+    if ((await bars('[data-part="explorer"] .list')).join() !== wantedBars) throw new Error(`Barra de desplazamiento del explorador: ${await bars('[data-part="explorer"] .list')}`);
+    await rightClick(await findWhenReady('[data-part="explorer-item"]'));
+    await sameMenu('[data-part="menu"]', 'explorer-menu', ['entry-system', 'entry-size']);
+    await captureScreenshot('explorador-con-tema');
+    await closeMenus('[data-part="menu"]');
+    // Y la de la terminal, que la dibuja xterm: basta con una pieza como la suya.
+    const slider = await run(`const host = document.querySelector('.cell:not(.hidden) .xterm'); const bar = document.createElement('div'); bar.className = 'scrollbar vertical';
+        bar.innerHTML = '<div class="slider" style="width: 10px; height: 20px"></div>'; host.append(bar); const style = getComputedStyle(bar.firstChild); const seen = [style.width, style.backgroundColor]; bar.remove(); return seen;`);
+    if (slider.join() !== wantedBars) throw new Error(`Barra de desplazamiento de la terminal: ${slider}`);
+    await clickWhenReady('[data-control="explorer-toggle"]:not([data-skin-preview] *)');
+    // La paleta de comandos, con lo suyo.
+    await run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true, bubbles: true })); return true;`);
+    await findWhenReady('[data-part="dialog"]', 5000);
+    const round = await run(`return getComputedStyle(document.querySelector('[data-part="dialog"]')).borderTopLeftRadius;`);
+    if (round !== '17px') throw new Error(`La ventana emergente no lleva lo del tema: ${round}`);
+    await captureScreenshot('ventana-emergente-con-tema');
+    await closeMenus('[data-part="dialog"]');
+    await press('skin-live-undo');
+    await skinIs(null, 'el tema a medias se quita de la ventana');
+    await clickWhenReady('[data-testid="toolbar-settings"]');
+    await press('skin-edit-back');
+    await press('settings-skin-discard');
+
+    // Con cada tema de fábrica y las barras en cada lado, nada sale cortado.
+    const factoryThemes = (await invokeJson('settings_get')).skins.filter(({ builtin }) => builtin).map(({ id }) => id);
+    for (const id of factoryThemes) {
+        await rowButton(id, 'edit');
+        await findWhenReady('[data-testid="skin-editor"]');
+        for (const view of views.filter((other) => other !== 'file')) {
+            await press(`skin-view-${view}`);
+            await nothingCut(`${id}, ${view}`);
+        }
+        await captureScreenshot(`editor-${id}`);
+        for (const toolbar of ['top', 'left']) for (const tabs of ['top', 'left']) {
+            await press('skin-view-window');
+            await type('skin-layout-toolbar', toolbar);
+            await type('skin-layout-tabs', tabs);
+            await nothingCut(`${id}, ventana con botones en ${toolbar} y pestañas en ${tabs}`);
+            if (toolbar === 'left' && tabs === 'left') await captureScreenshot(`editor-${id}-columnas`);
+            for (const view of ['toolbar', 'tabs']) { await press(`skin-view-${view}`); await nothingCut(`${id}, ${view} en ${view === 'toolbar' ? toolbar : tabs}`); }
+        }
+        await press('skin-edit-back');
+        if ((await findAll('[data-testid="settings-skin-discard"]')).length > 0) await press('settings-skin-discard');
+    }
+    if (cuts.size > 0) throw new Error(`En la vista previa del editor sale cortado (${cuts.size}, en ${looked} miradas):\n${[...cuts].slice(0, 40).join('\n')}`);
+
+    await press('settings-skin-new');
+    await findWhenReady('[data-testid="skin-editor"]');
+    const text = () => run(`return document.querySelector('[data-testid="skin-editor"]').innerText;`);
+    const factory = await order('toolbar');
+
+    // 1. Se elige pulsando la pieza, y cada opción hace lo suyo.
+    await clickInView(await findWhenReady(at('library')));
+    if (await run(`return document.querySelector('[data-testid="skin-part"]').dataset.partId;`) !== 'library') throw new Error('Pulsar un botón de la vista previa no lo elige');
+    await pick('projects');
+    const numbers = { size: ['height', 44], width: ['width', 150], radius: ['borderTopLeftRadius', 13], borderWidth: ['borderTopWidth', 4], marginLeft: ['marginLeft', 21], marginRight: ['marginRight', 22],
+        radiusTopLeft: ['borderTopLeftRadius', 9], radiusBottomRight: ['borderBottomRightRadius', 7], borderLeft: ['borderLeftWidth', 6], letterSpacing: ['letterSpacing', 2],
+        marginTop: ['marginTop', 3], marginBottom: ['marginBottom', 5], paddingX: ['paddingLeft', 17], paddingY: ['paddingTop', 6], gap: ['columnGap', 11], fontSize: ['fontSize', 19] };
+    for (const [key, [property, value]] of Object.entries(numbers)) {
+        const before = await styleOf('projects', property);
+        await type(`skin-edit-${key}`, String(value));
+        const shown = await styleOf('projects', property);
+        if (shown !== `${value}px`) throw new Error(`${key}: se pidió ${value}px y se ve ${shown}`);
+        await type(`skin-edit-${key}`, '');
+        if (await styleOf('projects', property) !== before) throw new Error(`${key}: al vaciarlo no vuelve a ${before}`);
+        options += 1;
+    }
+    // Un número fuera de los límites se queda en el límite, nunca en el archivo.
+    await type('skin-edit-size', '9999');
+    if (await styleOf('projects', 'height') !== '72px') throw new Error(`Alto sin tope: ${await styleOf('projects', 'height')}`);
+    await type('skin-edit-size', '');
+    const selects = { 'skin-edit-bold': ['true', 'fontWeight', '700'], 'skin-edit-italic': ['true', 'fontStyle', 'italic'], 'skin-edit-uppercase': ['true', 'textTransform', 'uppercase'],
+        'skin-edit-textAlign': ['right', 'textAlign', 'right'], 'skin-edit-borderStyle': ['dashed', 'borderTopStyle', 'dashed'], 'skin-edit-iconSide': ['top', 'flexDirection', 'column'],
+        'skin-edit-opacity': ['60', 'opacity', '0.6'] };
+    for (const [testId, [value, property, wanted]] of Object.entries(selects)) {
+        const before = await styleOf('projects', property);
+        await type(testId, value);
+        if (await styleOf('projects', property) !== wanted) throw new Error(`${testId}: ${property} es ${await styleOf('projects', property)}`);
+        await type(testId, '');
+        if (await styleOf('projects', property) !== before) throw new Error(`${testId}: «Como siempre» no lo devuelve`);
+        options += 1;
+    }
+    await type('skin-edit-font', 'Georgia');
+    if (!/^"?Georgia/u.test(await styleOf('projects', 'fontFamily'))) throw new Error(`Fuente: ${await styleOf('projects', 'fontFamily')}`);
+    await type('skin-edit-font', '');
+    // Colores: por su nombre, fijo y en cada estado.
+    for (const [key, property] of [['color', 'color'], ['background', 'backgroundColor'], ['borderColor', 'borderTopColor']]) {
+        await type(`skin-edit-${key}`, 'uiDangerColor');
+        if (await styleOf('projects', property) !== await variable('--danger')) throw new Error(`${key}: no sigue al color de error`);
+        await type(`skin-edit-${key}`, 'own');
+        await type(`skin-edit-${key}-own`, '#123456');
+        if (await styleOf('projects', property) !== 'rgb(18, 52, 86)') throw new Error(`${key} fijo: ${await styleOf('projects', property)}`);
+        await type(`skin-edit-${key}`, '');
+        options += 2;
+    }
+    await pick('tab');
+    await type('skin-edit-activeBackground', 'uiSuccessColor');
+    const active = await run(`return getComputedStyle(document.querySelector('${preview} [role="tab"][aria-selected="true"]')).backgroundColor;`);
+    if (active !== await variable('--success')) throw new Error(`Fondo de lo abierto: ${active}`);
+    await pick('projects');
+    // Icono, texto y los dos.
+    const face = () => run(`const node = document.querySelector('${at('projects')}'); const seen = (css) => { const part = node.querySelector(css); return Boolean(part && getComputedStyle(part).display !== 'none'); };
+        return { icon: seen('.face-icon'), text: seen('.face-label'), label: node.querySelector('.face-label').textContent, path: node.querySelector('path')?.getAttribute('d') ?? '' };`);
+    for (const [value, icon, label] of [['icon', true, false], ['text', false, true], ['both', true, true]]) {
+        await type('skin-edit-content', value);
+        const now = await face();
+        if (now.icon !== icon || now.text !== label) throw new Error(`Qué se ve = ${value}: ${JSON.stringify(now)}`);
+        options += 1;
+    }
+    const folder = (await face()).path;
+    await press('skin-icon-star');
+    if ((await face()).path === folder) throw new Error('Elegir otro icono no lo cambia');
+    await type('skin-edit-svg', 'M1 1h14v14H1z');
+    if ((await face()).path !== 'M1 1h14v14H1z') throw new Error('El trazado propio no se ve');
+    await type('skin-edit-label', 'Trabajos');
+    if ((await face()).label !== 'Trabajos') throw new Error('El texto propio no se ve');
+    await type('skin-edit-hidden', true);
+    if (await styleOf('projects', 'display') !== 'none') throw new Error('Ocultarlo no lo oculta');
+    await type('skin-edit-hidden', false);
+    options += 4;
+    await captureScreenshot('editor-pieza');
+
+    // 2. Orden, sitio, arrastre y menús, siempre en su barra.
+    await press('skin-edit-after');
+    await expectOrder('toolbar', (now) => now.indexOf('end:library') < now.indexOf('end:projects'), 'Mover hacia el final');
+    await type('skin-edit-side', 'center');
+    await expectOrder('toolbar', (now) => now.includes('center:projects'), 'En el centro');
+    await dragTo('projects', 'dependencies');
+    await expectOrder('toolbar', (now) => now.indexOf('end:projects') === now.indexOf('end:dependencies') + 1, 'Arrastrar Proyectos tras Dependencias');
+    await press('skin-view-window');
+    const beforeForeign = JSON.stringify(await order('toolbar'));
+    await dragTo('projects', 'new-tab');
+    if (JSON.stringify(await order('toolbar')) !== beforeForeign) throw new Error('Un botón se pudo soltar en otra barra');
+    await pick('projects');
+    await type('skin-edit-menu', 'new');
+    await expectOrder('toolbar', (now) => now.some((item) => item.includes('menu:menu-1')) && !now.some((item) => item.endsWith(':projects')), 'Meterlo en un menú nuevo');
+    await pick('library');
+    await type('skin-edit-menu', 'menu-1');
+    await pick('menu:menu-1');
+    await type('skin-edit-menu-label', 'Cosas');
+    if (!(await run(`return document.querySelector('${at('menu:menu-1')}').textContent;`)).includes('Cosas')) throw new Error('El nombre del menú no se ve');
+    await captureScreenshot('editor-menu');
+
+    // 3. En la ventana de verdad, con cada barra en cada lado.
+    await type('skin-edit-live', true);
+    await findWhenReady('[data-testid="skin-live"]');
+    let edges = 0;
+    await press('skin-view-window');
+    for (const toolbar of ['top', 'left', 'bottom', 'right']) {
+        await type('skin-layout-toolbar', toolbar);
+        for (const tabs of ['top', 'left', 'bottom', 'right']) {
+            await type('skin-layout-tabs', tabs);
+            await waitUntil(async () => run(`const { toolbar, tabs } = document.querySelector('main').dataset; return toolbar === arguments[0] && tabs === arguments[1];`, [toolbar, tabs]), 5000, `barras en ${toolbar} y ${tabs}`);
+            await onTheirEdge({ toolbar, tabs }, `barra ${toolbar}, pestañas ${tabs}`);
+            edges += 1;
+        }
+    }
+    await type('skin-layout-toolbar', 'left');
+    await type('skin-layout-tabs', 'bottom');
+    await closePanel();
+    await allReachable('[data-part="toolbar"] button, [data-part="tabs"] button', 'botones con el tema del editor en la ventana');
+    // El menú del tema abre lo que lleva dentro.
+    await clickWhenReady('[data-testid="bar-menu"]');
+    await menuLooksRight('tema del editor');
+    await captureScreenshot('editor-en-la-ventana');
+    await clickWhenReady('[data-testid="bar-menu-items"] [data-testid="toolbar-library"]');
+    await findWhenReady('[role="dialog"] .panel-close');
+    await closePanel();
+    await press('skin-live-undo');
+    await skinIs(null, 'el tema a medias se quita de la ventana');
+
+    // 4. Cerrar Ajustes no lo pierde (se vuelve al editor), y empezar otro tampoco.
+    await clickWhenReady('[data-testid="toolbar-settings"]');
+    await press('skin-edit-back');
+    await findWhenReady('[data-testid="settings-skin"]');
+    await press('settings-skin-new');
+    if ((await findAll('[data-testid="skin-editor"]')).length > 0) throw new Error('Empezar otro tema tiró el que estaba sin guardar');
+    await press('settings-skin-resume');
+    await findWhenReady('[data-testid="skin-editor"]');
+    if (!(await run(`return document.querySelector('${at('menu:menu-1')}').textContent;`)).includes('Cosas')) throw new Error('Al seguir con él, faltan cambios');
+    if (await run(`return document.querySelector('.panel').innerText.includes('está sin guardar');`)) throw new Error('El aviso de «sin guardar» sigue puesto al seguir con el tema');
+
+    // 5. Colores y estilos.
+    await press('skin-view-colors');
+    const accent = () => run(`return getComputedStyle(document.querySelector('${preview}')).getPropertyValue('--accent').trim();`);
+    await type('skin-color-accentColor', '#ff8800');
+    if (await accent() !== '#ff8800') throw new Error(`Acento del original: ${await accent()}`);
+    await type('skin-edit-style-add', 'copia');
+    await type('skin-edit-style-name', 'Noche');
+    await type('skin-color-accentColor', '#0088ff');
+    await type('skin-edit-ansi', true);
+    await type('skin-ansi-1', '#abcdef');
+    if (await accent() !== '#0088ff') throw new Error(`Acento del estilo: ${await accent()}`);
+    await type('skin-edit-style-add', 'ocean');
+    const chips = await run(`return [...document.querySelectorAll('[data-testid="skin-edit-style"]')].map((chip) => chip.dataset.styleId);`);
+    if (chips.length !== 3) throw new Error(`Estilos: ${chips}`);
+    // Un color fijo no sigue a los estilos: con uno puesto no se ve, y se dice.
+    const [piece, filled] = ['settings', () => styleOf('settings', 'backgroundColor')];
+    await pick(piece);
+    const asAlways = await filled();
+    await type('skin-edit-background', 'own');
+    await type('skin-edit-background-own', '#123456');
+    if (await filled() !== asAlways || (await findAll('[data-testid="skin-edit-fixed-unseen"]')).length !== 1) throw new Error('Con un estilo puesto, un color fijo se ve en la vista previa (en la ventana no) o no se avisa');
+    await press('skin-view-colors');
+    await clickInView((await findAll('[data-testid="skin-edit-style"]'))[0][elementKey]);
+    await pick(piece);
+    if (await filled() !== 'rgb(18, 52, 86)' || (await findAll('[data-testid="skin-edit-fixed-unseen"]')).length !== 0) throw new Error('En el estilo original no se ve el color fijo, o sale el aviso');
+    await type('skin-edit-background', '');
+    await press('skin-view-colors');
+    await clickInView((await findAll('[data-testid="skin-edit-style"]'))[2][elementKey]);
+    await captureScreenshot('editor-estilos');
+    await press('skin-edit-style-remove');
+    await clickInView((await findAll('[data-testid="skin-edit-style"]'))[0][elementKey]);
+    if (await accent() !== '#ff8800') throw new Error('Un estilo cambió los colores del original');
+
+    // 6. Datos, CSS, guardar, exportar y volver a instalar.
+    await press('skin-view-file');
+    await type('skin-edit-name', 'Prueba del editor');
+    await type('skin-edit-id', 'prueba-del-editor');
+    await type('skin-edit-css', "[data-part='tab'] { letter-spacing: 3px; } [data-part='toolbar'");
+    await press('skin-view-window');
+    await press('skin-view-file');
+    await type('skin-edit-css', "[data-part='tab'] { letter-spacing: 3px; }");
+    await press('skin-view-window');
+    if (await styleOf('tab', 'letterSpacing') !== '3px') throw new Error('El CSS propio no llega a la vista previa');
+    await press('skin-edit-export');
+    await waitUntil(async () => existsSync(saveOutputFile), 10000, 'el archivo del tema se guarda');
+    const file = JSON.parse(await readFile(saveOutputFile, 'utf8'));
+    const saved = (await invokeJson('settings_get')).skins.find(({ id }) => id === 'prueba-del-editor');
+    if (!saved) throw new Error(`El tema no se guardó: ${await text()}`);
+    const { builtin, ...plain } = saved;
+    const sorted = (value) => JSON.stringify(value, (_, part) => (part && typeof part === 'object' && !Array.isArray(part) ? Object.fromEntries(Object.entries(part).sort()) : part));
+    if (sorted(file) !== sorted(plain)) throw new Error('El archivo exportado no es el tema guardado');
+    if (saved.name !== 'Prueba del editor' || saved.menus['menu-1'].label !== 'Cosas' || saved.menus['menu-1'].items.join() !== 'projects,library'
+        || saved.parts.projects.label !== 'Trabajos' || saved.styles.length !== 1 || saved.styles[0].name !== 'Noche' || saved.styles[0].ansi[1] !== '#abcdef'
+        || saved.layout.toolbar !== 'left' || saved.layout.tabs !== 'bottom') throw new Error(`El tema guardado no es el que se veía: ${JSON.stringify(plain)}`);
+    const copy = join(tmpdir(), `editor-${Date.now()}.wterminal-theme`);
+    await copyFile(saveOutputFile, copy);
+    await rm(saveOutputFile, { force: true });
+    const [again, list] = await invokeJson('skins_install', { path: copy });
+    await rm(copy, { force: true });
+    if (again !== 'prueba-del-editor' || sorted(list.find(({ id }) => id === again)) !== sorted(saved)) throw new Error('Reinstalar el archivo exportado no da el mismo tema');
+
+    // 7. Uno que no vale dice por qué y no pisa el bueno; deshacer lo devuelve.
+    await pick('settings');
+    await type('skin-edit-svg', 'javascript:alert(1)');
+    await press('skin-edit-save');
+    await waitUntil(async () => /icon/u.test(await text()), 5000, 'el editor dice qué campo no vale');
+    if ((await invokeJson('settings_get')).skins.find(({ id }) => id === again).parts.settings) throw new Error('Se guardó un tema que no vale');
+    await press('skin-edit-undo');
+    if (!(await run(`return document.querySelector('[data-testid="skin-edit-save"]').disabled;`))) throw new Error('Deshacer no vuelve a lo guardado');
+
+    // 8. La copia de uno de fábrica es otra cosa, y descartarla no deja rastro.
+    await press('skin-edit-back');
+    await clickInView(await findWhenReady('[data-testid="settings-skin"][data-skin-id="muelle"] [data-testid="settings-skin-edit"]'));
+    await findWhenReady('[data-testid="skin-editor"]');
+    if (JSON.stringify(await order('toolbar')) === JSON.stringify(factory)) throw new Error('La copia de «Muelle» no lleva su orden');
+    await captureScreenshot('editor-copia-de-muelle');
+    await pick('settings');
+    await type('skin-edit-radius', '5');
+    await press('skin-edit-back');
+    await press('settings-skin-discard');
+    await clickInView(await findWhenReady(`[data-testid="settings-skin"][data-skin-id="${again}"] [data-testid="settings-skin-remove"]`));
+    await waitUntil(async () => !(await invokeJson('settings_get')).skins.some(({ id }) => id === again), 10000, 'el tema de prueba, retirado');
+    await closePanel();
+    if (await unchanged('tras el editor') !== '') throw new Error('El editor dejó un tema puesto');
+    if ((await look()).skin !== null) throw new Error('La ventana sigue con un tema');
+    return { options, edges };
+}
+
+/** Cada pieza que se ve, con cada opción que le ofrece el editor, en la ventana
+ *  de verdad: el chat con una conversación, el explorador, los paneles, los
+ *  menús, las ventanas emergentes y los avisos. */
+async function exerciseSkinReach({ run, prefs, closePanel }) {
+    const report = {};
+    /** Lo que en alguna escena sí ha hecho algo. */
+    const works = {};
+    const tried = {};
+    const pending = {};
+    const every = await run('return window.__wtE2eSkin.parts();');
+    // Las dos opciones que el menú de la terminal esconde de fábrica.
+    await invokeJson('settings_save', { incoming: { ...await prefs(), terminalMenuHidden: '' } });
+    await waitForPreference('terminalMenuHidden', '');
+    const unhovered = new Set();
+    const mouse = (point) => request(`/session/${sessionId}/actions`, 'POST', { actions: [{ type: 'pointer', id: 'raton', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', duration: 0, ...point }] }] });
+    /** Lo que se vea de `list` y aún no se haya medido; `again`, aunque ya lo esté. */
+    const measure = async (scene, { list = every, again = false, layout = {}, hover = true } = {}) => {
+        await captureScreenshot(`alcance-${scene}`);
+        const note = (part, missing) => { if (Object.keys(missing).length) Object.assign((report[scene] ??= {})[part] ??= {}, missing); };
+        for (const part of list) {
+            // Lo que estaba abierto o tapado se prueba con el ratón en otra escena.
+            if (!again && tried[part] && !pending[part]?.length && !unhovered.has(part)) continue;
+            await mouse({ x: 1, y: 1 });
+            const [found] = Object.values(await run(`return (${measureParts})([arguments[0]], arguments[1]);`, [part, layout]));
+            if (!found) continue;
+            const before = pending[part];
+            pending[part] = before ? before.filter((key) => found.skipped.includes(key)) : found.skipped;
+            tried[part] = (tried[part] ?? 0) + found.tried;
+            note(part, found.missing);
+            for (const key of found.passed) (works[part] ??= new Set()).add(key);
+            if (!hover || (before && !unhovered.has(part)) || !(await run('return window.__wtE2eSkin.keys(arguments[0]);', [part])).includes('hoverColor')) continue;
+            const at = await run(`return (${hoverTarget})(arguments[0]);`, [part]);
+            if (!at) { unhovered.add(part); continue; }
+            unhovered.delete(part);
+            await mouse(at);
+            const still = await run(`return (${hoverMissing})();`);
+            tried[part] += 3;
+            if (still.length) note(part, Object.fromEntries(still.map((key) => [key, { nothing: ['con el ratón encima'] }])));
+        }
+        await run('return window.__wtE2eSkin.show({}, arguments[0]);', [layout]);
+        await writeFile(join(captureDirectory, 'alcance.json'), JSON.stringify({ found: tried, report, unseen: every.filter((part) => !tried[part] && part !== 'scrollbar'), waiting: Object.fromEntries(Object.entries(pending).filter(([, keys]) => keys.length)) }, null, 1));
+    };
+    const escape = async (css) => {
+        await run(`const box = document.querySelector(arguments[0]); (box?.contains(document.activeElement) ? document.activeElement : box ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;`, [css]);
+        await waitUntil(async () => (await findAll(css)).length === 0, 5000, `cierre de ${css}`);
+    };
+    const key = (init) => run('window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...arguments[0] })); return true;', [init]);
+    // El chat, con una pregunta contestada y su bloque de código.
+    await clickWhenReady('[data-control="chat-toggle"]');
+    await waitUntil(() => run(`const select = document.querySelector('[data-testid="agent-chat-agent"]');
+        if (![...select?.options ?? []].some(({ value }) => value === 'ai:llm')) return false;
+        select.value = 'ai:llm'; select.dispatchEvent(new Event('change', { bubbles: true })); return true;`), 60000, 'el agente simulado en el chat');
+    await request(`/session/${sessionId}/element/${await findWhenReady('[data-testid="agent-chat-input"]')}/value`, 'POST', { text: 'pregunta de prueba' });
+    await clickWhenReady('[data-testid="agent-chat-send"]');
+    await waitUntil(() => run(`return document.querySelector('[data-testid="agent-chat-message"][data-role="agent"]')?.dataset.pending === 'false';`), 60000, 'la respuesta del agente simulado');
+    await clickWhenReady('[data-control="chat-new"]');
+    await run(`document.querySelectorAll('[data-testid="agent-chat-tab"]')[0].click(); return true;`);
+    await measure('chat', { list: every.filter((part) => part.startsWith('chat')) });
+    await clickWhenReady('[data-control="chat-history"]');
+    await findWhenReady('[data-testid="agent-chat-history-item"]', 10000);
+    await measure('historial-del-chat', { list: ['chat', 'chat-history'], again: true });
+    await clickWhenReady('[data-control="chat-close"]');
+    // Dos pestañas, una de cada clase de terminal, y el explorador.
+    await clickWhenReady('[data-control="new-tab"]');
+    await waitForBannerPanes(1, 60000);
+    await clickWhenReady('.env-select');
+    await clickWhenReady('.env-menu [data-environment-id="powershell"]');
+    await waitUntil(() => run(`return document.querySelector('.cell:not(.hidden)')?.dataset.shell === 'powershell';`), 30000, 'pestaña en PowerShell');
+    await clickWhenReady('[data-control="explorer-toggle"]');
+    await findWhenReady('[data-part="explorer-item"]', 15000);
+    await rightClick(await activeTerminalCell());
+    await clickWhenReady('[data-testid="terminal-menu-search"]');
+    await findWhenReady('[data-testid="terminal-search"]', 5000);
+    await measure('ventana');
+    await escape('[data-testid="terminal-search"]');
+    await clickWhenReady('[data-control="explorer-toggle"]');
+    await measure('barras-a-los-lados', { list: ['toolbar', 'tabs', 'tab', 'environment', 'projects', 'new-tab', 'explorer-toggle', 'chat-toggle'], again: true, layout: { toolbar: 'left', tabs: 'right' } });
+    await run('return window.__wtE2eSkin.show({});');
+    // Copiar, cortar y borrar solo se pueden pulsar con algo elegido en la línea.
+    const written = await activeTerminalCell();
+    await sendTerminalKeys('echo "hola a todos" PIEZAS', written, { enter: false, settle: true });
+    await waitUntil(async () => !(await terminalPhraseRect(written, 'PIEZAS', 'hola a todos'))?.error, 15000, 'línea escrita');
+    await selectPhraseAndOpenMenu(written, 'PIEZAS', 'hola a todos');
+    await measure('menu-con-seleccion', { list: ['menu-copy', 'menu-cut', 'menu-delete'] });
+    await escape('[data-testid="terminal-context-menu"]');
+    await pressTerminalKey('\uE00C');
+    // Dos terminales a la vez.
+    await clickWhenReady('[data-control="split"]');
+    await waitUntil(async () => (await findAll('.cell:not(.hidden)')).length > 1, 30000, 'dos terminales');
+    await measure('dos-terminales', { list: ['workspace', 'terminals', 'terminal', 'terminal@cmd', 'tab@cmd', 'split', 'unsplit'], again: true });
+    // Con dos órdenes largas a la vez sale el botón «En marcha».
+    for (const cell of await findAll('.cell:not(.hidden)')) await sendTerminalKeys('ping -n 40 127.0.0.1', cell[elementKey], { enter: true, settle: false });
+    await findWhenReady('[data-control="running"]', 20000);
+    await measure('ordenes-en-marcha', { list: ['running'] });
+    await clickWhenReady('[data-control="unsplit"]');
+    // Los menús del botón derecho y los de las barras.
+    await rightClick(await activeTerminalCell());
+    await measure('menu-de-la-terminal');
+    await escape('[data-testid="terminal-context-menu"]');
+    await rightClick(await findWhenReady('.tab:not(.active)[data-tab-id]'));
+    await measure('menu-de-la-pestana');
+    await escape('[data-testid="tab-menu"]');
+    await clickWhenReady('[data-control="explorer-toggle"]');
+    // La lista se refresca sola: si la carpeta se repinta, se busca otra vez.
+    const entryMenu = () => waitUntil(async () => { await rightClick(await find('[data-part="explorer-item"]')); return true; }, 15000, 'el menú de una carpeta del explorador');
+    // Con algo copiado también se puede pegar.
+    await entryMenu();
+    await clickWhenReady('[data-control="entry-copy"]');
+    await entryMenu();
+    await measure('menu-del-explorador');
+    await escape('[data-part="menu"]');
+    await clickWhenReady('[data-control="explorer-toggle"]');
+    await clickWhenReady('.env-select');
+    await measure('menu-de-entornos', { list: ['menu', 'menu-item'], again: true });
+    const starred = await run(`const star = document.querySelector('.env-menu .env-favorite'); star?.click(); return Boolean(star);`);
+    const away = (css) => run(`document.querySelector(arguments[0]).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true;`, [css]);
+    await away('.env-backdrop');
+    if (starred) {
+        await findWhenReady('[data-control="favorites"] > button', 10000);
+        await measure('favoritos', { list: ['favorites'] });
+    }
+    await clickWhenReady('[data-control="language"]');
+    await measure('menu-de-idiomas', { list: ['menu', 'menu-item', 'language'], again: true });
+    await away('.lang-backdrop');
+    // La paleta, los avisos y cada panel.
+    await key({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true });
+    await findWhenReady('[data-part="dialog"]', 5000);
+    await measure('ventana-emergente');
+    await escape('[data-part="dialog"]');
+    await run(`return window.__wtE2eForceNotice('packageUpdates');`);
+    await findWhenReady('[data-part="notice"]', 5000);
+    await measure('avisos');
+    for (const panel of ['projects', 'library', 'dependencies', 'settings']) {
+        await clickWhenReady(`[data-testid="toolbar-${panel}"]`);
+        await findWhenReady('[data-part="panel"]', 15000);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await measure(`panel-${panel}`, { list: ['panel', 'panel-header', 'panel-button', 'panel-field', panel], again: true });
+        await closePanel();
+    }
+    // Una opción a medias (algo de la pieza no la sigue) falla siempre; una sin
+    // efecto, solo si no lo ha tenido en ninguna escena.
+    const broken = Object.entries(report).flatMap(([scene, parts]) => Object.entries(parts).flatMap(([part, missing]) => Object.entries(missing)
+        .filter(([key, { nothing }]) => !nothing || !works[part]?.has(key)).map(([key, { stuck, nothing }]) => `${part}.${key} (${scene}): ${stuck ?? nothing}`)));
+    // Bash y los REPL son la misma pieza que cmd con otro nombre, y no están en todos los equipos.
+    const unseen = every.filter((part) => !tried[part] && !['scrollbar', 'tab-list', 'chat-tabs', 'tab@bash', 'terminal@bash', 'tab@repl', 'terminal@repl', ...(starred ? [] : ['favorites'])].includes(part));
+    broken.push(...[...unhovered].filter((part) => !part.includes('@')).map((part) => `${part}: tapada, no se le puede poner el ratón encima`));
+    const waiting = Object.entries(pending).filter(([part, keys]) => keys.length && !part.includes('@')).map(([part, keys]) => `${part}: ${keys}`);
+    if (broken.length || unseen.length || waiting.length) throw new Error(`Opciones de tema que no hacen lo que dicen:\n${broken.join('\n')}\nPiezas sin ver: ${unseen}\nOpciones sin medir: ${waiting.join('; ')}`);
+    return { parts: Object.keys(tried).length, tried: Object.values(tried).reduce((sum, count) => sum + count, 0) };
+}
+
+/** Los textos del panel abierto que no se leen bien (`cutTexts`). */
+async function cutPanelTexts(label) {
+    const { blind, texts } = await request(`/session/${sessionId}/execute/sync`, 'POST', { script: `return (${cutTexts})();`, args: [] });
+    if (blind.length) throw new Error(`${label}: la búsqueda de textos cortados no encuentra ni los de control: ${blind.join(', ')}`);
+    return texts;
+}
+
+/** Los identificadores de las pestañas abiertas. */
+const openTabIds = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+    script: 'return [...document.querySelectorAll(".tab[data-tab-id]")].map((tab) => tab.dataset.tabId);', args: [],
+});
+
+/** El texto entero de una pestaña. */
+const tabTextOf = async (tabId) => String(await request(`/session/${sessionId}/execute/sync`, 'POST', {
+    script: 'return window.__wtTerminalText?.(arguments[0]) ?? "";', args: [tabId],
+}) ?? '');
+
+/**
+ * WTerminal como terminal predeterminada, de verdad: se enciende con su casilla
+ * de Ajustes, se abren consolas nuevas como las abre cualquier programa y cada
+ * una tiene que llegar a una pestaña de esta ventana. Las shells, con el banner
+ * antes que su primera línea y su imagen en su sitio. Al final se apaga.
+ *
+ * A la copia que Windows arranca para recibir la consola no le llega el entorno
+ * de la prueba: va en la orden registrada, para que hable con esta ventana.
+ */
+// Las ventanas de WTerminal comparten el proceso de WebView2: abiertas en el
+// mismo instante, alguna no cargaba la interfaz y se quedaba sin enseñarse.
+// Son copias aparte, con su carpeta de WebView2 y sin WebDriver, que se cierran
+// solas al verse su ventana: la que no llega a verse no termina.
+async function exerciseSimultaneousStarts() {
+    const env = {
+        ...process.env,
+        LTERMINAL_E2E_WEBDRIVER: '0',
+        WEBVIEW2_USER_DATA_FOLDER: await temporaryFolder('wterminal-juntas-'),
+        WTERMINAL_PIPE: `wterminal-juntas-${process.pid}`,
+    };
+    delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
+    const start = (args, extra = {}) => execFile(application, args, { env: { ...env, ...extra }, timeout: 60000 });
+    const rounds = 6;
+    for (let round = 1; round <= rounds; round += 1) {
+        const results = await Promise.allSettled([1, 2, 3].map(() => start([], { LTERMINAL_SMOKE_AUTO_EXIT: '1' })));
+        const silent = results.filter((result) => result.status === 'rejected').length;
+        if (silent > 0) throw new Error(`Con tres WTerminal abiertas a la vez, ${silent} no llegaron a enseñar su ventana (ronda ${round}).`);
+    }
+    // Sin ninguna abierta, la primera petición abre la ventana y las demás
+    // entran en ella. La ventana se cierra al terminar sus pestañas.
+    const requests = await Promise.all([1, 2, 3].map((index) => start([
+        'open', '--shell', 'cmd', '--title', `Junta ${index}`, '--command', 'ping -n 10 127.0.0.1 >nul & exit', '--json',
+    ])));
+    const joined = requests.filter(({ stdout }) => stdout.trim() && JSON.parse(stdout.trim()).window === 'existing').length;
+    if (joined !== 2) throw new Error(`De tres peticiones a la vez, ${joined} entraron en la ventana que ya se abría (se esperaban 2).`);
+    return { windows: rounds * 3, joined };
+}
+
+async function exerciseDefaultTerminal() {
+    const box = '[data-testid="settings-integration-default-terminal-enabled"]';
+    const openSettings = async () => {
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await findWhenReady('[role="dialog"]');
+        await clickWhenReady('[data-testid="settings-tab-system"]');
+        await findWhenReady(box, 20000);
+    };
+    const setEnabled = async (enabled) => {
+        await waitUntil(async () => !(await property(await findWhenReady(box), 'disabled')), 20000, 'casilla de la terminal predeterminada');
+        if (Boolean(await property(await findWhenReady(box), 'checked')) !== enabled) await toggleCheckboxAndWait(box);
+        await waitUntil(async () => (await invokeJson('windows_default_terminal_status')).enabled === enabled, 20000,
+            `terminal predeterminada ${enabled ? 'encendida' : 'apagada'}`);
+    };
+    // Una consola nueva, como la que abre cualquier programa.
+    const newConsole = (program, args) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `Start-Process -FilePath '${program}' -ArgumentList '${args.replaceAll("'", "''")}'`], { windowsHide: true, timeout: 30000 });
+    const adopt = async (program, args) => {
+        const before = new Set(await openTabIds());
+        const startedAt = Date.now();
+        await newConsole(program, args);
+        let tabId = null;
+        await waitUntil(async () => Boolean(tabId = (await openTabIds()).find((id) => !before.has(id))), 45000, `pestaña de la consola nueva de ${program}`);
+        return { tabId, ms: Date.now() - startedAt };
+    };
+    const results = {};
+    await snapshotDefaultTerminal();
+    try {
+        // Ajustes ya está abierto. Primero apagada: así lo que se apaga al final
+        // es lo que ha encendido la prueba.
+        await setEnabled(false);
+        await setEnabled(true);
+        const server = await readRegistryValue(`${SERVER_KEY}\\LocalServer32`);
+        if (await readRegistryValue(STARTUP_KEY, 'DelegationTerminal') !== SERVER_CLSID
+            || server?.toLowerCase() !== `"${application}" handoff-server`.toLowerCase()) {
+            throw new Error(`La terminal predeterminada no quedó registrada: ${server}`);
+        }
+        const internal = [
+            '--wterminal-e2e-testing', '--wterminal-e2e-disable-admin', '--wterminal-e2e-disable-path-auto',
+            `--wterminal-e2e-pipe=${process.env.WTERMINAL_PIPE}`,
+            `"--wterminal-e2e-app-data-dir=${process.env.LTERMINAL_E2E_APP_DATA_DIR}"`,
+        ].join(' ');
+        await writeRegistryDefault(`${SERVER_KEY}\\LocalServer32`, `"${application}" ${internal} handoff-server`);
+        await captureScreenshot('terminal-predeterminada-ajustes');
+        await clickWhenReady('[role="dialog"] .panel-close');
+
+        const appInfo = await invokeJson('app_info');
+        const title = `${appInfo.name} ${appInfo.version}`;
+        const shells = [
+            { name: 'cmd', program: 'cmd.exe', args: '/d /k echo WT_DEF_%USERNAME:~0,0%OK', typed: 'echo WT_ECO_%USERNAME:~0,0%OK' },
+            { name: 'powershell', program: 'powershell.exe', args: `-NoLogo -NoProfile -NoExit -Command "'WT_DEF_' + 'OK'"`, typed: "'WT_ECO_' + 'OK'" },
+        ];
+        // La segunda ronda fuerza el choque de la build 26: el banner sale con los
+        // códigos a la vista y se rehace mientras la shell escribe lo suyo. Antes
+        // se vaciaba la pantalla y a veces se perdía la primera línea de cmd. Lo
+        // pide un archivo: COM guarda la orden del servidor y no la relee.
+        const forceCollision = join(process.env.LTERMINAL_E2E_APP_DATA_DIR, 'forzar-choque-del-banner');
+        const [cmd, powershell] = shells;
+        const rounds = [cmd, powershell, ...[cmd, cmd, cmd, powershell].map((shell) => ({ ...shell, collision: true }))];
+        for (const [round, shell] of rounds.entries()) {
+            if (shell.collision) await writeFile(forceCollision, '');
+            const { tabId, ms } = await adopt(shell.program, shell.args);
+            await waitUntil(async () => (await tabTextOf(tabId)).includes('WT_DEF_OK'), 45000, `salida de ${shell.name} en su pestaña`);
+            // El choque forzado rehace el banner con la salida ya a la vista: vale
+            // cómo queda, no lo que se vea a mitad.
+            let text = '';
+            const bannerFirst = await waitUntil(async () => {
+                text = await tabTextOf(tabId);
+                const at = text.indexOf(title);
+                return at >= 0 && at < text.indexOf('WT_DEF_OK') && text.indexOf(title, at + 1) < 0;
+            }, 5000, 'banner delante').then(() => true, () => false);
+            if (!bannerFirst) {
+                throw new Error(`El banner no va una vez y antes que ${shell.name}: ${JSON.stringify(text.replace(/ {3,}/gu, '   ').slice(0, 1200))}`);
+            }
+            // Lo que escribe la shell, en su línea y sin nada del banner encima.
+            if (!text.split('\n').some((line) => line.trim() === 'WT_DEF_OK')) {
+                throw new Error(`La primera línea de ${shell.name} no está entera: ${JSON.stringify(text.replace(/ {3,}/gu, '   ').slice(0, 1200))}`);
+            }
+            await clickWhenReady(`.tab[data-tab-id="${tabId}"]`);
+            const cell = await findWhenReady(`.cell:not(.hidden)[data-tab-id="${tabId}"]`);
+            const image = await expectBannerImageIn(cell, title, 22, isBannerLogo, `consola nueva de ${shell.name}`);
+            if (/\[[0-9;]*m/u.test(text)) throw new Error(`Códigos de color a la vista en ${shell.name}: ${JSON.stringify(text.slice(0, 1200))}`);
+            await captureScreenshot(`terminal-predeterminada-${shell.name}${shell.collision ? `-choque-${round}` : ''}`);
+            // Con el prompt a la vista se escribe ya, no al vencer el seguro de
+            // 35 s: la carpeta de estas consolas lleva «WTerminal» en su ruta.
+            await waitForPaneStartup(cell, 6000);
+            await sendTerminalLine(shell.typed, cell);
+            await waitUntil(async () => (await tabTextOf(tabId)).includes('WT_ECO_OK'), 20000, `lo tecleado en la consola de ${shell.name}`);
+            await sendTerminalLine('exit', cell);
+            await waitUntil(async () => !(await openTabIds()).includes(tabId), 30000, `cierre de la pestaña de ${shell.name}`);
+            results[shell.collision ? `${shell.name}-choque-${round}` : shell.name] = { ms, imageRows: image.rows };
+        }
+        await rm(forceCollision, { force: true });
+        // Lo que apuntó el servidor de cada consola, en el registro de esta prueba:
+        // cuántas veces rehízo su banner. cmd puede volver a encender el modo en ese
+        // mismo instante y salvar un choque; todos, no.
+        const serverLog = join(process.env.LTERMINAL_E2E_APP_DATA_DIR, 'wterminal', 'logs', 'main.log');
+        const greetings = async () => [...(await readFile(serverLog, 'utf8')).matchAll(/Banner de una consola traspasada.*"remade":(\d+|null)/gu)]
+            .map(([, remade]) => remade === 'null' ? null : Number(remade));
+        await waitUntil(async () => (await greetings()).length >= rounds.length, 10000, 'registro del banner de cada consola');
+        results.remade = await greetings();
+        if (!rounds.some((shell, round) => shell.collision && results.remade[round] > 0)) {
+            throw new Error(`Ningún choque forzado se produjo, la prueba no ha probado nada: ${JSON.stringify(results.remade)}`);
+        }
+
+        // Lo que no es una shell llega sin banner.
+        const ping = await adopt('ping.exe', '-n 6 127.0.0.1');
+        await waitUntil(async () => (await tabTextOf(ping.tabId)).includes('127.0.0.1'), 30000, 'salida de ping en su pestaña');
+        if ((await tabTextOf(ping.tabId)).includes(title)) throw new Error('Un programa que no es una shell lleva el banner');
+        await waitUntil(async () => !(await openTabIds()).includes(ping.tabId), 40000, 'cierre de la pestaña de ping');
+        results.ping = { ms: ping.ms };
+
+        // Un programa lanzado oculto no abre pestaña, y sin el ejecutable
+        // registrado las consolas se siguen abriendo (en la de Windows).
+        const proof = join(tmpdir(), `wterminal-e2e-consola-${process.pid}.txt`);
+        const runsWithoutTab = async (label, launch) => {
+            const before = (await openTabIds()).length;
+            await rm(proof, { force: true });
+            await launch();
+            await waitUntil(async () => existsSync(proof), 30000, label);
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+            if ((await openTabIds()).length !== before) throw new Error(`${label}: abrió una pestaña`);
+            await rm(proof, { force: true });
+        };
+        await runsWithoutTab('programa oculto', () => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+            `Start-Process cmd.exe -WindowStyle Hidden -ArgumentList '/d /c echo ok> "${proof}"'`], { windowsHide: true, timeout: 30000 }));
+        await writeRegistryDefault(`${SERVER_KEY}\\LocalServer32`, `"${join(tmpdir(), 'wterminal-que-no-existe.exe')}" handoff-server`);
+        await runsWithoutTab('consola sin el ejecutable de WTerminal', () => newConsole('cmd.exe', `/d /c echo ok> "${proof}"`));
+
+        await openSettings();
+        await setEnabled(false);
+        if (await readRegistryValue(STARTUP_KEY, 'DelegationTerminal') === SERVER_CLSID || await readRegistryValue(`${SERVER_KEY}\\LocalServer32`) !== null) {
+            throw new Error('Al apagarla quedó registrada como terminal predeterminada');
+        }
+        await clickWhenReady('[role="dialog"] .panel-close');
+        await runsWithoutTab('consola con la terminal predeterminada apagada', () => newConsole('cmd.exe', `/d /c echo ok> "${proof}"`));
+        return results;
+    } finally {
+        await restoreDefaultTerminal();
+    }
+}
+
+/** Las filas de una casilla y las imágenes de banner que se ven en ella. */
+const bannerImageState = (cell) => request(`/session/${sessionId}/execute/sync`, 'POST', {
+    script: `const cell = arguments[0];
+        const rows = [...cell.querySelectorAll('.xterm-rows > div')].map((row) => {
+            const rect = row.getBoundingClientRect();
+            return { text: (row.textContent ?? '').replace(/\\u00a0/g, ' ').replace(/\\s+$/u, ''), top: rect.top, bottom: rect.bottom };
+        });
+        const screen = cell.querySelector('.xterm-screen')?.getBoundingClientRect();
+        const images = [...cell.querySelectorAll('.banner-image-decoration')]
+            .filter((decoration) => getComputedStyle(decoration).display !== 'none')
+            .map((decoration) => {
+                const rect = decoration.getBoundingClientRect();
+                const image = decoration.querySelector('img[data-banner-image]');
+                const imageRect = image?.getBoundingClientRect();
+                return {
+                    src: image?.getAttribute('src') ?? '',
+                    loaded: Boolean(image?.complete && image.naturalWidth > 0),
+                    top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width, height: rect.height,
+                    imageBottom: imageRect?.bottom ?? rect.bottom,
+                };
+            });
+        return { rows, images, screenLeft: screen?.left ?? 0 };`,
+    args: [{ [elementKey]: cell }],
+});
+const isBannerLogo = (src) => !src.startsWith('data:') && /logo/i.test(src);
+
+// El último banner con ese margen: imagen encima del margen, desde el
+// título hasta su última línea y centrada en él, con el mismo hueco
+// (BANNER_IMAGE_GAP celdas) contra el borde que contra el texto.
+async function expectBannerImageIn(cell, title, padding, accept, label) {
+    let state = null;
+    let block = null;
+    let image = null;
+    const margin = ' '.repeat(padding);
+    await waitUntil(async () => {
+        state = await bannerImageState(cell);
+        const titleIndex = state.rows.findLastIndex((row) => row.text === `${margin}${title}`);
+        if (titleIndex < 0) return false;
+        let rows = 1;
+        while (titleIndex + rows < state.rows.length) {
+            const text = state.rows[titleIndex + rows].text;
+            if (!(text.startsWith(margin) && text.length > padding && text[padding] !== ' ')) break;
+            rows += 1;
+        }
+        block = { titleIndex, rows };
+        image = state.images.find((candidate) => Math.abs(candidate.top - state.rows[titleIndex].top) <= 2) ?? null;
+        return rows >= 2 && Boolean(image?.loaded) && accept(image.src);
+    }, 20000, `imagen del banner (${label})`);
+    const titleRow = state.rows[block.titleIndex];
+    const lastRow = state.rows[block.titleIndex + block.rows - 1];
+    const bannerGap = 2;
+    const cellWidth = image.width / (padding - 2 * bannerGap);
+    const leftGap = image.left - state.screenLeft;
+    const rightGap = padding * cellWidth - leftGap - image.width;
+    const rowHeight = lastRow.bottom - lastRow.top;
+    const checks = {
+        top: Math.abs(image.top - titleRow.top) <= 2,
+        bottom: Math.abs(image.bottom - lastRow.bottom) <= 2,
+        // Bajo la imagen el mismo hueco que a los lados (bannerGap
+        // celdas): un prompt en la fila siguiente no queda pegado.
+        bottomGap: Math.abs((lastRow.bottom - image.imageBottom) - bannerGap * cellWidth) <= 2
+            && rowHeight > 0,
+        centered: Math.abs(leftGap - bannerGap * cellWidth) <= 2 && Math.abs(rightGap - leftGap) <= 2,
+        single: state.images.filter((candidate) => Math.abs(candidate.top - titleRow.top) <= 2).length === 1,
+    };
+    if (!Object.values(checks).every(Boolean)) {
+        throw new Error(`La imagen del banner no cubre su margen (${label}): ${JSON.stringify({ checks, image, titleRow, lastRow, screenLeft: state.screenLeft })}`);
+    }
+    return { padding, rows: block.rows, width: Math.round(image.width), height: Math.round(image.height), src: image.src.slice(0, 32) };
 }
 
 function bannerLooksReady(text) {
@@ -6477,7 +8131,9 @@ async function assertPaneOutputStable(expected, label) {
         const rows = await findAll('.cell:not(.hidden) .xterm-rows');
         if (rows.length < expected) return false;
         const texts = await visualBannerTexts(expected);
-        const rawTexts = await rawTerminalTexts(expected);
+        // La misma lectura para la cabecera y el prompt: leídos por separado, si
+        // la shell pintaba entre medias había prompt «sin cabecera» (28-12).
+        const rawTexts = texts;
         const promptState = await promptStates(expected);
         const promptGeometry = await promptBannerGeometry(expected);
         if (texts.length !== expected || rawTexts.length !== expected || promptGeometry.length !== expected) return false;
@@ -7179,6 +8835,13 @@ async function verifyMouseDragSelection(marker) {
     });
 }
 
+/** El selector se puede abrir con las shells del arranque; los lenguajes y el
+ *  resto llegan después: leer la lista antes los daba por no instalados. */
+async function waitForDetectedInventory() {
+    await waitUntil(async () => (await attribute(await findWhenReady('.env-select'), 'data-inventory')) === 'detected',
+        120000, 'inventario completo de entornos');
+}
+
 /**
  * Regresión Windows: revelar una pestaña nueva o reconstruir el xterm al
  * cambiar a un REPL no debe reaplicar `startMaximized=false` sobre el toplevel
@@ -7237,6 +8900,7 @@ async function exerciseMaximizedTabPersistence() {
 
         // Cambiar el entorno de la pestaña nueva monta otro TerminalPane y recorre
         // el mismo `frontend_reveal` que un REPL abierto desde el selector.
+        await waitForDetectedInventory();
         await clickWhenReady('.env-select');
         const replId = await request(`/session/${sessionId}/execute/sync`, 'POST', {
             script: `const preferred = ['lang:node', 'lang:python', 'lang:deno', 'lang:bun', 'lang:ruby', 'lang:php', 'lang:lua', 'lang:perl'];
@@ -7370,7 +9034,9 @@ async function exerciseShellMatrix() {
     // Si `wsl --list` no contestó (WSL ocupado justo al arrancar), se esperan
     // igualmente las distros pedidas en E2E_SHELL_MATRIX_IDS: la app vuelve a
     // preguntar por ellas y la matriz fallaba antes de que llegaran.
-    const requestedWslIds = (SKIP_WSL ? '' : (process.env.E2E_SHELL_MATRIX_IDS ?? '')).split(',')
+    // Con la lista en la mano, una fija (KNOWN_ONLY) no espera a las que faltan.
+    const listed = process.env.E2E_SHELL_MATRIX_KNOWN_ONLY === '1' && wslDistroNames?.length;
+    const requestedWslIds = (SKIP_WSL || listed ? '' : (process.env.E2E_SHELL_MATRIX_IDS ?? '')).split(',')
         .map((id) => id.trim())
         .filter((id) => id.startsWith('wsl:'))
         .map((id) => `wsl:${id.slice(4).split(':')[0]}`);
@@ -7902,11 +9568,13 @@ async function exerciseShellMatrix() {
     const externalReplCrash = (error) => /resource busy \(file is locked\)/u.test(
         String(error?.message ?? error).replace(/\[?Proceso finalizado[^)]*\)\]?/gu, ''),
     ) || windowsCrashCode(error) !== null;
-    // Un REPL que muere con un código de fallo de Windows se ha caído por su
-    // cuenta: la terminal no puede corromper la memoria de otro proceso. En la
-    // larga 53, php.exe 8.5 terminó con 0xC0000374 (corrupción del heap) a
-    // mitad de escribir la sonda, con la pestaña mostrando bien el aviso; en
-    // todas las builds anteriores PHP había pasado. Se relanza como Elm.
+    // Un REPL que muere con un código de fallo de Windows. php.exe 8.5 terminó
+    // con 0xC0000374 (corrupción del heap) a mitad de escribir la sonda en la
+    // larga 53 y en la build 29. La causa no está probada: fuera de la app,
+    // PHP se cae así si la consola cambia de ancho con una línea a medias, pero
+    // con el ancho fijo de la app no se cayó en 326 arranques, ni en 12 dentro
+    // de ella (26-12). El registro apunta ya los cambios de ancho, por si
+    // vuelve. Se relanza como Elm y sale como aviso en el informe.
     const WINDOWS_CRASH_CODES = new Map([
         [-1073740940, '0xC0000374, corrupción del heap'],
         [-1073741819, '0xC0000005, acceso a memoria no válido'],
@@ -8058,8 +9726,9 @@ async function exerciseShellMatrix() {
             testedIds: wslDistroIds.filter((id) => testedIds.includes(id)),
             shellVariantIds: testedIds.filter((id) => id.startsWith('wsl:') && !id.includes(':lang:')
                 && !wslDistroIds.includes(id)),
+            // Con una lista pedida se responde de esas distros, no de todas.
             passed: wslDistroNames === null || wslDistroNames.length === 0
-                || wslDistroIds.every((id) => testedIds.includes(id)),
+                || wslDistroIds.filter((id) => !onlyIds.length || requestedWslIds.includes(id)).every((id) => testedIds.includes(id)),
         });
     }
     return { originalId, availableIds, testedIds, testedAlternates, skipped, restoredTo: originalId };
@@ -8243,6 +9912,21 @@ async function assertCurrentLog() {
     if (errors.length) {
         throw new Error(`La sesión ${session} dejó ${errors.length} errores en main.log:\n${errors.slice(0, 5).join('\n')}`);
     }
+    // Una pasada en verde con una comprobación suya en rojo se contradice.
+    const failed = smokeReport.events.filter((event) => event.passed === false && !event.skipped);
+    if (failed.length) throw new Error(`Comprobaciones sin superar: ${failed.map((event) => JSON.stringify(event).slice(0, 600)).join('\n')}`);
+    // Un guardado que falla es algo que el usuario pierde, aunque sea un aviso.
+    const unsaved = current.filter((line) => /\[WARN\] No se pud(?:o|ieron) (?:guardar|escribir)/u.test(line));
+    if (unsaved.length) throw new Error(`La sesión ${session} no pudo guardar algo:\n${unsaved.slice(0, 5).join('\n')}`);
+    // Los demás avisos no hacen fallar la pasada, pero salen en el informe: los de
+    // Composer y LuaRocks llevaban semanas en el registro sin que nadie los
+    // mirara (26-12). El de los enlaces lo provoca a propósito `terminal-links`.
+    const warned = {};
+    for (const line of current) {
+        const message = line.match(/\[WARN\] ([^{]+)/u)?.[1].trim();
+        if (message && message !== 'Enlace de la terminal rechazado') warned[message] = (warned[message] ?? 0) + 1;
+    }
+    if (Object.keys(warned).length) recordEvent('log-warnings', { messages: warned });
     // Portable de un solo archivo: el ConPTY propio sale de lo que lleva
     // dentro el ejecutable, colocado en la caché de runtime del perfil, y
     // nunca de archivos sueltos junto a él.
@@ -8391,7 +10075,7 @@ async function setLToolsEnabledForE2E(enabled, { openConfiguration = false } = {
     await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, 'cierre de paneles antes de cambiar LTools');
     await clickWhenReady('[data-testid="toolbar-settings"]');
     await findWhenReady('[role="dialog"]');
-    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    await clickWhenReady('[data-testid="settings-tab-system"]');
     const preference = await findWhenReady('[data-testid="settings-ltools-enabled"]');
     await installPageErrorCollector();
     if (Boolean(await property(preference, 'checked')) !== enabled) await click(preference);
@@ -8627,7 +10311,7 @@ async function currentProcessIsElevated() {
     }
 }
 
-/** Ajustes → Comportamiento → Permisos de administrador. La sección refleja
+/** Ajustes → Sistema → Permisos de administrador. La sección refleja
  *  al backend (token, lanzador de NSudo, gsudo y sudo de Windows), «Iniciar
  *  siempre como administrador» viene apagado de fábrica y persiste, la
  *  entrada NSudo del selector cuadra con el lanzador y WTerminal no deja la
@@ -8698,7 +10382,7 @@ async function stablePhraseRect(cell, rowMarker, phrase) {
 
 /** Selecciona `phrase` con un arrastre real del ratón y abre el menú
  *  contextual encima. Devuelve el estado de sus opciones. */
-async function selectPhraseAndOpenMenu(cell, rowMarker, phrase) {
+async function selectPhrase(cell, rowMarker, phrase) {
     const rect = await stablePhraseRect(cell, rowMarker, phrase);
     if (!rect || rect.error) throw new Error(`No se encontró «${phrase}» en la fila de ${rowMarker}: ${JSON.stringify(rect)}`);
     await request(`/session/${sessionId}/actions`, 'POST', {
@@ -8715,6 +10399,11 @@ async function selectPhraseAndOpenMenu(cell, rowMarker, phrase) {
         }],
     });
     await request(`/session/${sessionId}/actions`, 'DELETE');
+    return rect;
+}
+
+async function selectPhraseAndOpenMenu(cell, rowMarker, phrase) {
+    const rect = await selectPhrase(cell, rowMarker, phrase);
     // El clic derecho se entrega como el evento que abre el menú: un botón
     // derecho real podría cambiar la selección según el sistema.
     await request(`/session/${sessionId}/execute/sync`, 'POST', {
@@ -8738,6 +10427,10 @@ async function selectPhraseAndOpenMenu(cell, rowMarker, phrase) {
 async function systemClipboardText() {
     const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw'], { windowsHide: true, timeout: 10000 });
     return String(stdout).replace(/\r?\n$/u, '');
+}
+
+async function setSystemClipboardText(text) {
+    await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Set-Clipboard -Value '${text}'`], { windowsHide: true, timeout: 10000 });
 }
 
 async function pressTerminalKey(key) {
@@ -8777,6 +10470,7 @@ async function firstStepsState() {
                 commands: [...(root?.querySelectorAll('[data-testid="first-steps-command"]') ?? [])].map((node) => node.dataset.command ?? ''),
                 copiedCommand: root?.querySelector('[data-testid="first-steps-command"].copied')?.dataset.command ?? '',
                 action: root?.querySelector('[data-testid="first-steps-action"]')?.dataset.panel ?? '',
+                choices: [...(root?.querySelectorAll('.choices input') ?? [])].map((input) => ({ id: input.dataset.testid.replace('first-steps-windows-', ''), checked: input.checked })),
                 panelOpen: Boolean(document.querySelector('[role="dialog"] .panel-close')),
                 step: Number(root?.dataset.step ?? 0),
                 shownMs: root?.dataset.shownMs === undefined ? null : Number(root.dataset.shownMs),
@@ -8857,15 +10551,57 @@ async function exerciseInputSelection(shell, cell) {
     await waitUntil(async () => !(await terminalPhraseRect(cell, deleteTag, 'dos'))?.error, 30000, `${shell}: segunda línea escrita`);
     const secondLineEchoMs = Date.now() - secondLineStartedAt;
     if (secondLineEchoMs > 5000) recordEvent('context-menu-slow-echo', { shell, secondLineEchoMs });
-    await selectPhraseAndOpenMenu(cell, deleteTag, 'dos');
-    await request(`/session/${sessionId}/execute/sync`, 'POST', {
-        script: 'document.querySelector(".menu-backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); return true;',
-        args: [],
+    // Build 14 (23-12, intermitentes 3/3, PowerShell): Supr llegó sin nada
+    // seleccionado y «dos» siguió en la línea; en la captura no había
+    // selección. PSReadLine repinta la línea un momento después del eco y, si
+    // la línea cambia, xterm quita la selección. Como en «Cortar»: se comprueba
+    // que el menú ofrece borrar «dos» y que la selección sigue tras cerrarlo,
+    // y se repite una vez (queda en el informe); si vuelve a fallar, es un
+    // fallo de verdad.
+    const offersDelete = (state) => !state.remove.disabled && state.search.text.includes('dos');
+    const selectionVisible = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+        script: `const layer = arguments[0].querySelector('.xterm-selection');
+            return [...(layer?.children ?? [])].some((item) => {
+                const rect = item.getBoundingClientRect();
+                return rect.width > 1 && rect.height > 1;
+            });`,
+        args: [{ [elementKey]: cell }],
     });
-    await waitUntil(async () => (await findAll('[data-testid="terminal-context-menu"]')).length === 0, 5000, 'cierre del menú');
-    await pressTerminalKey('\uE017');
-    await waitUntil(async () => (await terminalPhraseRect(cell, deleteTag, `echo uno  tres ${deleteTag}`))?.error === undefined,
-        15000, `${shell}: Supr borra la selección`);
+    const closeMenu = async () => {
+        await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: 'document.querySelector(".menu-backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); return true;',
+            args: [],
+        });
+        await waitUntil(async () => (await findAll('[data-testid="terminal-context-menu"]')).length === 0, 5000, 'cierre del menú');
+    };
+    const deleteLine = `echo uno  tres ${deleteTag}`;
+    const lineAfterDelete = async () => {
+        try {
+            return (await terminalPhraseRect(cell, deleteTag, deleteLine))?.error === undefined;
+        } catch {
+            return false;
+        }
+    };
+    const selectAndDelete = async () => {
+        const state = await selectPhraseAndOpenMenu(cell, deleteTag, 'dos');
+        await closeMenu();
+        const selected = await selectionVisible();
+        const offered = offersDelete(state);
+        if (offered && selected) await pressTerminalKey('\uE017');
+        const deleted = offered && selected
+            ? await waitUntil(lineAfterDelete, 15000, `${shell}: Supr borra la selección`).then(() => true, () => false)
+            : false;
+        return { offered, selected, deleted, menu: state };
+    };
+    let deleteAttempt = await selectAndDelete();
+    if (!deleteAttempt.deleted) {
+        recordEvent('context-menu-delete-retry', { shell, first: deleteAttempt });
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+        deleteAttempt = await selectAndDelete();
+    }
+    if (!deleteAttempt.deleted) {
+        throw new Error(`${shell}: Supr no borró «dos» de la línea escrita (dos intentos): ${JSON.stringify(deleteAttempt)}`);
+    }
     await pressTerminalKey('\uE007');
     // PowerShell imprime cada argumento de `echo` en su propia línea.
     let output = [];
@@ -9186,14 +10922,14 @@ async function exerciseAdminActions() {
     const excludedReason = (action) => {
         const command = String(action.command ?? '').toLowerCase();
         if (/enable-windowsoptionalfeature|disable-windowsoptionalfeature|\bdism\b/u.test(command)) {
-            return 'activa o quita una característica de Windows, que pide reiniciar; activar Hyper-V dejó esta VM medio rota el 17-11';
+            return 'activa o quita una característica de Windows, que pide reiniciar';
         }
         // 05-12, a mano en la VM con gsudo: añadir OpenSSH.Client tardó 13 min
         // y quitarlo 4 s, y los dos dejaron Windows pendiente de reiniciar
         // (InstallPending / UninstallPending): sin reiniciar no cambia nada, y
         // la prueba no puede reiniciar a mitad.
         if (/add-windowscapability|remove-windowscapability/u.test(command)) {
-            return 'capacidad de Windows: en el equipo de pruebas añadirla tardó 13 min y, como quitarla, deja Windows pendiente de reiniciar; el camino de elevación (PowerShell aparte con gsudo) es el de las demás';
+            return 'capacidad de Windows: añadirla o quitarla deja Windows pendiente de reiniciar; el camino de elevación (PowerShell aparte con gsudo) es el de las demás';
         }
         const tool = /^choco-([a-z0-9]+)-uninstall$/u.exec(action.id)?.[1];
         if (tool === 'nsudo') return 'admin-real abre las shells de NSudo: quitarlo las dejaría sin probar; el camino (Chocolatey con gsudo) es el de Ant y Maven, que sí se quitan y se vuelven a poner';
@@ -9584,7 +11320,10 @@ async function exerciseAdminActions() {
  *                              todo lo ya instalado (lo recién instalado se
  *                              comprueba siempre: detectado ≠ utilizable);
  *   E2E_REAL_INSTALL_MOVE=n    no mover a la carpeta propia lo que el
- *                              instalador dejó fuera (de serie se contesta s). */
+ *                              instalador dejó fuera (de serie se contesta s);
+ *   E2E_REAL_INSTALL_ADOPT=a,b al final, «Traer lo ya instalado» de los
+ *                              programas cuyo nombre contiene a o b (p. ej.
+ *                              GHCup): copia, unión en su sitio y comprobación. */
 async function exerciseRealInstall() {
     markPhase('instalación real del catálogo');
     const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
@@ -9654,7 +11393,7 @@ async function exerciseRealInstall() {
     const notHere = (action) => {
         if (onlyIds.size > 0) return null;
         if (/^ai-model-/u.test(action.id) && !allowedModels.has(action.id)) return 'modelo de IA grande: no cabe';
-        if (/^wsl-distro-/u.test(action.id) && process.env.E2E_SKIP_WSL === '1') return 'WSL sin hipervisor en este equipo';
+        if (/^wsl-distro-/u.test(action.id) && SKIP_WSL) return WSL1_DISTROS.length > 0 ? 'WSL1 en este equipo: se omite WSL (ver la suite wsl1)' : 'WSL sin hipervisor en este equipo';
         return null;
     };
     const excluded = candidates.filter((action) => notHere(action)).map((action) => ({ id: action.id, reason: notHere(action) }));
@@ -9894,6 +11633,7 @@ async function exerciseRealInstall() {
             toVerify.push({ id: action.id.replace(/-version$/u, ''), version: action });
         }
     }
+    let versionTab = tabId;
     for (const { id: entryId, version } of toVerify) {
         const entry = { id: entryId };
         if (!version) {
@@ -9901,7 +11641,7 @@ async function exerciseRealInstall() {
             continue;
         }
         await runScript('window.__wtRealTail = {}; return true;');
-        const run = await invokeJsonLong('install_run', { tabId, actionId: version.id }, 5 * 60_000).catch((error) => ({ ok: false, error: error.message }));
+        const run = await invokeJsonLong('install_run', { tabId: versionTab, actionId: version.id }, 5 * 60_000).catch((error) => ({ ok: false, error: error.message }));
         if (!run?.ok) {
             usable.push({ id: entry.id, version: version.id, ok: false, why: run?.error ?? 'no empezó' });
             continue;
@@ -9909,13 +11649,21 @@ async function exerciseRealInstall() {
         let text = '';
         const finished = await waitUntil(async () => {
             await new Promise((resolveDelay) => setTimeout(resolveDelay, 1000));
-            text = await outputOf(run.tabId ?? tabId);
+            text = await outputOf(run.tabId ?? versionTab);
             return /[✔✘][^\n]*\n[^\n]*(Enter|Intro)/u.test(text);
         }, 3 * 60_000, `«Ver versión» de ${entry.id}`).then(() => true, () => false);
         const ok = finished && text.lastIndexOf('✔') > text.lastIndexOf('✘');
         usable.push({ id: entry.id, version: version.id, ok, output: text.slice(-600) });
         if (!ok) await captureScreenshot(`instalacion-real-${entry.id}-sin-version`);
         process.stdout.write(`  ${version.id}: ${ok ? '✔ se puede usar' : finished ? '✘ instalada pero no se puede usar' : 'sin final'}\n`);
+        // Lo que no acabó sigue dueño de la pestaña y se comería las órdenes
+        // de las demás (25-12, el REPL de Standard ML): se sigue en otra shell.
+        if (!finished) {
+            await switchToEnvironment('powershell');
+            await switchToEnvironment('cmd');
+            versionTab = await runScript("return document.querySelector('.tab.active')?.dataset.tabId;");
+            continue;
+        }
         await runScript(`const area = document.querySelector('.cell:not(.hidden) .xterm-helper-textarea') ?? document.querySelector('.xterm-helper-textarea');
             area?.focus();
             return Boolean(area);`);
@@ -9924,14 +11672,48 @@ async function exerciseRealInstall() {
     }
     const unusable = usable.filter((item) => item.version && !item.ok);
 
+    // 21-12, Romen: «automatízalo». GHCup vive en C:\ghcup y C:\cabal, fuera
+    // de la carpeta de programas; «Traer lo ya instalado» los lleva a
+    // `programas\Haskell.GHCup` y deja una unión en su sitio. Se usa la misma
+    // función que el botón de la vista de la carpeta propia.
+    const adopted = [];
+    const adoptNames = list(process.env.E2E_REAL_INSTALL_ADOPT).map((name) => name.toLowerCase());
+    if (adoptNames.length > 0 && !dry) {
+        const matches = (item) => item.category === 'programs'
+            && adoptNames.some((name) => String(item.label ?? '').toLowerCase().includes(name));
+        const chosen = (await invokeJsonLong('store_adopt_candidates', {}, 10 * 60_000))
+            .filter((item) => matches(item) && ['available', 'failed'].includes(item.state));
+        process.stdout.write(`E2E traer lo ya instalado: ${chosen.map((item) => `${item.label} (${item.source} → ${item.destination})`).join(', ') || 'nada que traer'}\n`);
+        if (chosen.length > 0) {
+            await invokeJson('store_adopt_run', { ids: chosen.map((item) => item.id) });
+            let now = [];
+            await waitUntil(async () => {
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 5000));
+                now = await invokeJsonLong('store_adopt_candidates', {}, 10 * 60_000);
+                return chosen.every((item) => ['done', 'failed', 'available'].includes(now.find((entry) => entry.id === item.id)?.state)
+                    && now.find((entry) => entry.id === item.id)?.state !== 'copying');
+            }, 90 * 60_000, 'traer lo ya instalado');
+            for (const item of chosen) {
+                const after = now.find((entry) => entry.id === item.id);
+                const link = await lstat(item.source).then((meta) => meta.isSymbolicLink(), () => false);
+                const target = link ? await realpath(item.source).catch(() => '') : '';
+                const ok = after?.state === 'done' && link
+                    && target.replace(/[\\/]+$/u, '').toLowerCase() === String(item.destination).replace(/[\\/]+$/u, '').toLowerCase();
+                adopted.push({ label: item.label, source: item.source, destination: item.destination, state: after?.state, ok, reason: after?.reason ?? null });
+                process.stdout.write(`  ${item.label}: ${ok ? '✔ en la carpeta de programas, con una unión en su sitio' : `✘ ${after?.state ?? 'sin estado'} ${after?.reason ?? ''}`}\n`);
+            }
+        }
+    }
+
     const failed = results.filter((entry) => entry.status !== 'ok');
     const unclear = results.filter((entry) => entry.status === 'failed' && !entry.clearError).map((entry) => entry.id);
-    recordEvent('real-install-results', { results, notDetected, unclear, usable });
+    recordEvent('real-install-results', { results, notDetected, unclear, usable, adopted });
     const reportFile = join(dirname(smokeReport.reportPath ?? join(tmpdir(), 'x')), 'instalacion-real.json');
-    await writeFile(reportFile, JSON.stringify({ store, results, notDetected, unclear, usable }, null, 2)).catch(() => undefined);
+    await writeFile(reportFile, JSON.stringify({ store, results, notDetected, unclear, usable, adopted }, null, 2)).catch(() => undefined);
     process.stdout.write(`E2E instalación real: ${results.length - failed.length} bien, ${failed.length} con fallo, ${notDetected.length} sin detectar tras instalar, ${unusable.length} instaladas que no se pueden usar, ${unclear.length} sin mensaje claro. Informe: ${reportFile}\n`);
-    if (failed.length > 0 || notDetected.length > 0 || unusable.length > 0) {
-        throw new Error(`Instalación real: fallos ${JSON.stringify(failed.map((entry) => ({ id: entry.id, status: entry.status, why: entry.explanation ?? entry.error ?? entry.reason })))}; sin detectar ${JSON.stringify(notDetected)}; instaladas sin poder usarse ${JSON.stringify(unusable.map((item) => ({ id: item.id, version: item.version, why: item.why ?? item.output?.slice(-200) })))}`);
+    const notAdopted = adopted.filter((item) => !item.ok);
+    if (failed.length > 0 || notDetected.length > 0 || unusable.length > 0 || notAdopted.length > 0) {
+        throw new Error(`Instalación real: sin traer ${JSON.stringify(notAdopted)}; fallos ${JSON.stringify(failed.map((entry) => ({ id: entry.id, status: entry.status, why: entry.explanation ?? entry.error ?? entry.reason })))}; sin detectar ${JSON.stringify(notDetected)}; instaladas sin poder usarse ${JSON.stringify(unusable.map((item) => ({ id: item.id, version: item.version, why: item.why ?? item.output?.slice(-200) })))}`);
     }
 }
 
@@ -10017,6 +11799,10 @@ async function exerciseAllShortcuts() {
     };
 
     await check('shortcutOpenSettings', async () => (await findAll('[data-testid="settings-tab-behavior"]')).length > 0, 'abrir Ajustes');
+    await clickWhenReady('[data-testid="settings-tab-appearance"]');
+    await findWhenReady('[data-testid="settings-shortcuts"]');
+    await runScript(`document.querySelector('[data-testid="settings-shortcuts"]').scrollIntoView({ block: 'start' });`);
+    await captureScreenshot('ajustes-atajos');
     await closePanel();
     await check('shortcutOpenProjects', async () => (await dialogs()) > 0, 'abrir Proyectos');
     await closePanel();
@@ -10058,6 +11844,189 @@ async function exerciseAllShortcuts() {
     process.stdout.write(`E2E atajos: ${results.filter((item) => item.ok).length} comprobados (${results.map((item) => `${item.key}${item.shortcut ? `=${item.shortcut}` : ' (sin atajo)'}`).join(', ')}).\n`);
 }
 
+/** 26-12, Romen: «si cambio algo, ¿de verdad cambia?». Cada ajuste que se ve
+ *  en la ventana se cambia y se mira la pantalla, no lo guardado: el botón que
+ *  desaparece, el color que pinta la interfaz, lo que usa xterm. Al devolverlo,
+ *  la pantalla vuelve a como estaba. Que la casilla guarda su ajuste lo prueba
+ *  `settings-roundtrip`. */
+async function exerciseSettingsEffects() {
+    markPhase('efecto de cada ajuste visible');
+    await waitForBannerPanes(1, 60000);
+    const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+    const shown = (css) => `return [...document.querySelectorAll(${JSON.stringify(css)})].some((node) => node.checkVisibility());`;
+    const cssVariable = (name) => `return getComputedStyle(document.documentElement).getPropertyValue('${name}').trim().toLowerCase();`;
+    const xterm = (name) => `const id = document.querySelector('.tab.active[data-tab-id]')?.dataset.tabId;
+        return id ? window.__wtTerminalState?.(id)?.options?.${name} ?? null : null;`;
+    const environmentIds = `return [...document.querySelectorAll('.env-menu [data-testid="environment-option"]')].map((option) => option.dataset.environmentId);`;
+    const color = '#12ab9f';
+    // [ajuste, valor, cómo se ve, qué se tiene que ver]
+    const cases = [
+        ['showEnvironmentSelector', false, shown('.env-select'), false],
+        ['showRefreshButton', false, shown('[data-testid="refresh-environments"]'), false],
+        ['showLanguageButton', false, shown('.lang-btn'), false],
+        ['showAgentChatButton', false, shown('[data-testid="toolbar-agent-chat"]'), false],
+        ['accentColor', color, cssVariable('--accent'), color],
+        ['uiBackgroundColor', color, cssVariable('--app-bg'), color],
+        ['uiSurfaceColor', color, cssVariable('--surface'), color],
+        ['uiSurfaceAltColor', color, cssVariable('--surface-alt'), color],
+        ['uiBorderColor', color, cssVariable('--border'), color],
+        ['uiTextColor', color, cssVariable('--text'), color],
+        ['uiMutedColor', color, cssVariable('--muted'), color],
+        ['uiDangerColor', color, cssVariable('--danger'), color],
+        ['uiWarningColor', color, cssVariable('--warning'), color],
+        ['uiSuccessColor', color, cssVariable('--success'), color],
+        ['uiFavoriteColor', color, cssVariable('--favorite'), color],
+        ['uiOnlineColor', color, cssVariable('--online'), color],
+        ['terminalSelectionColor', color, cssVariable('--terminal-selection'), color],
+        ['terminalBackground', color, xterm('background'), color],
+        ['terminalForeground', color, xterm('foreground'), color],
+        ['terminalCursorColor', color, xterm('cursor'), color],
+        ['terminalLetterSpacing', 3, xterm('letterSpacing'), 3],
+        ['terminalLineHeight', 1.6, xterm('lineHeight'), 1.6],
+        ['terminalFontSize', 19, xterm('fontSize'), 19],
+        ['terminalFontWeight', 'bold', xterm('fontWeight'), 700],
+        ['terminalCursorStyle', 'underline', xterm('cursorStyle'), 'underline'],
+        ['terminalCursorBlink', false, xterm('cursorBlink'), false],
+        ['terminalScrollSensitivity', 4, xterm('scrollSensitivity'), 4],
+        // Dónde empieza la terminal dentro de su casilla: la variable cambiaba y
+        // ninguna regla la usaba, así que el texto seguía pegado al borde.
+        ['terminalPadding', 23, `const host = document.querySelector('.cell:not(.hidden) .terminal-host').getBoundingClientRect(); const pane = document.querySelector('.cell:not(.hidden) .tab-pane').getBoundingClientRect(); return [host.left - pane.left, host.top - pane.top].map(Math.round);`, [23, 23]],
+    ];
+    const original = (await invokeJson('settings_get')).preferences;
+    const failures = [];
+    const results = [];
+    const look = async (script, wanted) => {
+        let seen = null;
+        await waitUntil(async () => JSON.stringify(seen = await runScript(script)) === JSON.stringify(wanted), 4000, 'efecto en pantalla').catch(() => undefined);
+        return seen;
+    };
+    for (const [key, value, script, expected] of cases) {
+        const before = await runScript(script);
+        if (!(key in original)) failures.push(`${key} no existe en los ajustes`);
+        if (JSON.stringify(before) === JSON.stringify(expected)) failures.push(`${key}: ya se veía ${JSON.stringify(expected)} antes de cambiarlo`);
+        await invokeJson('settings_save', { incoming: { ...original, [key]: value } });
+        const seen = await look(script, expected);
+        if (JSON.stringify(seen) !== JSON.stringify(expected)) {
+            await captureScreenshot(`ajuste-${key}-sin-efecto`);
+            failures.push(`${key} = ${JSON.stringify(value)}: se esperaba ver ${JSON.stringify(expected)} y se ve ${JSON.stringify(seen)}`);
+        }
+        await invokeJson('settings_save', { incoming: original });
+        const restored = await look(script, before);
+        if (JSON.stringify(restored) !== JSON.stringify(before)) {
+            failures.push(`${key} al devolverlo: se veía ${JSON.stringify(before)} y se ve ${JSON.stringify(restored)}`);
+        }
+        results.push({ key, value, before, seen, restored });
+    }
+    // Los de la lista de entornos: el que se oculta deja de ofrecerse y el que
+    // se fija como predeterminado es el de la pestaña siguiente.
+    const listed = async () => {
+        await clickWhenReady('.env-select');
+        await findWhenReady('.env-menu [data-testid="environment-option"]');
+        const ids = await runScript(environmentIds);
+        await closeEnvironmentMenu();
+        return ids;
+    };
+    const all = await listed();
+    const [first, second] = all.filter((id) => ['powershell', 'pwsh', 'git-bash', 'cmd', 'windows-powershell'].includes(id) || /^(cmd|powershell|pwsh|bash)/u.test(id));
+    const victim = second ?? first;
+    // Volver a detectar tarda bastantes segundos y se lanza solo tras cada
+    // instalación: la lista que ya había sigue sirviendo mientras tanto.
+    const detecting = async () => (await attribute(await findWhenReady('[data-testid="refresh-environments"]'), 'aria-busy')) === 'true';
+    // Lo que cuenta es si detectaba al pulsar la shell: con todo en caché la
+    // detección dura 3 s y acaba antes que el cambio. Si aun así se adelanta, se repite.
+    await runScript(`document.addEventListener('pointerdown', (event) => {
+        if (event.target.closest?.('.env-menu [data-environment-id]')) {
+            window.__e2eDetectingAtPick = document.querySelector('[data-testid="refresh-environments"]')?.getAttribute('aria-busy');
+        }
+    }, true);`);
+    let pickedWhileDetecting = !second;
+    let selectorLocked = false;
+    for (let attempt = 0; attempt < 3 && !selectorLocked && (attempt === 0 || !pickedWhileDetecting); attempt += 1) {
+        await waitUntil(async () => !(await detecting()), dependencyDetectionTimeoutMs, 'detección de entornos en reposo');
+        await clickWhenReady('[data-testid="refresh-environments"]');
+        await waitUntil(detecting, 5000, 'el botón dice que está detectando');
+        selectorLocked = (await attribute(await findWhenReady('.env-select'), 'disabled')) !== null;
+        if (selectorLocked || !second) continue;
+        await switchToEnvironment(attempt % 2 ? first : second);
+        pickedWhileDetecting = (await runScript('return window.__e2eDetectingAtPick;')) === 'true';
+        await captureScreenshot('cambio-de-shell-mientras-detecta');
+    }
+    if (selectorLocked) failures.push('el selector de entorno se bloquea mientras se vuelve a detectar');
+    else if (!pickedWhileDetecting) failures.push('la detección acabó tres veces antes de elegir la shell: no se ha probado nada');
+    if (second) await switchToEnvironment(first);
+    await waitUntil(async () => !(await detecting()), dependencyDetectionTimeoutMs, 'fin de la nueva detección');
+    await invokeJson('settings_save', { incoming: { ...original, hiddenEnvironmentIds: victim } });
+    let left = [];
+    await waitUntil(async () => !(left = await listed()).includes(victim), 60000, `${victim} oculto`)
+        .catch(() => failures.push(`hiddenEnvironmentIds = ${victim}: sigue en la lista (${left.join(', ')})`));
+    await captureScreenshot('ajuste-entorno-oculto');
+    // Se vuelve a activar donde se ocultó: hasta el 27-12, el oculto tampoco
+    // salía en Ajustes y no había forma de recuperarlo.
+    await clickWhenReady('[data-testid="toolbar-settings"]');
+    await findWhenReady('[role="dialog"]');
+    await clickWhenReady('[data-testid="settings-tab-environments"]');
+    await clickWhenReady(`[data-testid="settings-environment-${victim}"]`)
+        .catch(() => failures.push(`${victim} oculto: Ajustes no lo enseña y no se puede volver a activar`));
+    await captureScreenshot('ajuste-entorno-reactivado');
+    await waitUntil(async () => !(await invokeJson('settings_get')).preferences.hiddenEnvironmentIds.split(',').includes(victim), 20000, `${victim} activado`)
+        .catch(() => failures.push(`${victim}: la casilla de Ajustes no lo vuelve a activar`));
+    await clickWhenReady('[role="dialog"] .panel-close');
+    await waitUntil(async () => (await listed()).includes(victim), 60000, `${victim} de vuelta`)
+        .catch(() => failures.push(`${victim} no vuelve a la lista al dejar de ocultarlo`));
+    await invokeJson('settings_save', { incoming: { ...original, defaultEnvironmentId: victim } });
+    const created = await invokeJson('tabs_create', {});
+    const opened = created?.envId ?? created?.tab?.envId ?? null;
+    if (opened !== victim) failures.push(`defaultEnvironmentId = ${victim}: la pestaña nueva abrió ${JSON.stringify(opened ?? created)}`);
+    await captureScreenshot('ajuste-entorno-predeterminado');
+    // Quitar un origen de «Actualizar todo» cambia la orden que se ejecuta, sin
+    // repetir la detección (hasta el 27-12 seguía la guardada en disco).
+    const updateAll = async () => (await invokeJsonLong('install_catalog')).actions.find((action) => action.id === 'upgrade-everything')?.command ?? '';
+    await invokeJsonLong('install_refresh');
+    for (const skip of ['choco', '']) {
+        await invokeJson('settings_save', { incoming: { ...original, packageUpdateAllSkip: skip } });
+        const command = await updateAll();
+        if (!command.includes(`$wtSkip = @(${skip && `'${skip}'`});`)) failures.push(`packageUpdateAllSkip = «${skip}»: «Actualizar todo» sigue con ${command.match(/\$wtSkip = [^;]*/u)?.[0] ?? 'otra orden'}`);
+    }
+    for (const reinstall of [false, true]) {
+        await invokeJson('settings_save', { incoming: { ...original, updateReinstall: reinstall } });
+        for (const id of ['upgrade-everything', 'winget-upgrade']) {
+            const command = (await invokeJsonLong('install_catalog')).actions.find((action) => action.id === id)?.command ?? '';
+            if (process.platform === 'win32' && !command.includes(`$wtReinstall = $${reinstall};`)) failures.push(`updateReinstall = ${reinstall}: «${id}» no lo tiene en cuenta`);
+        }
+    }
+    await invokeJson('settings_save', { incoming: original });
+    // Un ajuste de un programa cambia lo que hace ese programa (27-12): «Cómo
+    // lista dir» en columnas, en una pestaña nueva de cmd, y al deshacerlo
+    // vuelve lo de antes en la siguiente.
+    if (process.platform === 'win32') {
+        const dirOutput = async (label) => {
+            const visible = () => request(`/session/${sessionId}/execute/sync`, 'POST', { script: `return document.querySelector('.cell:not(.hidden)')?.dataset.tabId ?? '';`, args: [] });
+            const before = await visible();
+            await clickWhenReady('.tab-new');
+            await waitUntil(async () => !['', before].includes(await visible()), 15000, `${label}: pestaña de cmd`);
+            await waitUntil(async () => />\s*$/u.test((await rawTerminalTexts(1))[0].trimEnd()), 30000, `${label}: prompt de cmd`);
+            await sendTerminalLine('cls & dir C:\\ & echo FIN_DIR');
+            await waitUntil(async () => /^FIN_DIR/mu.test((await rawTerminalTexts(1))[0]), 20000, `${label}: salida de dir`);
+            await captureScreenshot(`ajuste-de-cmd-${label}`);
+            return (await rawTerminalTexts(1))[0];
+        };
+        await invokeJson('settings_save', { incoming: { ...original, defaultEnvironmentId: 'cmd' } });
+        const wide = /\[Windows\]/iu;
+        const factory = wide.test(await dirOutput('antes'));
+        await invokeJsonLong('programs_set', { program: 'cmd', id: 'DIRCMD', value: factory ? '/OGN' : '/W' });
+        try {
+            if (wide.test(await dirOutput('cambiado')) === factory) failures.push('Programas, cmd «Cómo lista dir»: dir sigue igual en una pestaña nueva');
+        } finally {
+            await invokeJsonLong('programs_undo', { program: 'cmd' });
+        }
+        if (wide.test(await dirOutput('deshecho')) !== factory) failures.push('Programas, cmd «Cómo lista dir»: «Deshacer» no devuelve el de antes');
+        await invokeJson('settings_save', { incoming: original });
+    }
+    recordEvent('settings-effects', { results, hidden: victim, opened, failures, passed: failures.length === 0 });
+    if (failures.length) throw new Error(`Ajustes sin el efecto esperado (${failures.length}):\n${failures.join('\n')}`);
+    process.stdout.write(`E2E efecto de los ajustes: ${results.length + 3} comprobados.\n`);
+}
+
 /** 22-11. Todas las casillas de Ajustes, una a una: se guarda, cambia SOLO
  *  su ajuste y al desmarcarla todo queda como estaba. Las que tocan Windows
  *  (PATH, registro, arranque, administrador, carpeta propia) no se tocan. */
@@ -10065,7 +12034,8 @@ async function exerciseSettingsRoundtrip() {
     markPhase('todas las casillas de Ajustes');
     await waitForBannerPanes(1, 60000);
     const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
-    const touchesWindows = /path|admin|elevat|autostart|startup|start-with|run-at|integration|registry|default-terminal|store|toolchain|context-menu-shell|reset/iu;
+    // Palabras enteras: «store» se llevaba por delante «restore-tabs» y «msstore».
+    const touchesWindows = /path|admin|elevat|autostart|start-with|run-at|integration|registry|default-terminal|toolchain|context-menu-shell|(?:^|-)reset/iu;
     // Lo que la app escribe sola mientras se usa (tamaños, posición, última
     // pestaña…) no cuenta como «cambió otro ajuste». `viewport[A-Z]` y
     // `fileManagerId` son las de `SELF_WRITTEN_PREFERENCES`: `cols|rows` en
@@ -10079,19 +12049,113 @@ async function exerciseSettingsRoundtrip() {
     const tabs = await runScript(`return [...document.querySelectorAll('[data-testid^="settings-tab-"]')]
         .map((tab) => tab.dataset.testid);`);
     const results = [];
+    const numberResults = [];
     const skipped = [];
     const failures = [];
+    // Cada control cambia en las vueltas que dice su número en binario (el 5,
+    // en la primera y la tercera): con seis guardados se sabe qué ajuste mueve
+    // cada uno de 63. El que no salga claro se prueba solo, como siempre.
+    const selfWritten = /^viewport|fileManagerId|position|last[A-Z]|dismiss|hidden[A-Z].*Session|explorerOpen|explorerWidth/u;
+    // Una lista (los entornos ocultos) o un objeto, por elementos: así se sabe
+    // cuál movió cada casilla, y volver en otro orden no es un cambio.
+    // `hiddenEnvironmentIds` y las demás listas de ids se guardan como «a,b».
+    const lists = /Ids$|Hidden|HiddenItems$|Parts$|Skip$|MutedSources$/u;
+    const entries = (saved) => Object.fromEntries(Object.entries(saved ?? {}).flatMap(([key, value]) => {
+        if (typeof value === 'string' && lists.test(key)) return value.split(',').filter(Boolean).map((item) => [`${key}[${item}]`, true]);
+        if (Array.isArray(value)) return value.map((item) => [`${key}[${JSON.stringify(item)}]`, true]);
+        if (value && typeof value === 'object') return Object.entries(value).map(([name, item]) => [`${key}.${name}`, item]);
+        return [[key, value]];
+    }));
+    const keysBetween = (before, after) => {
+        const [a, b] = [entries(before), entries(after)];
+        return Object.keys({ ...a, ...b }).filter((key) => !selfWritten.test(key) && JSON.stringify(a[key]) !== JSON.stringify(b[key]));
+    };
+    const setControls = (list, which) => runScript(`return (async () => {
+        for (const control of arguments[0]) {
+            const node = document.querySelector('[role="dialog"] [data-testid="' + control.testid + '"]');
+            if (!node) continue;
+            const value = control[arguments[1]];
+            if (node.type === 'checkbox') {
+                if (node.checked !== value) node.click();
+            } else {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, String(value));
+                node.dispatchEvent(new Event('input', { bubbles: true }));
+                node.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            await new Promise((done) => requestAnimationFrame(done));
+        }
+        return true;
+    })();`, [list, which]);
+    const inGroups = async (tab, controls) => {
+        const saved = async () => {
+            await waitForSettingsAutosave();
+            return (await invokeJson('settings_get')).preferences;
+        };
+        const codeOf = new Map();
+        for (let round = 0; 2 ** round <= controls.length; round += 1) {
+            const group = controls.filter((_, index) => ((index + 1) >> round) & 1);
+            const before = await saved();
+            // De abajo arriba, y la vuelta al revés: una casilla puede esconder
+            // las que tiene debajo.
+            await setControls([...group].reverse(), 'other');
+            const middle = await saved();
+            await setControls(group, 'value');
+            const left = keysBetween(before, await saved());
+            if (left.length > 0) {
+                process.stdout.write(`E2E casillas: ${tab} va de una en una, la vuelta ${round} deja cambiado ${left.join(', ')}\n`);
+                await invokeJson('settings_save', { incoming: before });
+                await clickWhenReady('[role="dialog"] .panel-close');
+                await clickWhenReady('[data-testid="toolbar-settings"]');
+                await clickWhenReady(`[data-testid="${tab}"]`);
+                return new Set();
+            }
+            for (const key of keysBetween(before, middle)) codeOf.set(key, (codeOf.get(key) ?? 0) | (1 << round));
+        }
+        recordEvent('settings-roundtrip-groups', { tab, codes: Object.fromEntries(codeOf), controls: controls.map(({ testid }) => testid) });
+        const clear = new Set();
+        for (const [index, { testid, value }] of controls.entries()) {
+            const changed = [...codeOf].filter(([, code]) => code === index + 1).map(([key]) => key);
+            if (changed.length === 0) continue;
+            clear.add(testid);
+            if (typeof value === 'boolean') results.push({ tab, testid, changed, notRestored: [] });
+            else numberResults.push({ tab, testid, changed });
+        }
+        return clear;
+    };
+    let alone = 0;
     for (const tab of tabs) {
         await clickWhenReady(`[data-testid="${tab}"]`);
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
+        if (tab === 'settings-tab-behavior') {
+            // Las casillas de los orígenes llegan tras mirar qué gestores hay:
+            // sin esperarlas, unas vueltas las probaban y otras no (23-12). Su
+            // apartado está desde el principio, para que la página no salte.
+            const sources = '[data-testid="settings-update-all-sources"]';
+            if ((await findAll(sources)).length === 0) throw new Error('Los orígenes de «Actualizar todo» aparecen tarde y sin avisar');
+            await waitUntil(async () => (await findAll(`${sources} input`)).length > 0, 20000, 'casillas de los orígenes de actualizaciones');
+            await runScript(`document.querySelector('[data-testid="settings-update-all-sources"]').scrollIntoView({ block: 'center' }); return true;`);
+            await captureScreenshot('ajustes-origenes-actualizar-todo');
+        }
         const boxes = await runScript(`return [...document.querySelectorAll('[role="dialog"] input[type="checkbox"][data-testid]')]
             .filter((box) => !box.disabled && box.offsetParent !== null)
-            .map((box) => box.dataset.testid);`);
-        for (const testid of boxes) {
+            .map((box) => ({ testid: box.dataset.testid, value: box.checked, other: !box.checked }));`);
+        const readNumbers = () => runScript(`return [...document.querySelectorAll('[role="dialog"] input[type="number"][data-testid]')]
+            .filter((box) => !box.disabled && box.offsetParent !== null && box.value !== '')
+            .map((box) => {
+                const step = Number(box.step) || 1;
+                const value = Number(box.value);
+                const up = box.max === '' || value + step <= Number(box.max);
+                return { testid: box.dataset.testid, value, other: Number((up ? value + step : value - step).toFixed(4)) };
+            });`);
+        const grouped = inDepth ? new Set()
+            : await inGroups(tab, [...boxes, ...await readNumbers()].filter(({ testid }) => !touchesWindows.test(testid)));
+        for (const { testid } of boxes) {
             if (touchesWindows.test(testid)) {
                 skipped.push(testid);
                 continue;
             }
+            if (grouped.has(testid)) continue;
+            alone += 1;
             const css = `[data-testid="${testid}"]`;
             if ((await findAll(css)).length === 0) continue;
             const before = (await invokeJson('settings_get')).preferences;
@@ -10122,13 +12186,48 @@ async function exerciseSettingsRoundtrip() {
                 failures.push(`La casilla ${testid} (${tab}) no vuelve a dejarlo como estaba: ${notRestored.map((key) => `${key} ${JSON.stringify(before?.[key])} → ${JSON.stringify(after?.[key])}`).join(', ')}`);
             }
         }
+        // 23-12 (MODULARIZAR): y todos los números, un paso arriba (o abajo
+        // si están en el tope) y de vuelta.
+        const numbers = await readNumbers();
+        const setNumber = (testid, value) => runScript(`const box = document.querySelector('[data-testid="' + arguments[0] + '"]');
+            if (!box) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(box, String(arguments[1]));
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+            box.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;`, [testid, value]);
+        for (const { testid, value, other } of numbers) {
+            if (touchesWindows.test(testid)) {
+                skipped.push(testid);
+                continue;
+            }
+            if (grouped.has(testid)) continue;
+            alone += 1;
+            const before = (await invokeJson('settings_get')).preferences;
+            const keysChanged = (now) => Object.keys(now)
+                .filter((key) => !/^viewport/u.test(key) && JSON.stringify(before[key]) !== JSON.stringify(now[key]));
+            await setNumber(testid, other);
+            let changed = [];
+            await waitUntil(async () => (changed = keysChanged((await invokeJson('settings_get')).preferences)).length > 0, 8000, testid).catch(() => undefined);
+            await setNumber(testid, value);
+            let left = [];
+            await waitUntil(async () => (left = keysChanged((await invokeJson('settings_get')).preferences)).length === 0, 8000, testid).catch(() => undefined);
+            numberResults.push({ tab, testid, changed });
+            if (changed.length === 0) failures.push(`El número ${testid} (${tab}) no cambió ningún ajuste guardado (${value} → ${other})`);
+            if (left.length > 0) {
+                await invokeJson('settings_save', { incoming: before });
+                failures.push(`El número ${testid} (${tab}) no vuelve a dejarlo como estaba: ${left.join(', ')}`);
+            }
+        }
     }
     await clickWhenReady('[role="dialog"] .panel-close');
     const multi = results.filter((item) => item.changed.length > 1);
-    recordEvent('settings-roundtrip', { results, skipped, multi, failures });
+    recordEvent('settings-roundtrip', { results, numberResults, skipped, multi, failures, alone });
     if (failures.length > 0) throw new Error(failures.join('\n'));
     if (results.length < 20) throw new Error(`Solo se probaron ${results.length} casillas: el recorrido no encontró las de Ajustes`);
-    process.stdout.write(`E2E casillas de Ajustes: ${results.length} probadas, ${skipped.length} sin tocar por tocar Windows (${skipped.join(', ')}), ${multi.length} cambian más de un ajuste (${multi.map((item) => `${item.testid}: ${item.changed.join('+')}`).join('; ')}).\n`);
+    for (const testid of ['settings-package-update-reminder-hours', 'settings-low-disk-warn-gb', 'settings-command-history-max', 'settings-agent-chat-max-open']) {
+        if (!numberResults.some((item) => item.testid === testid)) throw new Error(`El recorrido no encontró el número ${testid}`);
+    }
+    process.stdout.write(`E2E casillas de Ajustes: ${results.length} probadas y ${numberResults.length} números (${alone} de uno en uno), ${skipped.length} sin tocar por tocar Windows (${skipped.join(', ')}), ${multi.length} cambian más de un ajuste (${multi.map((item) => `${item.testid}: ${item.changed.join('+')}`).join('; ')}).\n`);
 }
 
 /** Como `invokeJson`, para órdenes que tardan minutos (la detección
@@ -10156,6 +12255,14 @@ async function invokeJsonLong(command, args = {}, timeoutMs = 20 * 60_000) {
 }
 
 async function invokeJson(command, args = {}) {
+    // Los ajustes se guardan por la interfaz, como desde Ajustes: directamente
+    // en el backend la ventana no se entera y no se ve su efecto (27-12: la
+    // densidad «compacta» del recorrido visual nunca lo fue).
+    if (command === 'settings_save') {
+        await waitUntil(() => request(`/session/${sessionId}/execute/sync`, 'POST', { script: 'return typeof window.__wtE2eSavePreferences === "function";', args: [] }),
+            30000, 'la interfaz lista para guardar ajustes');
+        return request(`/session/${sessionId}/execute/sync`, 'POST', { script: 'return window.__wtE2eSavePreferences(arguments[0]).then(() => null);', args: [args.incoming] });
+    }
     return JSON.parse(await request(`/session/${sessionId}/execute/sync`, 'POST', {
         script: 'return window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1]).then((result) => JSON.stringify(result));',
         args: [command, args],
@@ -10387,6 +12494,9 @@ try {
             passed: true,
         });
     }
+    // PowerShell tarda en arrancar: se pregunta mientras se abre la ventana.
+    const elevationAsked = currentProcessIsElevated();
+    elevationAsked.catch(() => {});
     await waitForDriver();
     const tauriOptions = { application };
     if (webviewUserDataFolder) {
@@ -10394,7 +12504,14 @@ try {
     }
     const created = await createWebDriverSession(tauriOptions);
     sessionId = created.sessionId;
-    const elevation = await currentProcessIsElevated();
+    // De serie, un script se corta a los 30 s aunque la petición admita más.
+    await request(`/session/${sessionId}/timeouts`, 'POST', { script: webdriverRequestTimeoutMs });
+    // Mientras el driver y la ventana siguen emparentados; se usa al cerrar.
+    if (process.env.E2E_TOGETHER === '1') {
+        ownApplicationAsked = findOwnApplicationPids();
+        ownApplicationAsked.catch(() => {});
+    }
+    const elevation = await elevationAsked;
     recordEvent('elevation-status', { ...elevation, passed: !requireElevated || elevation.elevated === true });
     smokeReport.coverage.elevated = {
         required: requireElevated,
@@ -10408,7 +12525,7 @@ try {
     // El host WebView2 puede crear su consola de diagnóstico durante la
     // creación de la sesión. Ocultarla aquí evita que contamine el recorrido
     // visual sin eliminar sus mensajes del stderr ni del informe.
-    await hideWebView2DiagnosticWindows();
+    if (captureVideo) await hideWebView2DiagnosticWindows();
     startDiagnosticWindowHider();
     // Empieza a muestrear en cuanto WebDriver entrega la ventana, antes de
     // esperar al toolbar. Así el vídeo incluye el montaje real de WTerminal y
@@ -10498,12 +12615,38 @@ try {
         // resalta el botón +), la flecha izquierda vuelve y Esc la cierra.
         await pressTerminalKey('');
         await waitUntil(async () => (state = await firstStepsState()).step === 2, 3000, 'Intro pasa al paso 2');
+        // Sin instalar, el paso 2 pregunta qué activar en Windows, con todo marcado,
+        // y hasta aceptarlo no se ha apuntado nada. Instalada, no sale.
+        const asksWindows = state.choices.length > 0;
+        const installed = existsSync(join(dirname(application), 'first-run.json'));
+        if (process.platform === 'win32' && asksWindows === installed) {
+            problems.push(`copia ${installed ? 'instalada' : 'sin instalar'}: la pregunta sobre Windows ${asksWindows ? 'sale' : 'no sale'}`);
+        }
+        if (asksWindows) {
+            const answered = async () => (await readCurrentLog()).text.includes('Guía del primer arranque: elegido');
+            if (state.choices.map(({ id }) => id).join() !== 'path,explorer,defaultTerminal,programs' || state.choices.some(({ checked }) => !checked)) {
+                problems.push(`lo que ofrece activar: ${JSON.stringify(state.choices)}`);
+            }
+            if (await answered()) problems.push('se aplicó antes de aceptarlo');
+            await captureScreenshot('primer-arranque-guia-windows');
+            await clickWhenReady('[data-testid="first-steps-windows-explorer"]');
+            await pressTerminalKey('\uE007');
+            await waitUntil(async () => (state = await firstStepsState()).step === 3, 3000, 'Intro acepta lo marcado y pasa al paso 3');
+            await waitUntil(answered, 5000, 'lo elegido llega a la app');
+            const { text: choiceLog } = await readCurrentLog();
+            const said = choiceLog.split('\n').find((line) => line.includes('Guía del primer arranque: elegido'));
+            if (!said.includes('"explorer":false') || !said.includes('"path":true') || !said.includes('"defaultTerminal":true')) problems.push(`llegó otra elección: ${said}`);
+        }
         const around = state.highlight && state.tabNew
             && state.highlight.left <= state.tabNew.left && state.highlight.top <= state.tabNew.top
             && state.highlight.right >= state.tabNew.right && state.highlight.bottom >= state.tabNew.bottom;
-        if (!around) problems.push(`el paso 2 no resalta el botón +: ${JSON.stringify({ highlight: state.highlight, tabNew: state.tabNew })}`);
+        if (!around) problems.push(`el paso de las pestañas no resalta el botón +: ${JSON.stringify({ highlight: state.highlight, tabNew: state.tabNew })}`);
         await captureScreenshot('primer-arranque-guia-paso-2');
         await pressTerminalKey('');
+        if (asksWindows) {
+            await waitUntil(async () => (state = await firstStepsState()).step === 2, 3000, 'la flecha izquierda vuelve al paso 2');
+            await pressTerminalKey('\uE012');
+        }
         await waitUntil(async () => (state = await firstStepsState()).step === 1, 3000, 'la flecha izquierda vuelve al paso 1');
         // 04-12: las dos guías enteras con Intro. Cada paso con título y
         // texto, sin `{atajo}` sin rellenar y dentro de la ventana. En la
@@ -10620,6 +12763,7 @@ try {
             keyboard: true,
             basicSteps: basicSteps.length,
             advancedSteps: advancedSteps.length,
+            asksWindows,
             copiedCommand,
             libraryActionResumes: actionResumed,
             savedOff: true,
@@ -10706,7 +12850,8 @@ try {
         const commands = [
             [':shell current', 'Shell actual:', 'shell actual'],
             [':panel list', 'Uso: :panel <panel> | :panel close', 'lista de paneles'],
-            [':theme list', 'Uso: :theme <id> | :theme list', 'lista de temas'],
+            [':style list', 'Uso: :style <id> | :style list', 'lista de estilos'],
+            [':theme list', 'Uso: :theme <id> | :theme default', 'lista de temas'],
             [':font list', 'Uso: :font <id> | :font list', 'lista de fuentes'],
             [':language list', 'Uso: :language <id> | :language list', 'lista de idiomas'],
             [':terminal list', 'Colores:', 'parámetros de terminal'],
@@ -10871,41 +13016,6 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write(`E2E enfocado OK: créditos de autor en ${process.platform} (${Date.now() - smokeStartedAt} ms).\n`);
-    } else if (process.env.E2E_SETTINGS_START_MAX_ONLY === '1') {
-        markPhase('persistencia de Iniciar maximizada');
-        await clickWhenReady('[data-testid="toolbar-settings"]');
-        await findWhenReady('[role="dialog"]');
-        await clickWhenReady('[data-testid="settings-tab-behavior"]');
-        const startMaximized = await findWhenReady('[data-testid="settings-start-maximized"]');
-        const initiallyEnabled = Boolean(await property(startMaximized, 'checked'));
-        await toggleCheckboxAndWait('[data-testid="settings-start-maximized"]');
-        await waitForSettingsAutosave();
-        await clickWhenReady('[role="dialog"] .panel-close');
-        await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, 'cierre de Ajustes de maximizada');
-        await clickWhenReady('[data-testid="toolbar-settings"]');
-        await findWhenReady('[role="dialog"]');
-        await clickWhenReady('[data-testid="settings-tab-behavior"]');
-        const reopened = await findWhenReady('[data-testid="settings-start-maximized"]');
-        const persisted = Boolean(await property(reopened, 'checked'));
-        if (persisted !== !initiallyEnabled) throw new Error('Iniciar maximizada no persistió en la prueba enfocada');
-        if (persisted !== initiallyEnabled) {
-            await toggleCheckboxAndWait('[data-testid="settings-start-maximized"]');
-            await waitForSettingsAutosave();
-        }
-        await clickWhenReady('[role="dialog"] .panel-close');
-        recordEvent('settings-start-maximized-persistence', {
-            initiallyEnabled,
-            toggled: !initiallyEnabled,
-            persisted,
-            restored: true,
-            passed: true,
-        });
-        await assertCurrentLog();
-        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
-        smokeReport.focusedScenario = 'settings-start-maximized';
-        smokeReport.status = 'passed';
-        smokeReport.logValidated = true;
-        process.stdout.write(`E2E Ajustes OK: Iniciar maximizada persistente (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (process.env.E2E_IMPORT_SUGGESTION_ONLY === '1') {
         markPhase('sugerencia de importar repositorios');
         await waitForBannerPanes(1, 60000);
@@ -11082,6 +13192,16 @@ try {
             smokeReport.logValidated = true;
             process.stdout.write(`E2E Python con el ancho visible OK: tecleado en cmd, una línea en ${visibleEchoMs} ms (${reservedEchoMs} ms con la reserva), vuelta a la reserva al salir y opción de Ajustes (${Date.now() - smokeStartedAt} ms).\n`);
         }
+    } else if (process.env.E2E_STARTUP_INPUT_ONLY === '1' && process.platform === 'win32') {
+        markPhase('teclado de una pestaña nueva');
+        await waitForBannerPanes(1, 60000);
+        const times = await exerciseStartupInput();
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'startup-input';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E teclado de una pestaña nueva OK: ${JSON.stringify(times)} (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (process.env.E2E_EXTERNAL_OPEN_ONLY === '1' && process.platform === 'win32') {
         // 11-12: el contrato público de verdad, con el mismo ejecutable como
         // cliente: `ping`, `open` (pestaña nueva en esta ventana, con su
@@ -11100,7 +13220,7 @@ try {
             throw new Error(`«wterminal ping» no contestó bien: ${JSON.stringify(ping)}`);
         }
 
-        const folder = await mkdtemp(join(tmpdir(), 'wterminal-externa-'));
+        const folder = await temporaryFolder('wterminal-externa-');
         const opened = JSON.parse((await contract([
             'open', '--cwd', folder, '--shell', 'cmd', '--title', 'Externa E2E',
             '--command', 'echo WT_EXTERNAL_%USERNAME:~0,0%OK', '--json',
@@ -11147,16 +13267,22 @@ try {
         await waitUntil(async () => (await tabByTitle('Traspaso E2E')) === null, 30000,
             'la pestaña traspasada se cierra cuando termina su programa');
 
+        // 28-12: al abrir su pestaña, la consola cambiaba de alto y volvía, y
+        // `timeout` lo toma por una tecla: acababa a los 2 s.
+        const waitStartedAt = Date.now();
+        await contract(['handoff-launch', '--title', 'Espera E2E', '--', 'timeout.exe', '/t', '6']);
+        const waitedMs = Date.now() - waitStartedAt;
+        if (waitedMs < 4800) throw new Error(`\`timeout /t 6\` en una consola traspasada acabó a los ${waitedMs} ms: la consola recibió algo que nadie pulsó`);
+
         // Ajustes enseña la integración con el estado del backend.
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await findWhenReady('[role="dialog"]');
         await clickWhenReady('[data-testid="settings-tab-system"]');
         await findWhenReady('[data-testid="settings-windows-integration"]');
-        const rows = await runScript('return document.querySelectorAll(\'[data-testid="settings-integration-associations"] tbody tr\').length;');
+        const rows = await runScript('return document.querySelectorAll(\'[data-testid="settings-integration-associations"] tbody tr:not(.whole)\').length;');
         // 15-12: WTerminal ya es su propia terminal predeterminada: el bloque
         // sale siempre, con la casilla según el estado real (Windows 11 22H2+
-        // y el proxy junto al ejecutable). La prueba no lo enciende: cambiaría
-        // las consolas del equipo de pruebas.
+        // y el proxy junto al ejecutable).
         const shown = await runScript('return Boolean(document.querySelector(\'[data-testid="settings-integration-default-terminal"]\'));');
         const terminalStatus = (await invokeJson('windows_integration_status'))?.extras?.defaultTerminal ?? {};
         const choice = terminalStatus.choice ?? null;
@@ -11175,19 +13301,30 @@ try {
         }, 8000, 'la casilla de la terminal predeterminada no coincide con su estado').catch((error) => {
             throw new Error(`${error.message}: ${JSON.stringify(handoff)}`);
         });
-        if (rows !== 6 || !shown || !choice || typeof handoff?.windowsTerminal !== 'boolean') {
+        // Una fila por extensión de la tabla de lo que se sabe ejecutar.
+        const known = (await invokeJson('windows_integration_status')).extras.associations.length;
+        if (known < 100 || rows !== known || !shown || !choice || typeof handoff?.windowsTerminal !== 'boolean') {
             throw new Error(`Integración de Windows en Ajustes: ${rows} filas, bloque de terminal predeterminada ${shown}, estado ${choice}, traspaso ${JSON.stringify(handoff)}`);
         }
         await captureScreenshot('contrato-ajustes');
-        await rm(folder, { recursive: true, force: true }).catch(() => {});
+        let consoles = null;
+        if (handoff.available) {
+            markPhase('terminal predeterminada: consolas nuevas en pestañas');
+            consoles = await exerciseDefaultTerminal();
+        } else {
+            process.stdout.write(`E2E terminal predeterminada: no disponible aquí (${handoff.supported ? `falta ${handoff.missing.join(', ')}` : 'Windows anterior a 22H2'}).\n`);
+        }
 
-        recordEvent('external-open', { ping: ping.contract, openTab: opened.tabId, defaultTerminal: choice, passed: true });
+        markPhase('varias ventanas y peticiones en el mismo instante');
+        const together = await exerciseSimultaneousStarts();
+
+        recordEvent('external-open', { ping: ping.contract, openTab: opened.tabId, defaultTerminal: choice, consoles, together, passed: true });
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
         smokeReport.focusedScenario = 'external-open';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
-        process.stdout.write(`E2E contrato público OK: ping, open en esta ventana, URL sin ejecutar y consola traspasada (${Date.now() - smokeStartedAt} ms).\n`);
+        process.stdout.write(`E2E contrato público OK: ping, open en esta ventana, URL sin ejecutar y consola traspasada; terminal predeterminada: ${consoles ? JSON.stringify(consoles) : 'no disponible'}; a la vez: ${JSON.stringify(together)} (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (process.env.E2E_LOW_POWER_ONLY === '1') {
         markPhase('sugerencia del modo de bajo consumo');
         await waitForBannerPanes(1, 60000);
@@ -11232,7 +13369,9 @@ try {
         const pause = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
         const xtermState = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
             script: `const id = document.querySelector('.tab.active[data-tab-id]')?.dataset.tabId;
-                return id ? window.__wtTerminalState?.(id) ?? null : null;`,
+                const state = id ? window.__wtTerminalState?.(id) ?? null : null;
+                const top = document.querySelector('.cell.active .xterm-rows > div, .cell:not(.hidden) .xterm-rows > div')?.textContent.trim() ?? '';
+                return state && { ...state, top };`,
             args: [],
         });
         await sendTerminalLine('for /L %i in (1,1,150) do @echo E2E_SCROLL_FILL_%i');
@@ -11242,14 +13381,21 @@ try {
         const outputBase = (await xtermState()).baseY;
         await waitUntil(async () => (await xtermState()).baseY > outputBase, 10000, 'la salida a tirones empezó');
         await dispatchTerminalWheel(cell, -600, 4);
-        const reading = await xtermState();
+        // La primera línea a la vista es lo que se lee. Su número de fila puede
+        // cambiar sin que se mueva nada, si se quitan filas por encima.
+        let reading = null;
+        await waitUntil(async () => {
+            const before = reading;
+            reading = await xtermState();
+            return /^E2E_SCROLL_FILL_\d+$/u.test(reading.top) && before?.top === reading.top;
+        }, 5000, 'la vista quieta en una línea del relleno');
         if (reading.viewportY >= reading.baseY - 5) {
             throw new Error(`La rueda no subió por el historial: ${JSON.stringify(reading)}`);
         }
         const assertStillReading = async (label) => {
             const now = await xtermState();
-            if (now.viewportY !== reading.viewportY) {
-                throw new Error(`La vista se movió sola ${label}: ${reading.viewportY} -> ${now.viewportY} (final ${now.baseY}).`);
+            if (now.top !== reading.top) {
+                throw new Error(`La vista se movió sola ${label}: de «${reading.top}» a «${now.top}» (fila ${reading.viewportY} -> ${now.viewportY}, final ${now.baseY}).`);
             }
             return now;
         };
@@ -11260,6 +13406,16 @@ try {
             await pause(250);
         }
         if (latest.baseY <= reading.baseY) throw new Error('No llegó salida mientras se leía: la prueba no demuestra nada.');
+        // Perder y recuperar filas mientras se lee: la línea de arriba no cambia.
+        const rowsBefore = (await xtermState()).rows;
+        for (const [width, height] of [[1100, 620], [1100, 720], [900, 560], [1100, 720]]) {
+            await resizeWindow(width, height, { waitForBanner: false });
+            await pause(700);
+            await assertStillReading(`con la ventana a ${width}x${height}`);
+            if (height === 560 && (await xtermState()).rows >= rowsBefore) {
+                throw new Error('Encoger la ventana no quitó filas: la prueba no demuestra nada.');
+            }
+        }
         // Abrir Ajustes quita el foco a la terminal: el informe de foco de
         // ConPTY no debe contar como una tecla.
         await clickWhenReady('[data-testid="toolbar-settings"]');
@@ -11302,7 +13458,31 @@ try {
             throw new Error(`La vista volvió a subir después de teclear: ${afterPin.viewportY} de ${afterPin.baseY}.`);
         }
         await waitUntil(async () => snapshotPromptVisible(await terminalRowSnapshot(cell)), 15000, 'prompt al volver al final');
+        // La orden va en la fila de su prompt. Con una fila de más en xterm que
+        // en ConPTY salía por encima y su salida pisaba el prompt.
+        const echoed = async (word) => {
+            await waitUntil(async () => (await tabTextOf(readingTab)).split(word).length > 2, 10000, `la salida de ${word}`);
+            await captureScreenshot(`eco-${word}`);
+            const written = await tabTextOf(readingTab);
+            if (!new RegExp(`^\\S[^\\n]*>echo ${word}\\n${word}$`, 'mu').test(written)) {
+                throw new Error(`La orden no sale en la fila de su prompt: ${JSON.stringify(written.slice(-400))}`);
+            }
+        };
+        await echoed('E2E_SCROLL_BACK_OK');
         await captureScreenshot('historial-tras-leer');
+        // Agrandar la ventana mientras llega salida, con el cursor abajo.
+        await sendTerminalLine("powershell -NoProfile -Command \"1..70 | ForEach-Object { 'E2E_GROW_' + $_; Start-Sleep -Milliseconds 90 }\"");
+        await waitUntil(async () => /^E2E_GROW_15$/mu.test(await tabTextOf(readingTab)), 30000, 'la salida seguida empezó');
+        for (const height of [560, 720, 560, 720]) {
+            await resizeWindow(1100, height, { waitForBanner: false });
+            await pause(500);
+        }
+        if (/^E2E_GROW_70$/mu.test(await tabTextOf(readingTab))) throw new Error('La salida acabó antes que los cambios de tamaño: la prueba no demuestra nada.');
+        await waitUntil(async () => /^E2E_GROW_70\n+\S[^\n]*>$/mu.test((await tabTextOf(readingTab)).trimEnd()), 30000, 'el prompt tras la salida seguida');
+        const grown = [...(await tabTextOf(readingTab)).matchAll(/^E2E_GROW_(\d+)$/gmu)].map((match) => Number(match[1]));
+        if (grown.length !== 70 || grown.some((value, index) => value !== index + 1)) throw new Error(`Al agrandar la ventana se perdió o se movió salida: ${grown.join(' ')}`);
+        await sendTerminalLine('echo E2E_GROW_ECO');
+        await echoed('E2E_GROW_ECO');
         recordEvent('scrollback-output', { reading: reading.viewportY, finalBase: lastBase, passed: true });
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
@@ -11362,12 +13542,32 @@ try {
                 return (await findAll('.env-menu [data-environment-id="wsl:Ubuntu"]')).length > 0;
             }, Math.min(dependencyDetectionTimeoutMs, 300000), 'Ubuntu en el selector de entornos');
             await execFile('wsl.exe', ['--shutdown'], { windowsHide: true }).catch(() => undefined);
+            const switchedAt = Date.now();
             await switchToEnvironment('wsl:Ubuntu');
-            await waitUntil(async () => (await findAll('[data-testid="terminal-startup-hint"]')).length > 0,
-                20000, 'aviso de arranque en una pestaña en blanco');
-            await captureScreenshot('aviso-arranque');
-            await waitUntil(async () => (await findAll('[data-testid="terminal-startup-hint"]')).length === 0,
-                90000, 'el aviso de arranque se retira al llegar texto');
+            // El aviso sale si la pestaña pasa 2 s sin escribir nada. Una distro
+            // en WSL1 (la VM de pruebas, sin virtualización anidada) arranca en
+            // menos aun tras `wsl --shutdown`: entonces no hace falta y no debe
+            // salir. Se acepta cualquiera de los dos caminos correctos: el aviso
+            // aparece y se retira al llegar texto, o el prompt llega antes de
+            // que haga falta (build 11, 21-12: Ubuntu respondió antes del aviso).
+            const promptShown = async () => (await rawTerminalTexts(4)).some((text) => /\S+@\S+[^\n]*[#$]\s*$/mu.test(String(text)));
+            let startupPath = null;
+            await waitUntil(async () => {
+                if ((await findAll('[data-testid="terminal-startup-hint"]')).length > 0) startupPath = 'aviso';
+                else if (await promptShown()) startupPath = 'rápido';
+                return startupPath !== null;
+            }, 20000, 'aviso de arranque en una pestaña en blanco, o el prompt antes de que haga falta');
+            if (startupPath === 'aviso') {
+                await captureScreenshot('aviso-arranque');
+                await waitUntil(async () => (await findAll('[data-testid="terminal-startup-hint"]')).length === 0,
+                    90000, 'el aviso de arranque se retira al llegar texto');
+            } else {
+                recordEvent('startup-hint-not-needed', { id: 'wsl:Ubuntu', promptMs: Date.now() - switchedAt });
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 2500));
+                if ((await findAll('[data-testid="terminal-startup-hint"]')).length > 0) {
+                    throw new Error('El aviso de arranque salió aunque la shell ya había escrito su prompt.');
+                }
+            }
         }
         recordEvent('unsplit', { tabs, wslSkipped: SKIP_WSL, passed: true });
         await assertCurrentLog();
@@ -11415,9 +13615,9 @@ try {
         };
         const measure = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
             script: `
-                const toolbar = document.querySelector('main > .toolbar');
+                const toolbar = document.querySelector('.frame > .toolbar');
                 const rows = document.querySelector('.cell:not(.hidden) .xterm-rows');
-                const outside = [...document.querySelectorAll('main > .toolbar button, .panel button, .panel input, .panel select')]
+                const outside = [...document.querySelectorAll('.frame > .toolbar button, .panel button, .panel input, .panel select')]
                     .filter((node) => { const r = node.getBoundingClientRect(); return r.width > 0 && (r.right > innerWidth + 1 || r.left < -1); })
                     .map((node) => (node.dataset.testid || node.textContent || '').trim().slice(0, 40));
                 return {
@@ -11427,6 +13627,27 @@ try {
                     outside,
                 };`,
             args: [],
+        });
+        const uncoveredInPanel = (selector, where) => request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `
+                const panel = document.querySelector('[role="dialog"].panel');
+                const target = [...panel.querySelectorAll(arguments[0])].filter((node) => node.checkVisibility() && node.getBoundingClientRect().height > 0).at(-1);
+                if (!target) return [arguments[1] + ': sin ningún control'];
+                target.scrollIntoView({ block: 'center' });
+                const r = target.getBoundingClientRect();
+                const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+                // Los lados y no las esquinas: redondeadas, quedan fuera del botón.
+                const points = [[r.left + 3, y], [r.right - 3, y], [x, r.top + 3], [x, r.bottom - 3]];
+                const hidden = points.filter(([x, y]) => { const hit = document.elementFromPoint(x, y); return !hit || !(target.contains(hit) || hit.closest('label')?.contains(target)); });
+                const name = (target.dataset.testid || target.textContent || '').trim().slice(0, 40);
+                // Ir a un ajuste movía el marco entero, sin forma de volver a la cabecera.
+                if (panel.scrollTop > 0 && !document.documentElement.hasAttribute('data-ui-short')) {
+                    const loose = [...panel.querySelectorAll('*')].filter((node) => node.offsetParent === panel && node.parentElement !== panel)
+                        .map((node) => node.tagName + '.' + node.className + '@' + Math.round(node.getBoundingClientRect().bottom)).slice(-4);
+                    return [arguments[1] + ': el marco se desplaza ' + Math.round(panel.scrollTop) + ' px (' + panel.scrollHeight + '/' + panel.clientHeight + ') ' + loose.join(', ')];
+                }
+                return hidden.length ? [arguments[1] + ': ' + name + ' no se ve entero (' + Math.round(r.top) + '–' + Math.round(r.bottom) + ', encima: ' + hidden.map(([a, b]) => document.elementFromPoint(a, b)?.className || 'nada').join(' | ') + ')'] : [];`,
+            args: [selector, where],
         });
         const results = [];
         const violations = [];
@@ -11446,7 +13667,37 @@ try {
             if (metrics.outside.length) violations.push(`fuera de la ventana al ${scale} %: ${metrics.outside.join(', ')}`);
             for (const edge of await panelEdgeViolations(8 * Math.min(1, applied / 100))) violations.push(`margen al ${scale} %: ${JSON.stringify(edge)}`);
             await captureScreenshot(`escala-${scale}-ajustes`);
-            await clickWhenReady('[role="dialog"] .panel-close');
+            // Que se abra no basta: al 200 % la lista era una franja de 25 px
+            // (27-12). El control se tiene que ver entero y sin nada encima.
+            violations.push(...await uncoveredInPanel('[data-testid="settings-ui-scale"]', `Ajustes al ${scale} %`));
+            await captureScreenshot(`escala-${scale}-ajustes-control`);
+            const tabScroll = await request(`/session/${sessionId}/execute/async`, 'POST', {
+                script: `const done = arguments[arguments.length - 1];
+                    const panel = document.querySelector('[role="dialog"].panel');
+                    const tops = () => [panel, panel.querySelector('.panel-scroll')].map((node) => Math.round(node.scrollTop));
+                    const radios = [...panel.querySelectorAll('.theme-card input')];
+                    radios.at(-1).focus();
+                    const r = radios.at(-1).closest('.theme-card').getBoundingClientRect();
+                    const focused = r.top < innerHeight && r.bottom > 0;
+                    const frame = panel.scrollTop;
+                    [...panel.querySelectorAll('[role="tab"]')][1].click();
+                    setTimeout(() => { const after = tops(); [...panel.querySelectorAll('[role="tab"]')][0].click(); setTimeout(() => done({ focused, frame, after }), 150); }, 150);`,
+                args: [],
+            });
+            const short = await request(`/session/${sessionId}/execute/sync`, 'POST', { script: 'return document.documentElement.hasAttribute("data-ui-short");', args: [] });
+            if (!tabScroll.focused) violations.push(`al ${scale} %, el tema enfocado con el teclado no se ve`);
+            if (!short && tabScroll.frame > 0) violations.push(`al ${scale} %, enfocar un tema desplaza el marco ${tabScroll.frame} px`);
+            if (tabScroll.after.some((top) => top > 0)) violations.push(`al ${scale} %, cambiar de pestaña no vuelve arriba: ${tabScroll.after}`);
+            await clickWhenReady('[data-testid="toolbar-settings"]');
+            await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, 'cierre de Ajustes');
+            for (const panel of ['projects', 'library', 'dependencies']) {
+                await clickWhenReady(`[data-testid="toolbar-${panel}"]`);
+                await findWhenReady('[role="dialog"] .panel-scroll button, [role="dialog"] .panel-scroll input');
+                await pause(300);
+                violations.push(...await uncoveredInPanel('.panel-scroll button, .panel-scroll input', `${panel} al ${scale} %`));
+                await clickWhenReady(`[data-testid="toolbar-${panel}"]`);
+                await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, `cierre de ${panel}`);
+            }
             // Los desplegables de la barra se quedan dentro de la ventana y se
             // llega a su último elemento con scroll. El de idioma (16 idiomas)
             // se salía por abajo con la ventana por defecto en una pantalla
@@ -11493,6 +13744,16 @@ try {
         }
         // Atajos: Ctrl+Alt+= sube un paso, Ctrl+Alt+- baja y Ctrl+Alt+0 vuelve al 100 %.
         await setScale(100);
+        // La ventana mínima al 100 % tampoco deja sitio a la lista si el resto no se desplaza.
+        await resizeWindow(480, 270);
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await findWhenReady('[data-testid="settings-ui-scale"]');
+        await pause(300);
+        violations.push(...await uncoveredInPanel('[data-testid="settings-ui-scale"]', 'Ajustes en la ventana mínima'));
+        await captureScreenshot('escala-ventana-minima-ajustes');
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, 'cierre de Ajustes');
+        await resizeWindow(800, 600);
         const keyChord = async (key) => request(`/session/${sessionId}/actions`, 'POST', { actions: [{ type: 'key', id: 'k', actions: [
             { type: 'keyDown', value: '\uE009' }, { type: 'keyDown', value: '\uE00A' }, { type: 'keyDown', value: key },
             { type: 'keyUp', value: key }, { type: 'keyUp', value: '\uE00A' }, { type: 'keyUp', value: '\uE009' },
@@ -11512,7 +13773,7 @@ try {
         smokeReport.focusedScenario = 'ui-scale';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
-        process.stdout.write(`E2E tamaño de la interfaz OK: 80/100/137/150/200/300/500 % escritos a mano, tope por ancho, terminal sin escalar, márgenes y atajos (${Date.now() - smokeStartedAt} ms).\n`);
+        process.stdout.write(`E2E tamaño de la interfaz OK: 80/100/137/150/200/300/500 % escritos a mano, tope por ancho, cada panel usable, también con teclado y en la ventana mínima, terminal sin escalar, márgenes y atajos (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (process.env.E2E_FASTFETCH_MATRIX_ONLY === '1') {
         markPhase('banner y fastfetch en varias shells y tamaños');
         await waitForBannerPanes(1, 60000);
@@ -11554,6 +13815,18 @@ try {
             args: [],
         });
         const gaps = [];
+        // 27-12: en Git Bash «clear» llegó como «lear» tras redimensionar y la
+        // prueba pasaba, porque el banner seguía bien colocado. La orden de
+        // limpiar no deja nada escrito: si la shell se queja, se perdió algo.
+        const mistyped = [];
+        const shellComplaint = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `
+                const cell = document.querySelector('.cell:not(.hidden)');
+                return [...(cell?.querySelectorAll('.xterm-rows > div') ?? [])].map((row) => (row.textContent ?? '').trim())
+                    .find((row) => /not found|no se reconoce|not recognized|orden no encontrada/i.test(row)) ?? null;
+            `,
+            args: [],
+        });
         const availableEnvironments = async () => ((await invokeJson('env_list', { tabId: null })).envs ?? [])
             .filter((env) => env.available)
             .map((env) => env.id);
@@ -11601,6 +13874,8 @@ try {
                             gap = await bannerGap();
                         }
                         if (gap !== 1) gaps.push({ label, gap });
+                        const complaint = await shellComplaint();
+                        if (complaint) mistyped.push({ label, complaint });
                         if (lines.length) {
                             cut.push({ label, lines });
                             await captureScreenshot(`fastfetch-cortado-${label}`);
@@ -11610,7 +13885,8 @@ try {
                 await captureScreenshot(`fastfetch-${shell}-${image ? 'imagen' : 'sin-imagen'}`);
             }
         }
-        recordEvent('fastfetch-matrix', { cases: cases.length, cut, gaps, passed: cut.length === 0 && gaps.length === 0 });
+        recordEvent('fastfetch-matrix', { cases: cases.length, cut, gaps, mistyped, passed: !cut.length && !gaps.length && !mistyped.length });
+        if (mistyped.length) throw new Error(`La orden de limpiar no llegó entera en ${mistyped.length} de ${cases.length} casos: ${JSON.stringify(mistyped.slice(0, 4))}`);
         if (cut.length) throw new Error(`Banner cortado en ${cut.length} de ${cases.length} casos: ${JSON.stringify(cut.slice(0, 4))}`);
         if (gaps.length) throw new Error(`Hueco distinto de una línea entre el banner y el prompt en ${gaps.length} de ${cases.length} casos: ${JSON.stringify(gaps.slice(0, 6))}`);
         await assertCurrentLog();
@@ -11625,26 +13901,108 @@ try {
         // dos densidades, con la comprobación de márgenes mínimos.
         markPhase('recorrido visual');
         const violations = [];
+        const untranslated = new Map();
+        // Dependencias, con todo abierto, pasa de 300 pantallas de la misma fila:
+        // se miden todas y se capturan las primeras.
+        const TOUR_MAX_PAGES = 600;
+        const TOUR_CAPTURES = 60;
         const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const setDensity = async (uiDensity) => {
             const current = (await invokeJson('settings_get')).preferences;
-            await invokeJson('settings_save', { incoming: { ...current, uiDensity } });
+            // Con «Una lista abierta por panel», abrir una sección cierra las demás.
+            // La compacta va en inglés: lo que siga en español no pasa por el traductor.
+            await invokeJson('settings_save', { incoming: { ...current, uiDensity, exclusiveAccordionGroups: false, language: uiDensity === 'compact' ? 'en' : 'es' } });
         };
+        // Las palabras que están en los textos en español y en ninguno en inglés.
+        const [es, en, ...phrases] = await Promise.all(['es.json', 'en.json', 'actions/en.json', 'messages/en.json']
+            .map(async (file) => JSON.parse(await readFile(new URL(`../../src-tauri/locales/${file}`, import.meta.url), 'utf8'))));
+        const words = (texts) => new Set(texts.join(' ').toLowerCase().match(/\p{L}{4,}/gu));
+        const english = words([en, ...phrases].flatMap(Object.values));
+        const spanishWords = [...words([...Object.values(es), ...phrases.flatMap(Object.keys)])].filter((word) => !english.has(word));
+        /** Textos en español de la ventana abierta, con la interfaz en inglés. */
+        const spanishTexts = async () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `const panel = document.body;
+                // Lo que escribe otro no se traduce: descripciones de repositorios, nombres de idiomas.
+                const foreign = '.xterm, [data-user-content], select[data-testid*="language"]';
+                const words = new Set(arguments[0]);
+                // Ni las rutas (la carpeta propia tiene nombres en español) ni la fuente Consolas.
+                const spoken = (text) => text.replace(/(?:[a-z]:|%\\w+%|~|\\.\\.?)?[\\\\/][^\\s"»·,]*|\\bConsolas\\b/giu, ' ');
+                const spanish = (shown) => ((text) => /[áéíóúñ¿¡Ã]/iu.test(text)
+                    || (text.toLowerCase().match(/\\p{L}{4,}/gu) ?? []).some((word) => words.has(word))
+                    || (text.match(/(?<![\\p{L}-])(se|el|la|las|los|del|en|una|para|con|por|que|tu|sin|ya|abrir|cerrar|al|y|es|lo|su)(?![\\p{L}-])/giu) ?? []).length >= 2)(spoken(shown));
+                const found = new Set();
+                const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    const text = walker.currentNode.nodeValue.trim();
+                    const parent = walker.currentNode.parentElement;
+                    if (text.length > 2 && !/^(SCRIPT|STYLE)$/u.test(parent.tagName) && !parent.closest(foreign) && spanish(text)) found.add(text.slice(0, 160));
+                }
+                for (const node of panel.querySelectorAll('[title], [placeholder], [aria-label]')) {
+                    if (node.closest(foreign)) continue;
+                    for (const name of ['title', 'placeholder', 'aria-label']) {
+                        const text = node.getAttribute(name) ?? '';
+                        if (spanish(text)) found.add(name + ': ' + text.slice(0, 160));
+                    }
+                }
+                return [...found];`,
+            args: [spanishWords],
+        });
+        // Un texto cortado (con «…» o sin él) que no se puede leer ni al pasar
+        // el ratón. Lo que escribe otro (rutas, repositorios) puede ir cortado, y
+        // las miniaturas de los temas (`inert`) son un dibujo; las del editor,
+        // que sí se leen, las mira `skin-editor`.
+        const cut = new Map();
+        // De arriba abajo y con los apartados plegados abiertos: antes solo se
+        // veía la primera pantalla de cada panel y 4 de las 8 pestañas de
+        // Ajustes. La vista compacta mide todo y captura la primera.
         const visit = async (label, density) => {
-            await captureScreenshot(`${density}-${label}`);
             const minimum = density === 'compact' ? 4 : 8;
-            for (const violation of await panelEdgeViolations(minimum)) {
-                violations.push({ density, view: label, ...violation });
+            const scrollTo = (page) => request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: `const panel = document.querySelector('[role="dialog"]');
+                    for (const block of panel?.querySelectorAll('details:not([open])') ?? []) block.open = true;
+                    const scroller = panel?.querySelector('.panel-scroll');
+                    if (!scroller) return { last: true };
+                    const step = Math.max(1, scroller.clientHeight - 60);
+                    scroller.scrollTop = arguments[0] * step;
+                    return { last: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1, pages: Math.ceil((scroller.scrollHeight - scroller.clientHeight) / step) + 1 };`,
+                args: [page],
+            });
+            for (let page = 0; page < TOUR_MAX_PAGES; page += 1) {
+                const position = await scrollTo(page);
+                await pause(page < TOUR_CAPTURES ? 120 : 20);
+                if (page < (density === 'compact' ? 1 : TOUR_CAPTURES)) {
+                    await captureScreenshot(`${density}-${label}${page ? `-${page + 1}` : ''}`);
+                }
+                for (const violation of await panelEdgeViolations(minimum)) {
+                    violations.push({ density, view: label, page: page + 1, ...violation });
+                }
+                if (page === 0) {
+                    for (const text of await cutPanelTexts(label)) if (!cut.has(text)) cut.set(text, `${density} ${label}`);
+                }
+                // Una lista que sigue cargando todavía no ha enseñado sus textos.
+                if (density === 'compact' && page === 0) await waitUntil(async () => !(await findAll('[data-testid$="-pending"]')).length, 20000, `listas de ${label} cargadas`)
+                    .catch(() => recordEvent('visual-tour-pending', { label }));
+                if (density === 'compact' && page === 0) for (const text of await spanishTexts()) if (!untranslated.has(text)) untranslated.set(text, label);
+                if (position.last) break;
+                if (page === TOUR_MAX_PAGES - 1) recordEvent('visual-tour-cut', { density, label, seen: TOUR_MAX_PAGES, pages: position.pages });
             }
         };
         for (const density of ['comfortable', 'compact']) {
             await setDensity(density);
             await clickWhenReady('[data-testid="toolbar-settings"]');
             await findWhenReady('[role="dialog"]');
-            for (const tab of ['appearance', 'terminal', 'behavior', 'about']) {
-                await clickWhenReady(`[data-testid="settings-tab-${tab}"]`);
-                await pause(300);
-                await visit(`ajustes-${tab}`, density);
+            // Las pestañas salen de la propia ventana: una nueva entra sola.
+            const tabs = (await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: `return [...document.querySelectorAll('[role="dialog"] [data-testid^="settings-tab-"]')].map((tab) => tab.dataset.testid);`,
+                args: [],
+            }));
+            for (const tab of tabs) {
+                await clickWhenReady(`[data-testid="${tab}"]`);
+                await pause(600);
+                // «Cargando…» y «Comprobando…» no enseñan el estado final.
+                await waitUntil(async () => !/(Cargando|Comprobando|Loading|Checking)[^.\n]*…/u.test(await textOf(await findWhenReady('[role="dialog"]'))),
+                    60000, `${tab} cargada`).catch(() => recordEvent('visual-tour-loading', { density, tab }));
+                await visit(tab.replace('settings-tab-', 'ajustes-'), density);
             }
             await clickWhenReady('[role="dialog"] .panel-close');
             await clickWhenReady('[data-testid="toolbar-projects"]');
@@ -11673,10 +14031,19 @@ try {
             await clickWhenReady('[role="dialog"] .panel-close');
         }
         await setDensity('comfortable');
-        recordEvent('visual-tour', { captures: smokeReport.captures.length, violations, passed: violations.length === 0 });
-        if (violations.length) {
-            throw new Error(`Controles pegados al borde del panel: ${JSON.stringify(violations.slice(0, 12))}`);
+        recordEvent('visual-tour', { captures: smokeReport.captures.length, violations, untranslated: Object.fromEntries(untranslated), cut: Object.fromEntries(cut), passed: violations.length === 0 && untranslated.size === 0 && cut.size === 0 });
+        // Todos juntos: lanzando el primero, el siguiente no salía hasta arreglarlo.
+        const problems = [];
+        if (cut.size) {
+            problems.push(`${cut.size} textos cortados que no se pueden leer: ${JSON.stringify([...cut].slice(0, 40).map(([text, view]) => `${view}: ${text}`))}`);
         }
+        if (untranslated.size) {
+            problems.push(`Con la interfaz en inglés, ${untranslated.size} textos siguen en español: ${JSON.stringify([...untranslated].slice(0, 40).map(([text, view]) => `${view}: ${text}`))}`);
+        }
+        if (violations.length) {
+            problems.push(`Controles pegados al borde del panel: ${JSON.stringify(violations.slice(0, 12))}`);
+        }
+        if (problems.length) throw new Error(problems.join('\n'));
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
         smokeReport.focusedScenario = 'visual-tour';
@@ -11723,7 +14090,7 @@ try {
         markPhase('modo de terminal limpia');
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await findWhenReady('[role="dialog"]');
-        await clickWhenReady('[data-testid="settings-tab-behavior"]');
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
         const terminalOnlyToggle = await findWhenReady('[data-testid="settings-terminal-only"]');
         const initiallyEnabled = Boolean(await property(terminalOnlyToggle, 'checked'));
         if (initiallyEnabled) {
@@ -11792,11 +14159,11 @@ try {
         await waitUntil(async () => (await property(await findWhenReady('main'), 'dataset'))?.windowMode === 'normal', 10000, 'salida tras desactivar permanentemente la guía');
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await findWhenReady('[role="dialog"]');
-        await clickInView(await findWhenReady('[data-testid="settings-tab-behavior"]'));
+        await clickInView(await findWhenReady('[data-testid="settings-tab-appearance"]'));
         const guideSetting = await findWhenReady('[data-testid="settings-terminal-only-guide"]');
         const guideSettingVisible = true;
-        const guideSettingDisabled = Boolean(await property(guideSetting, 'disabled'));
-        if (!guideSettingDisabled) throw new Error('La opción «No mostrar nunca más» no deshabilitó el checkbox de la guía.');
+        const guideSettingDisabled = !(await property(guideSetting, 'checked'));
+        if (!guideSettingDisabled) throw new Error('La opción «No mostrar nunca más» no desmarcó la casilla de la guía.');
         // Restablecer al final de la sonda deja el perfil de E2E limpio para
         // las fases restantes y verifica que existe una vía de recuperación.
         await clickInView(await findWhenReady('[data-testid="settings-reset-label"]'));
@@ -11811,6 +14178,21 @@ try {
             args: [],
         });
         if (resetFocus !== 'settings-reset-cancel') throw new Error(`El diálogo de «Restablecer» enfoca ${resetFocus}, no «Cancelar».`);
+        // «Ver solo lo que has cambiado»: la guía recién apagada tiene que salir,
+        // y nada que siga como viene de fábrica.
+        const resetGroups = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `return [...document.querySelectorAll('[data-testid="settings-reset-dialog"] .group')].map((group) => Boolean(group.querySelector('.changed')));`,
+            args: [],
+        });
+        const everyGroup = await resetGroups();
+        await clickInView(await findWhenReady('[data-testid="settings-reset-only-changed"]'));
+        await waitUntil(async () => (await resetGroups()).length < everyGroup.length, 5000, 'solo los apartados cambiados');
+        const changedGroups = await resetGroups();
+        if (changedGroups.length === 0 || changedGroups.length !== everyGroup.filter(Boolean).length || changedGroups.includes(false)) {
+            throw new Error(`«Ver solo lo que has cambiado» enseña ${JSON.stringify(changedGroups)} de ${JSON.stringify(everyGroup)}.`);
+        }
+        await captureScreenshot('restablecer-solo-lo-cambiado');
+        await clickInView(await findWhenReady('[data-testid="settings-reset-only-changed"]'));
         await clickInView(await findWhenReady('[data-testid="settings-reset-all"]'));
         await findWhenReady('[data-testid="settings-reset-danger"]', 5000);
         await clickInView(await findWhenReady('[data-testid="settings-reset-confirm"]'));
@@ -12240,75 +14622,10 @@ try {
                 bannerImage: factory.bannerImage, columns: factory.bannerImageColumns, path: factory.bannerImagePath,
             })}`);
         }
-        const bannerState = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
-            script: `const cell = arguments[0];
-                const rows = [...cell.querySelectorAll('.xterm-rows > div')].map((row) => {
-                    const rect = row.getBoundingClientRect();
-                    return { text: (row.textContent ?? '').replace(/\\u00a0/g, ' ').replace(/\\s+$/u, ''), top: rect.top, bottom: rect.bottom };
-                });
-                const screen = cell.querySelector('.xterm-screen')?.getBoundingClientRect();
-                const images = [...cell.querySelectorAll('.banner-image-decoration')]
-                    .filter((decoration) => getComputedStyle(decoration).display !== 'none')
-                    .map((decoration) => {
-                        const rect = decoration.getBoundingClientRect();
-                        const image = decoration.querySelector('img[data-banner-image]');
-                        const imageRect = image?.getBoundingClientRect();
-                        return {
-                            src: image?.getAttribute('src') ?? '',
-                            loaded: Boolean(image?.complete && image.naturalWidth > 0),
-                            top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width, height: rect.height,
-                            imageBottom: imageRect?.bottom ?? rect.bottom,
-                        };
-                    });
-                return { rows, images, screenLeft: screen?.left ?? 0 };`,
-            args: [{ [elementKey]: cell }],
-        });
-        const isLogo = (src) => !src.startsWith('data:') && /logo/i.test(src);
+        const bannerState = () => bannerImageState(cell);
+        const expectBannerImage = (padding, accept, label) => expectBannerImageIn(cell, title, padding, accept, label);
+        const isLogo = isBannerLogo;
         const isCustomPng = (src) => src.startsWith('data:image/png;base64,');
-        // El último banner con ese margen: imagen encima del margen, desde el
-        // título hasta su última línea y centrada en él, con el mismo hueco
-        // (BANNER_IMAGE_GAP celdas) contra el borde que contra el texto.
-        const expectBannerImage = async (padding, accept, label) => {
-            let state = null;
-            let block = null;
-            let image = null;
-            const margin = ' '.repeat(padding);
-            await waitUntil(async () => {
-                state = await bannerState();
-                const titleIndex = state.rows.findLastIndex((row) => row.text === `${margin}${title}`);
-                if (titleIndex < 0) return false;
-                let rows = 1;
-                while (titleIndex + rows < state.rows.length) {
-                    const text = state.rows[titleIndex + rows].text;
-                    if (!(text.startsWith(margin) && text.length > padding && text[padding] !== ' ')) break;
-                    rows += 1;
-                }
-                block = { titleIndex, rows };
-                image = state.images.find((candidate) => Math.abs(candidate.top - state.rows[titleIndex].top) <= 2) ?? null;
-                return rows >= 2 && Boolean(image?.loaded) && accept(image.src);
-            }, 20000, `imagen del banner (${label})`);
-            const titleRow = state.rows[block.titleIndex];
-            const lastRow = state.rows[block.titleIndex + block.rows - 1];
-            const bannerGap = 2;
-            const cellWidth = image.width / (padding - 2 * bannerGap);
-            const leftGap = image.left - state.screenLeft;
-            const rightGap = padding * cellWidth - leftGap - image.width;
-            const rowHeight = lastRow.bottom - lastRow.top;
-            const checks = {
-                top: Math.abs(image.top - titleRow.top) <= 2,
-                bottom: Math.abs(image.bottom - lastRow.bottom) <= 2,
-                // Bajo la imagen el mismo hueco que a los lados (bannerGap
-                // celdas): un prompt en la fila siguiente no queda pegado.
-                bottomGap: Math.abs((lastRow.bottom - image.imageBottom) - bannerGap * cellWidth) <= 2
-                    && rowHeight > 0,
-                centered: Math.abs(leftGap - bannerGap * cellWidth) <= 2 && Math.abs(rightGap - leftGap) <= 2,
-                single: state.images.filter((candidate) => Math.abs(candidate.top - titleRow.top) <= 2).length === 1,
-            };
-            if (!Object.values(checks).every(Boolean)) {
-                throw new Error(`La imagen del banner no cubre su margen (${label}): ${JSON.stringify({ checks, image, titleRow, lastRow, screenLeft: state.screenLeft })}`);
-            }
-            return { padding, rows: block.rows, width: Math.round(image.width), height: Math.round(image.height), src: image.src.slice(0, 32) };
-        };
         const results = {};
         results.factory = await expectBannerImage(22, isLogo, 'logo de fábrica');
         await captureScreenshot('banner-imagen-logo');
@@ -12858,11 +15175,10 @@ try {
             script: `return [...document.querySelectorAll('[data-testid="settings-index"] button')].map((button) => button.textContent.trim());`,
             args: [],
         });
-        // Desde el 22-11 los atajos tienen pestaña propia: el índice de General
-        // se prueba con un apartado del medio: lejos del inicio y con contenido
+        // El índice se prueba con un apartado del medio: lejos del inicio y con contenido
         // detrás para que su encabezado pueda subir arriba (el último, no).
         const shortcutsChip = Math.floor(chips.length / 2);
-        if (chips.length < 4) throw new Error(`Índice de General incompleto: ${JSON.stringify(chips)}`);
+        if (chips.length < 4) throw new Error(`Índice de la pestaña incompleto: ${JSON.stringify(chips)}`);
         await request(`/session/${sessionId}/execute/sync`, 'POST', {
             script: `document.querySelectorAll('[data-testid="settings-index"] button')[arguments[0]].click(); return true;`,
             args: [shortcutsChip],
@@ -12879,16 +15195,75 @@ try {
             args: [chips[shortcutsChip]],
         }), 5000, 'el índice lleva a su apartado');
         results.index = chips;
-        // Solo las pestañas largas llevan índice: Información (4 apartados
-        // cortos) no; al volver a Comportamiento, reaparece.
+        // Los temas: al abrir no se dibujan todas sus vistas previas (retrasaban
+        // Ajustes), al llegar a cada una sí, y ocupa el sitio que tenía reservado.
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
+        await findWhenReady('[data-testid="settings-skin"]');
+        results.previews = await request(`/session/${sessionId}/execute/sync`, 'POST', { script: `return (async () => {
+            const views = [...document.querySelectorAll('[data-testid="settings-skin"] .skin-view')];
+            const drawn = (view) => view.querySelector('[data-testid="skin-preview"]') !== null;
+            const before = views.filter(drawn).length;
+            const jumps = [];
+            for (const view of views) {
+                const reserved = drawn(view) ? null : view.getBoundingClientRect().height;
+                view.scrollIntoView({ block: 'center' });
+                for (let tries = 0; tries < 40 && !drawn(view); tries += 1) await new Promise((done) => setTimeout(done, 50));
+                await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+                if (reserved !== null) jumps.push(Math.round(view.getBoundingClientRect().height - reserved));
+            }
+            return { total: views.length, before, after: views.filter(drawn).length, jumps };
+        })();`, args: [] });
+        await captureScreenshot('ajustes-temas-dibujados');
+        if (!results.previews.total || results.previews.before >= results.previews.total || results.previews.after !== results.previews.total) {
+            throw new Error(`Las vistas previas de los temas no se dibujan al llegar a ellas: ${JSON.stringify(results.previews)}`);
+        }
+        // Volver a abrir tampoco las dibuja todas, aunque ya se hayan visto.
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await waitUntil(async () => (await findAll('[data-testid="settings-tab-appearance"]')).length === 0, 10000, 'Ajustes cerrado');
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
+        await findWhenReady('[data-testid="settings-skin"]');
+        results.previews.reopened = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `return document.querySelectorAll('[data-testid="settings-skin"] [data-testid="skin-preview"]').length;`, args: [] });
+        if (results.previews.reopened >= results.previews.total) {
+            throw new Error(`Al volver a abrir Ajustes se dibujan todas las vistas previas: ${JSON.stringify(results.previews)}`);
+        }
+        // En una fila, solo las pestañas largas llevan índice (Información, no);
+        // en columna, todas, debajo de su categoría.
         await clickWhenReady('[data-testid="settings-tab-about"]');
         await waitUntil(async () => (await attribute(await findWhenReady('[data-testid="settings-tab-about"]'), 'aria-selected')) === 'true',
             5000, 'pestaña Información');
         await new Promise((resolve) => setTimeout(resolve, 300));
-        if ((await findAll('[data-testid="settings-index"]')).length !== 0) {
-            throw new Error('Información enseña un índice y solo lo llevan las pestañas largas.');
+        const sideNav = (await findAll('.settings-nav.side')).length > 0;
+        if (((await findAll('[data-testid="settings-index"]')).length !== 0) !== sideNav) {
+            throw new Error(`Índice de Información con las categorías ${sideNav ? 'en columna' : 'en fila'}: al revés de lo que toca.`);
         }
-        results.aboutWithoutIndex = true;
+        results.sideNav = sideNav;
+        // En columna, el apartado que se lee sigue a la vista en el índice,
+        // también al final de «Programas», que tiene muchos más de los que caben.
+        if (sideNav) {
+            await clickWhenReady('[data-testid="settings-tab-programs"]');
+            const reading = (at) => request(`/session/${sessionId}/execute/sync`, 'POST', { script: `return (async () => {
+                const scroller = document.querySelector('.settings-form')?.closest('.panel-scroll');
+                if (!scroller) return null;
+                scroller.scrollTop = scroller.scrollHeight * arguments[0];
+                await new Promise((done) => setTimeout(done, 300));
+                const chips = [...document.querySelectorAll('[data-testid="settings-index"] button')];
+                const current = chips.findIndex((chip) => chip.hasAttribute('aria-current'));
+                const box = chips[current]?.getBoundingClientRect();
+                const hit = box && document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                const search = document.querySelector('[data-testid="settings-search"]')?.getBoundingClientRect();
+                return { current, count: chips.length, name: chips[current]?.textContent, seen: hit === chips[current],
+                    search: Boolean(search) && document.elementFromPoint(search.left + 20, search.top + search.height / 2)?.closest('[data-testid="settings-search"]') !== null };
+            })();`, args: [at] });
+            await waitUntil(async () => ((await reading(0))?.count ?? 0) > 8, 20000, 'el índice de Programas');
+            results.reading = [await reading(0.5), await reading(1), await reading(0)];
+            await captureScreenshot('ajustes-indice-sigue-la-lectura');
+            const [middle, last, top] = results.reading;
+            if (results.reading.some(({ seen }) => !seen) || !top.search || !(top.current < middle.current && middle.current < last.current)) {
+                throw new Error(`El índice no enseña el apartado que se lee: ${JSON.stringify(results.reading)}`);
+            }
+        }
         await clickWhenReady('[data-testid="settings-tab-behavior"]');
         await findWhenReady('[data-testid="settings-index"]');
         // 2. Buscar dentro de la sección y en otras: «maximizada» y «cursiva».
@@ -12903,6 +15278,12 @@ try {
                     .some((row) => !row.closest('.search-hidden') && row.getClientRects().length > 0 && /cursiva|italic/iu.test(row.textContent ?? ''));`,
                 args: [],
             })), 5000, 'la búsqueda encuentra un ajuste de otra sección (Terminal)');
+        // También los de Programas, que llegan después de abrir la pestaña.
+        await setSearch('PowerShell');
+        await waitUntil(async () => await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `return [...document.querySelectorAll('.settings-form details.program')].some((row) => !row.closest('.search-hidden') && row.getClientRects().length > 0);`,
+            args: [],
+        }), 20000, 'la búsqueda encuentra un programa desde otra pestaña');
         // 3. Sin coincidencias, el buscador lo dice; Esc lo vacía.
         await setSearch('zzzz-no-existe');
         await waitUntil(async () => /Ningún|No setting/iu.test(await textOf(await findWhenReady('[data-testid="settings-search-count"]'))),
@@ -12917,11 +15298,11 @@ try {
         await findWhenReady('[data-testid="settings-index"]');
         // 4. Cada fila con explicación la enseña entera al pasar el ratón.
         const tooltip = await request(`/session/${sessionId}/execute/sync`, 'POST', {
-            script: `const row = document.querySelector('[data-testid="settings-show-projects"]')?.closest('label');
+            script: `const row = document.querySelector('[data-testid="settings-start-maximized"]')?.closest('label');
                 return { title: row?.getAttribute('title') ?? '', small: row?.querySelector('small')?.textContent?.trim() ?? '' };`,
             args: [],
         });
-        if (!tooltip.small || tooltip.title !== tooltip.small) throw new Error(`Falta la explicación de «Proyectos»: ${JSON.stringify(tooltip)}`);
+        if (!tooltip.small || tooltip.title !== tooltip.small) throw new Error(`Falta la explicación de «Iniciar maximizada»: ${JSON.stringify(tooltip)}`);
         results.tooltip = tooltip.small;
         await captureScreenshot('ajustes-buscador');
         // 5. Avisos (17-11, Romen: «ajustes duplicados»): el apartado no
@@ -12982,7 +15363,7 @@ try {
             const saved = await invokeJson('profile_save_now');
             if (!saved.ok) throw new Error(`No se pudo guardar el perfil de la prueba: ${JSON.stringify(saved)}`);
             const before = await invokeJson('profile_status');
-            if (before.profiles.length < 1) throw new Error(`El perfil guardado no aparece: ${JSON.stringify(before)}`);
+            if (before.profiles.filter((profile) => !profile.auto).length < 1) throw new Error(`El perfil guardado no aparece: ${JSON.stringify(before)}`);
             // Qué vio y qué quedó guardado en cada paso: si el aviso no sale,
             // el error lo dice (la casilla, el guardado automático, el backend).
             const missingToolsState = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
@@ -13014,12 +15395,21 @@ try {
             await expectProfileOffer(await toggleMissingTools());
             await captureScreenshot('ajustes-guardar-en-perfil');
             await clickWhenReady('[data-testid="profile-update-current"]');
+            // 21-12 (build firmada): guardar la parte «programas» espera hasta
+            // 30 s a la detección de fondo (`profile_update`). Con casi todo el
+            // catálogo instalado tarda más de 8 s: se espera el tope del backend.
             await waitUntil(async () => (await findAll('[data-testid="profile-update-offer"]')).length === 0,
-                8000, 'el aviso se cierra tras guardar en el perfil actual');
+                40000, 'el aviso se cierra tras guardar en el perfil actual');
             const after = await invokeJson('profile_status');
-            const latestBefore = before.profiles.reduce((a, b) => (b.modifiedMs > a.modifiedMs ? b : a));
-            const latestAfter = after.profiles.find((profile) => profile.path === latestBefore.path);
-            if (after.profiles.length !== before.profiles.length || !latestAfter || latestAfter.modifiedMs < latestBefore.modifiedMs) {
+            // El perfil automático (20-12) se reescribe o nace solo con cada
+            // cambio de ajustes: no cuenta. Solo se comparan los propios (en la
+            // build 11, 21-12, nació aquí y el recuento distinto tumbó la prueba
+            // aunque el perfil sí se reescribió).
+            const ownBefore = before.profiles.filter((profile) => !profile.auto);
+            const ownAfter = after.profiles.filter((profile) => !profile.auto);
+            const latestBefore = ownBefore.reduce((a, b) => (b.modifiedMs > a.modifiedMs ? b : a));
+            const latestAfter = ownAfter.find((profile) => profile.path === latestBefore.path);
+            if (ownAfter.length !== ownBefore.length || !latestAfter || latestAfter.modifiedMs < latestBefore.modifiedMs) {
                 throw new Error(`«Guardar en el perfil actual» no reescribió el perfil: ${JSON.stringify({ before, after })}`);
             }
             // Deshacer el cambio vuelve a ofrecerlo; «No volver a mostrar» lo apaga
@@ -13047,9 +15437,16 @@ try {
             if (!stepCount) throw new Error('La guía no se abrió sola, encima de un panel cerrado y con los avisos escondidos.');
             await clickWhenReady('[data-testid="first-steps-next"]');
             await findWhenReady('[data-testid="first-steps"][data-step="2"]', 5000);
+            let steps = 2;
+            // Una copia sin instalar que aún no lo ha preguntado ofrece antes
+            // qué activar en Windows (en una prueba solo se apunta en el registro).
+            if ((await findAll('[data-testid^="first-steps-windows-"]')).length > 0) {
+                await clickWhenReady('[data-testid="first-steps-next"]');
+                steps += 1;
+                await findWhenReady(`[data-testid="first-steps"][data-step="${steps}"]`, 5000);
+            }
             await findWhenReady('[data-testid="first-steps-highlight"]', 5000);
             await captureScreenshot('primeros-pasos-pestanas');
-            let steps = 2;
             while ((await findAll('[data-testid="first-steps-skip"]')).length > 0 && steps < 12) {
                 await clickWhenReady('[data-testid="first-steps-next"]');
                 steps += 1;
@@ -13215,26 +15612,59 @@ try {
         // admite la rueda, el mismo desplazamiento por script.
         const wheel = async (deltaY) => {
             const target = await findWhenReady(scrollCss);
+            const before = await scrollTop();
             try {
                 await request(`/session/${sessionId}/actions`, 'POST', {
-                    actions: [{ type: 'wheel', id: 'wheel', actions: [{ type: 'scroll', x: 0, y: 0, deltaX: 0, deltaY, duration: 120, origin: { [elementKey]: target } }] }],
+                    actions: [{ type: 'wheel', id: 'wheel', actions: [{ type: 'scroll', x: 0, y: 0, deltaX: 0, deltaY, duration: 0, origin: { [elementKey]: target } }] }],
                 });
             } catch {
                 await run(`document.querySelector(arguments[0]).scrollBy(0, arguments[1]); return true;`, [scrollCss, deltaY]);
             }
-            await new Promise((done) => setTimeout(done, 160));
+            // Hasta que para: tres fotogramas quieto y movido, salvo que ya
+            // estuviera en el tope. Un tiempo fijo cortaba o sobraba.
+            await run(`const [box, before, down] = [document.querySelector(arguments[0]), arguments[1], arguments[2] > 0];
+                return new Promise((done) => {
+                    const limit = performance.now() + 700;
+                    let last = NaN;
+                    let still = 0;
+                    const look = () => {
+                        const now = box.scrollTop;
+                        still = now === last ? still + 1 : 0;
+                        last = now;
+                        const atEnd = down ? now + box.clientHeight >= box.scrollHeight - 1 : now <= 0;
+                        if ((still >= 3 && (atEnd || Math.round(now) !== before)) || performance.now() > limit) done(true);
+                        else requestAnimationFrame(look);
+                    };
+                    requestAnimationFrame(look);
+                });`, [scrollCss, before, deltaY]);
         };
         const scrollTop = () => run('return Math.round(document.querySelector(arguments[0]).scrollTop);', [scrollCss]);
         // De arriba abajo y de vuelta, a pasos de media vista.
+        const jump = (part) => run('const box = document.querySelector(arguments[0]); box.scrollTop = (box.scrollHeight - box.clientHeight) * arguments[1]; return true;', [scrollCss, part]);
         const sweep = async (label) => {
             const step = await run('return Math.max(120, Math.round(document.querySelector(arguments[0]).clientHeight * 0.55));', [scrollCss]);
-            for (let index = 1; index <= 60; index += 1) {
+            if (!inDepth) {
+                // El pie va fuera del scroll (07-12): la rueda no lo mueve. Basta
+                // con la rueda en los dos sentidos, la mitad y los dos topes.
+                await wheel(step);
+                await check(`${label}: rueda abajo`);
+                await jump(0.5);
+                await check(`${label}: a la mitad`);
+                await jump(1);
+                await check(`${label}: al final`);
+                await wheel(-step);
+                await check(`${label}: rueda arriba`);
+                await jump(0);
+                await check(`${label}: arriba`);
+                return;
+            }
+            for (let index = 1; index <= 400; index += 1) {
                 const before = await scrollTop();
                 await wheel(step);
                 await check(`${label}: bajando ${index}`);
                 if ((await scrollTop()) === before) break;
             }
-            for (let index = 1; index <= 60; index += 1) {
+            for (let index = 1; index <= 400; index += 1) {
                 const before = await scrollTop();
                 await wheel(-step);
                 await check(`${label}: subiendo ${index}`);
@@ -13302,6 +15732,23 @@ try {
             await check('programas: Git casilla deshecha');
             return true;
         };
+        // Un ajuste que es una variable de usuario (27-12): llega al registro
+        // de Windows y «Deshacer» deja lo que hubiera.
+        const variableRoundTrip = async () => {
+            const row = '[data-testid="settings-program-cmd-DIRCMD"]';
+            if (process.platform !== 'win32' || (await findAll(`${row} select`)).length === 0) return false;
+            const stored = () => execFile('reg.exe', ['query', 'HKCU\\Environment', '/v', 'DIRCMD'], { windowsHide: true })
+                .then(({ stdout }) => stdout.match(/REG_\w+\s+(.*)/u)?.[1].trim() ?? '', () => '');
+            const before = await stored();
+            const next = before === '/W' ? '/OGN' : '/W';
+            await clickWhenReady(`${row} select option[value="${next}"]`);
+            await waitUntil(async () => (await stored()) === next, 20000, 'cmd: DIRCMD guardada en Windows');
+            await waitUntil(async () => (await run('return document.querySelector(arguments[0]).disabled === false;', ['[data-testid="settings-program-undo-cmd"]'])), 20000, 'cmd: se puede deshacer');
+            await clickWhenReady('[data-testid="settings-program-undo-cmd"]');
+            await waitUntil(async () => (await stored()) === before, 20000, 'cmd: DIRCMD deshecha');
+            await check('programas: cmd variable deshecha');
+            return true;
+        };
         // El alto del panel con su asa de abajo: más bajo y de vuelta.
         const dragPanel = async (deltaY, label) => {
             const grip = await findWhenReady('[role="dialog"] .grip-bottom');
@@ -13334,16 +15781,18 @@ try {
             await sweep('programas abiertos');
             const git = await gitColorsRoundTrip();
             const prune = await gitPruneRoundTrip();
+            const variable = await variableRoundTrip();
+            if (process.platform === 'win32' && !variable) throw new Error('Programas: cmd sin el ajuste DIRCMD');
             await dragPanel(-140, 'más bajo');
             await sweep('programas con el panel más bajo');
             await dragPanel(140, 'de vuelta');
             for (const id of [...ids].reverse()) await toggleProgram(id, 'cerrar');
             // Como un usuario: uno sí y otro no, de abajo arriba, y moverse.
-            const some = [...ids].reverse().filter((_, index) => index % 2 === 0);
+            const some = inDepth ? [...ids].reverse().filter((_, index) => index % 2 === 0) : [ids.at(-1), ids[0]];
             for (const id of some) await toggleProgram(id, 'abrir');
             await sweep('programas a medias');
             for (const id of some) await toggleProgram(id, 'cerrar');
-            return { programs: ids.length, git, prune };
+            return { programs: ids.length, git, prune, variable };
         };
         const results = [];
         const tabsSeen = new Set();
@@ -13393,8 +15842,7 @@ try {
     } else if (shellAssistOnly) {
         markPhase('sugerencias del historial en la línea de órdenes');
         await waitForBannerPanes(1, 60000);
-        await waitUntil(async () => (await attribute(await findWhenReady('.env-select'), 'disabled')) === null,
-            90000, 'inventario completo de entornos');
+        await waitForDetectedInventory();
         // PowerShell 7 trae PSReadLine con predicciones; Windows PowerShell 5.1
         // recibe el PSReadLine actual desde las herramientas del E2E y la
         // inicialización activa sus predicciones; cmd las recibe de Clink, que
@@ -13545,13 +15993,14 @@ try {
             else await sendTerminalKeys('\uE00C', cell, { enter: false, settle: true });
             results.push({ shell: shell.id, tool: shell.tool, ghost: { className: ghost.className, color: ghost.color, fontStyle: ghost.fontStyle } });
         }
+        if (process.platform === 'win32' && !shellAssistWslDistro) results.push({ shell: 'bash de WSL', skipped: 'ninguna distro de WSL sirve para ble.sh' });
         recordEvent('shell-assist', { passed: true, results });
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
         smokeReport.focusedScenario = 'shell-assist';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
-        process.stdout.write(`E2E sugerencias OK: ${results.filter((result) => !result.skipped).map((result) => result.shell).join(', ')} sugieren el historial atenuado tras lo escrito.\n`);
+        process.stdout.write(`E2E sugerencias OK: ${results.filter((result) => !result.skipped).map((result) => result.shell).join(', ')} sugieren el historial atenuado tras lo escrito.${results.filter((result) => result.skipped).map((result) => ` Sin probar: ${result.shell} (${result.skipped}).`).join('')}\n`);
     } else if (aiRealOnly) {
         // Las IA de terminal REALES instaladas en el equipo, sin cuenta: su
         // primera pantalla (elegir tema o método de acceso) ya es una interfaz
@@ -13876,6 +16325,10 @@ try {
             if (!rows.some((row) => row.trimEnd().endsWith('╮')) || !rows.some((row) => row.trimEnd().endsWith('╯'))) {
                 throw new Error(`${label}: la caja de la IA no se ve entera`);
             }
+            // Restos de una caja anterior debajo de la buena (build 29).
+            const boxes = () => rows.filter((row) => /[╭╰]/u.test(row)).length;
+            await waitUntil(async () => { rows = await rowsText(); return boxes() === 2; }, 10000, `${label}: una sola caja`)
+                .catch(() => { throw new Error(`${label}: quedan restos de otra caja: ${JSON.stringify(rows.map((row) => row.trimEnd().slice(0, 60)))}`); });
             return { cols: last.cols, displayCols: state.displayCols };
         };
         // Parpadeo: la IA redibuja unas 20 veces por segundo; ninguna muestra
@@ -13915,6 +16368,18 @@ try {
             await waitUntil(async () => (await paneState()).fullScreenApp === 'false', 15000, `${label}: la shell recupera su modo`);
         };
         const results = {};
+        // El fondo que se ve: la IA lo cambia (como Crush) y, al volver a la
+        // shell, tiene que ser otra vez el del tema (26-12).
+        const background = () => request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: 'const element = arguments[0].querySelector(".xterm-scrollable-element"); return element ? getComputedStyle(element).backgroundColor : "";',
+            args: [{ [elementKey]: cell }],
+        });
+        const themeBackground = await background();
+        const assertThemeBackground = async (label) => {
+            let shown = '';
+            await waitUntil(async () => (shown = await background()) === themeBackground, 10000, `${label}: vuelve el fondo del tema`)
+                .catch(() => { throw new Error(`${label}: el fondo quedó en ${shown} y el del tema es ${themeBackground}`); });
+        };
         // A. La pestaña entera es la IA (`ai:amp`). La detección de las IA
         // puede llegar después del resto del inventario (equipo cargado).
         await waitUntil(async () => {
@@ -13931,6 +16396,10 @@ try {
         await assertNoBlankFrames('IA en su pestaña');
         results.aiTab.replyMs = await assertReply('IA en su pestaña', 'hola wterminal');
         await captureScreenshot('ia-tui-pestana');
+        const aiBackground = await background();
+        if (!themeBackground || aiBackground === themeBackground) {
+            throw new Error(`La IA simulada no cambió el fondo (${aiBackground}): la prueba de los colores no probaría nada`);
+        }
         // La ventana de las pruebas mide 800×600: se estrecha y luego se
         // devuelve a su tamaño.
         await resizeWindow(620, 560, { waitForBanner: false });
@@ -13949,6 +16418,7 @@ try {
         await switchToEnvironment('cmd');
         await waitShellMode('cmd');
         await waitUntil(async () => (await rowsText()).some((row) => />\s*$/u.test(row.trimEnd())), 30000, 'prompt de cmd');
+        await assertThemeBackground('al cambiar de la IA a cmd');
         for (const [key, command, mode, label] of [
             ['shellAlternate', 'fakevim', 'alternate-screen', 'desde cmd, un programa en pantalla alternativa'],
             ['shellAiAlternate', 'amp', 'ai-command', 'desde cmd, una IA en pantalla alternativa (amp)'],
@@ -13965,6 +16435,7 @@ try {
             await captureScreenshot(`ia-tui-${key}`);
             await typeIntoTui('/exit\n');
             await waitShellMode(label);
+            await assertThemeBackground(label);
             const marker = `E2E_TUI_${key.toUpperCase()}_OK`;
             await sendTerminalLine(`echo ${marker}`);
             // Como una persona lo vería: el prompt y la orden en la misma
@@ -14204,6 +16675,26 @@ try {
         if (!Array.isArray(answerModels) || !answerModels.includes('wt-modelo-e2e')) {
             throw new Error(`La respuesta no dice qué modelo contestó: ${JSON.stringify(answerModels)}`);
         }
+        // Los mensajes se leen (28-12, Romen): el contraste de verdad de cada
+        // texto con lo que tiene detrás; y la barra de abajo cabe aunque la
+        // casilla del contexto tenga que abreviarse.
+        const legible = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+                // Lo que se ve de verdad: cada fondo encima del de detrás, y la letra encima de todos.
+                const seen = (colors) => { canvas.clearRect(0, 0, 1, 1); for (const color of colors) { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); } return [...canvas.getImageData(0, 0, 1, 1).data]; };
+                const light = ([r, g, b]) => [r, g, b].map((v) => v / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+                const grounds = (node) => { const list = ['#000000']; for (let at = node; at; at = at.parentElement) list.splice(1, 0, getComputedStyle(at).backgroundColor); return list; };
+                const log = document.querySelector('[data-testid="agent-chat-messages"]');
+                const ratio = (selector) => { const node = log.querySelector(selector); const back = grounds(node); const [a, b] = [light(seen([...back, getComputedStyle(node).color])), light(seen(back))].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05); };
+                const bar = document.querySelector('[data-testid="agent-chat-context"]').closest('.footer-bar');
+                return { question: ratio('.question'), answer: ratio('.answer'), meta: ratio('.meta .elapsed'), action: ratio('.actions button'), code: ratio('.code pre'), cut: bar.scrollWidth - bar.clientWidth };`,
+            args: [],
+        });
+        if (Math.min(legible.question, legible.answer, legible.code) < 7 || Math.min(legible.meta, legible.action) < 5.5 || legible.cut > 1) {
+            throw new Error(`El chat no se lee bien o su barra se corta: ${JSON.stringify(legible)}`);
+        }
+        const chatCapture = await captureScreenshot('chat-legible');
+        console.log(`Chat legible: ${JSON.stringify(legible)} ${chatCapture ?? ''}`);
         // Memoria: la segunda pregunta lleva la conversación de antes (la
         // primera pregunta solo puede llegar por ahí; el rótulo depende del idioma).
         const second = await askChat('segunda pregunta WT_MEMORIA', 2, 'segunda respuesta del agente simulado');
@@ -14832,6 +17323,997 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write(`E2E enlaces OK: Ctrl+clic con confirmación, OSC 8 (paso por ConPTY=${results.osc8.passthrough}), file:// sin ejecutar, rechazos del backend y desactivación; ${results.opened.length} aperturas simuladas.\n`);
+    } else if (process.env.E2E_STYLE_PARTS_ONLY === '1') {
+        markPhase('estilos: los colores de cada parte, en la ventana de verdad');
+        await waitForBannerPanes(1, 60000);
+        const { run, prefs, settings, closePanel } = await themeHelpers();
+        await settings();
+        await findWhenReady('[data-testid="style-part-piece"]');
+        // Cada color que ofrece cada pieza de cada parte: se elige y se guarda.
+        const offered = await run(`return (async () => {
+            const change = (node, value) => { node.value = value; node.dispatchEvent(new Event('change', { bubbles: true })); };
+            const settle = () => new Promise((done) => setTimeout(done, 0));
+            const wanted = {}; let empty = [];
+            for (const view of [...document.querySelectorAll('[data-testid^="skin-view-"]')]) {
+                view.click(); await settle();
+                const select = document.querySelector('[data-testid="style-part-piece"]');
+                for (const part of [...select.options].map((option) => option.value)) {
+                    change(select, part); await settle();
+                    const fields = [...document.querySelectorAll('[data-testid="style-part"] select[data-testid^="style-part-"]')];
+                    if (!fields.length) empty.push(part);
+                    for (const field of fields) { const key = field.dataset.testid.slice('style-part-'.length); (wanted[part] ??= {})[key] = 'uiDangerColor'; change(field, 'uiDangerColor'); }
+                    await settle();
+                }
+            }
+            return { wanted, empty };
+        })();`);
+        const total = Object.values(offered.wanted).reduce((sum, colors) => sum + Object.keys(colors).length, 0);
+        if (offered.empty.length > 0 || Object.keys(offered.wanted).length < 40) throw new Error(`Piezas sin ningún color que elegir o muy pocas: ${JSON.stringify(offered)}`);
+        const sorted = (value) => JSON.stringify(value, (_, item) => (item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort()) : item));
+        await waitUntil(async () => sorted((await prefs()).themeParts) === sorted(offered.wanted), 15000, 'se guarda cada color')
+            .catch(async () => { const saved = (await prefs()).themeParts; throw new Error(`No se guardaron: ${Object.entries(offered.wanted).filter(([part, colors]) => sorted(saved[part]) !== sorted(colors)).map(([part]) => part)}`); });
+        await captureScreenshot('estilo-todas-las-piezas');
+        // «Quitar los de todas las piezas» las deja como estaban.
+        const looks = () => run(`const of = (part) => { const node = document.querySelector('[data-part="' + part + '"]:not([data-skin-preview] *)'); const { backgroundColor, color, borderTopColor } = getComputedStyle(node); return [backgroundColor, color, borderTopColor]; };
+            return { toolbar: of('toolbar'), tabs: of('tabs'), tab: of('tab'), panel: of('panel') };`);
+        const reddened = await looks();
+        await clickInView(await findWhenReady('[data-testid="style-part-clear"]'));
+        await waitForPreference('themeParts', {});
+        const plain = await looks();
+        const same = Object.keys(plain).filter((part) => JSON.stringify(plain[part]) === JSON.stringify(reddened[part]));
+        if (same.length > 0) throw new Error(`Los colores de estas partes no cambiaron la ventana: ${same}`);
+
+        // Un color fijo en la barra, y la terminal de una sola clase.
+        const pick = async (view, part) => {
+            await clickInView(await findWhenReady(`[data-testid="skin-view-${view}"]`));
+            await run('const node = document.querySelector(\'[data-testid="style-part-piece"]\'); node.value = arguments[0]; node.dispatchEvent(new Event("change", { bubbles: true })); return true;', [part]);
+            await findWhenReady(`[data-testid="style-part"][data-part-id="${part}"]`);
+        };
+        const paint = (testid, value) => run('const node = document.querySelector(\'[data-testid="\' + arguments[0] + \'"]\'); node.value = arguments[1]; for (const type of ["input", "change"]) node.dispatchEvent(new Event(type, { bubbles: true })); return true;', [testid, value]);
+        await pick('toolbar', 'toolbar');
+        await run('const node = document.querySelector(\'[data-testid="style-part-background"]\'); node.value = "own"; node.dispatchEvent(new Event("change", { bubbles: true })); return true;');
+        await findWhenReady('[data-testid="style-part-background-own"]');
+        await paint('style-part-background-own', '#123a5c');
+        await waitUntil(async () => (await looks()).toolbar[0] === 'rgb(18, 58, 92)', 5000, 'la barra se pinta del color elegido');
+        // Lo que se ve detrás de las letras: el primer fondo opaco desde la rejilla.
+        const terminalBack = () => run(`let node = [...document.querySelectorAll('.xterm-screen')].find((each) => each.offsetParent);
+            while (/, 0\\)$|transparent/u.test(getComputedStyle(node).backgroundColor)) node = node.parentElement;
+            return getComputedStyle(node).backgroundColor;`);
+        const plainBack = await terminalBack();
+        await pick('cmd', 'terminal@cmd');
+        await paint('style-cmd-color-terminalBackground', '#2a1030');
+        await waitForPreference('themeShells', { cmd: { colors: { terminalBackground: '#2a1030' } } });
+        await waitUntil(async () => (await terminalBack()) === 'rgb(42, 16, 48)', 5000, 'la terminal de cmd se pinta de su color');
+        await captureScreenshot('estilo-barra-y-cmd');
+        await closePanel();
+        await switchToEnvironment('powershell');
+        await waitUntil(async () => (await terminalBack()) === plainBack, 10000, 'la de PowerShell sigue como las demás');
+        await switchToEnvironment('cmd');
+        await waitUntil(async () => (await terminalBack()) === 'rgb(42, 16, 48)', 10000, 'y la de cmd, con lo suyo');
+
+        // Guardado como estilo propio: otro estilo lo quita y él lo trae.
+        await settings();
+        const mine = await prefs();
+        await run('document.querySelector(\'[data-testid="settings-custom-theme-name"]\').scrollIntoView({ block: "center" }); return true;');
+        const name = await findWhenReady('[data-testid="settings-custom-theme-name"]');
+        await request(`/session/${sessionId}/element/${name}/value`, 'POST', { text: 'Por piezas' });
+        await clickInView(await findWhenReady('[data-testid="settings-custom-theme-save"]'));
+        await findWhenReady('[data-testid="settings-custom-theme"] input');
+        const own = await run('return document.querySelector(\'[data-testid="settings-custom-theme"] input\').value;');
+        const choose = async (id) => { await run('document.querySelector(\'input[name="theme"][value="\' + arguments[0] + \'"]\').click(); return true;', [id]); await waitForPreference('themeId', id); };
+        await choose('ocean');
+        await waitForPreference('themeParts', {});
+        await waitForPreference('themeShells', {});
+        await choose(own);
+        await waitForPreference('themeParts', mine.themeParts);
+        await waitForPreference('themeShells', mine.themeShells);
+        await captureScreenshot('estilo-propio-por-piezas');
+        await clickInView(await findWhenReady('[data-testid="settings-custom-theme-delete"]'));
+        await waitUntil(async () => (await findAll('[data-testid="settings-custom-theme"]')).length === 0, 15000, 'estilo propio borrado');
+        await closePanel();
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'style-parts';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E colores de cada parte OK: ${Object.keys(offered.wanted).length} piezas y ${total} colores guardados y puestos, una clase de terminal y un estilo propio que los trae (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (installQueueOnly) {
+        markPhase('cola de instalación: orden, teclas, fallos, cierres y seguir otro día');
+        const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const dataDir = join(process.env.LTERMINAL_E2E_APP_DATA_DIR, 'wterminal');
+        const pending = async () => JSON.parse(await readFile(join(dataDir, 'perfil-programas-pendientes.json'), 'utf8').catch(() => '{"ids":[]}')).ids;
+        const calls = async () => (await readFile(join(fakeWingetDirectory, 'llamadas.txt'), 'utf8').catch(() => '')).split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+        const finish = (pkg, code) => writeFile(join(fakeWingetDirectory, `${pkg}.codigo`), `${code}\r\n`);
+        const notice = () => run(`const box = document.querySelector('[data-testid="install-queue-notice"] [data-testid="install-queue"]');
+            return box && { state: box.dataset.state, text: box.textContent.replace(/\\s+/gu, ' ').trim(), failed: [...box.querySelectorAll('[data-testid="install-queue-failed"] li')].map((item) => item.textContent) };`);
+        const until = (what, check, timeout = 60000) => waitUntil(check, timeout, what).catch(async () => {
+            await captureScreenshot('cola-fallo');
+            throw new Error(`${what}: ${JSON.stringify({ calls: await calls(), pending: await pending(), notice: await notice() })}`);
+        });
+        const activeTab = () => run('return document.querySelector(".tab.active")?.dataset.tabId;');
+        const press = async (button) => clickWhenReady(`[data-testid="install-queue-notice"] [data-testid="install-queue-${button}"]`);
+        const [first, second, third, fourth] = QUEUE_PROGRAMS;
+        const started = (program, times = 1) => until(`${program[1]} se está instalando`, async () => (await calls()).filter((pkg) => pkg === program[1]).length === times);
+
+        // Empieza sola, lo dice, y no quita de delante la terminal del usuario.
+        await started(first);
+        const queueStartMs = Date.now() - smokeStartedAt;
+        await waitForBannerPanes(1, 60000);
+        const mine = await activeTab();
+        const shown = await notice();
+        if (shown?.state !== 'running' || !/^Instalando GNU Octave \(2 de 5\)/u.test(shown.text)) throw new Error(`El aviso no dice por dónde va la cola: ${JSON.stringify(shown)}`);
+        if ((await pending()).includes(QUEUE_READY)) throw new Error('Lo que ya estaba instalado sigue en la cola');
+        await captureScreenshot('cola-instalando');
+        const queueTab = (await openTabIds()).find((tab) => tab !== mine);
+        if (!queueTab || (await tabTextOf(mine)).includes('WTERMINAL_FAKE_WINGET')) throw new Error('La cola no corre en su propia pestaña');
+        if (!(await tabTextOf(queueTab)).includes(`WTERMINAL_FAKE_WINGET ${first[1]}`)) throw new Error('En la pestaña de la cola no se ve lo que instala');
+
+        // Se puede trabajar en la otra; en la suya, lo que se teclee no llega.
+        await sendTerminalLine('echo VIVO_%RANDOM%_FIN');
+        await until('la terminal del usuario contesta mientras se instala', async () => /VIVO_\d+_FIN|VIVO_%RANDOM%_FIN\s+VIVO/u.test(await tabTextOf(mine)));
+        await press('show');
+        await until('«Ver la pestaña» la enseña', async () => (await activeTab()) === queueTab);
+        await sendTerminalKeys('echo INTRUSO', null, { enter: true });
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+        await captureScreenshot('cola-su-pestana');
+
+        // Otra ventana abierta a la vez no instala lo mismo.
+        await execFile(application, [], { timeout: 90000, env: { ...process.env, LTERMINAL_E2E_WEBDRIVER: '0', LTERMINAL_SMOKE_AUTO_EXIT: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '', WEBVIEW2_USER_DATA_FOLDER: await temporaryFolder('wterminal-cola-'), WTERMINAL_PIPE: `wterminal-cola-${process.pid}` } });
+        if ((await calls()).length !== 1) throw new Error(`Una segunda ventana también instaló: ${await calls()}`);
+
+        // De uno en uno: el segundo espera al primero, y un fallo no para la cola.
+        await finish(first[1], 0);
+        await started(second);
+        await finish(second[1], 1);
+        await started(third);
+        if ((await calls()).join() !== [first, second, third].map(([, pkg]) => pkg).join()) throw new Error(`Orden de la cola: ${await calls()}`);
+        // La pestaña se llama por lo que corre, no por el guion que lo envuelve.
+        await until('la pestaña de la cola dice lo que corre', async () => (await run('return document.querySelector(`.tab[data-tab-id="${arguments[0]}"]`).textContent;', [queueTab])).includes('winget'));
+        // «Saltar este» corta el que está y sigue: un `.cmd` se queda preguntando
+        // si terminar el trabajo por lotes, como los de npm o pip.
+        await press('skip');
+        await started(fourth);
+        if ((await findAll('[data-testid="agent-chat-advice"], [data-testid="command-done-notice"]')).length) throw new Error('Un programa de la cola saca avisos aparte del suyo');
+        await until('queda apuntado solo lo que falta', async () => (await pending()).join() === fourth[0]);
+
+        // Cerrar la ventana a medias pregunta; «Seguir instalando» sigue.
+        await run('return window.__TAURI_INTERNALS__.invoke("plugin:window|close", { label: "main" }).then(() => true, (error) => String(error));');
+        await findWhenReady('[data-testid="install-queue-close-ask"]');
+        await captureScreenshot('cola-cerrar-pregunta');
+        await press('stay');
+        await until('sigue instalando', async () => (await notice())?.state === 'running');
+
+        // Si se cierra de todas formas, al volver a abrir sigue por ahí; también
+        // sin las marcas de las órdenes, que son las que dicen que acabó.
+        await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, terminalCommandMarks: false } });
+        await waitForPreference('terminalCommandMarks', false);
+        await request(`/session/${sessionId}`, 'DELETE');
+        await waitUntil(async () => (await applicationProcessIds()).filter((pid) => !preExistingApplicationPids.has(pid)).length === 0, 20000, 'WTerminal se cierra').catch(() => stopApplicationProcessTree());
+        sessionId = (await createWebDriverSession(tauriOptions)).sessionId;
+        await findWhenReady('.toolbar');
+        await started(fourth, 2);
+        await captureScreenshot('cola-sigue-al-volver');
+
+        // Cerrar su pestaña no pierde lo que falta: se dice y se reintenta.
+        const resumedTab = (await openTabIds()).at(-1);
+        await clickWhenReady(`.tab[data-tab-id="${resumedTab}"] .tab-close`);
+        // Está instalando: pregunta antes, con la orden entera a la vista.
+        const detail = await findWhenReady('[data-testid="confirm-detail"]');
+        if (!await run('return arguments[0].scrollWidth <= arguments[0].clientWidth;', [{ [elementKey]: detail }])) throw new Error('La pregunta de cerrar no enseña la orden entera');
+        await captureScreenshot('cola-cerrar-pestana-pregunta');
+        await clickWhenReady('[data-testid="confirm-yes"]');
+        await until('cerrar la pestaña se cuenta', async () => (await notice())?.failed.length === 1);
+        if ((await pending()).join() !== fourth[0]) throw new Error('Al cerrar la pestaña se olvidó lo que faltaba');
+        await captureScreenshot('cola-pestana-cerrada');
+        await press('retry');
+        await started(fourth, 3);
+        await finish(fourth[1], 0);
+        await until('la cola acaba', async () => (await notice())?.state === 'done');
+        await captureScreenshot('cola-acabada');
+        // Su pestaña vuelve a ser una terminal como las demás.
+        await run('document.querySelector(`.tab[data-tab-id="${arguments[0]}"]`).click(); return true;', [(await openTabIds()).at(-1)]);
+        await sendTerminalLine('echo LIBRE_OK');
+        await until('en su pestaña ya se puede escribir', async () => (await tabTextOf(await activeTab())).split('LIBRE_OK').length > 2);
+        if ((await tabTextOf(await activeTab())).includes('INTRUSO')) throw new Error('Lo tecleado durante la instalación salió después');
+        await press('dismiss');
+        await until('el aviso se cierra y no queda nada pendiente', async () => (await notice()) === null && (await pending()).length === 0);
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'install-queue';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E cola de instalación OK: el primero a los ${queueStartMs} ms de abrir; orden, teclas, segunda ventana, fallo, saltar, cerrar y seguir (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_KEEP_WORK_ONLY === '1') {
+        markPhase('pegar varias líneas, cerrar con órdenes en marcha y recuperar las pestañas');
+        await waitForBannerPanes(1, 60000);
+        const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const activeTab = () => run('return document.querySelector(".tab.active")?.dataset.tabId;');
+        const text = async () => tabTextOf(await activeTab());
+        const saveSettings = async (patch) => invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, ...patch } });
+        const question = () => run(`const box = document.querySelector('[data-testid="confirm-dialog"]');
+            return box && { id: box.dataset.question, text: box.querySelector('#confirm-text').textContent, detail: box.querySelector('pre')?.textContent ?? '' };`);
+        const noQuestion = async (label) => { await new Promise((later) => setTimeout(later, 700)); if (await question()) { await captureScreenshot('pregunta-de-mas'); throw new Error(`${label}: preguntó sin motivo: ${JSON.stringify(await question())}`); } };
+        const answer = async (button) => { await clickWhenReady(`[data-testid="confirm-${button}"]`); await waitUntil(async () => (await question()) === null, 5000, 'la pregunta se cierra'); };
+        const focused = () => run('return Boolean(document.activeElement?.closest(".xterm"));');
+        const copy = (value) => run('return window.__TAURI_INTERNALS__.invoke("plugin:clipboard-manager|write_text", { text: arguments[0] }).then(() => true);', [value]);
+        const menuPaste = async () => {
+            await run(`const node = [...document.querySelectorAll('.xterm-screen')].find((each) => each.offsetParent); const box = node.getBoundingClientRect();
+                node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 60, button: 2 })); return true;`);
+            await clickWhenReady('[data-testid="terminal-menu-paste"]');
+        };
+        const nativePaste = (value) => run(`const data = new DataTransfer(); data.setData('text/plain', arguments[0]);
+            [...document.querySelectorAll('.xterm-helper-textarea')].find((each) => each.closest('.cell:not(.hidden)')).dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); return true;`, [value]);
+        const ways = { atajo: async (value) => { await copy(value); await pressShortcut('Ctrl+Shift+V'); }, menú: async (value) => { await copy(value); await menuPaste(); }, navegador: nativePaste };
+        const count = async (what) => (await text()).split(what).length - 1;
+        let mark = 0;
+
+        // cmd ejecuta cada línea al llegar: se pregunta por cualquier vía.
+        for (const [way, paste] of Object.entries(ways)) {
+            mark += 1;
+            const [one, two] = [`PEGA_A${mark}`, `PEGA_B${mark}`];
+            await paste(`echo ${one}\r\necho ${two}\r\n`);
+            await waitUntil(async () => (await question())?.id === 'paste', 8000, `cmd pregunta al pegar por ${way}`);
+            const asked = await question();
+            if (asked.detail !== `echo ${one}\necho ${two}` || !/ejecutar cada línea/u.test(asked.text)) throw new Error(`La pregunta no dice qué se pega: ${JSON.stringify(asked)}`);
+            if (way === 'atajo') await captureScreenshot('pegar-pregunta');
+            await answer('no');
+            if (!await focused()) throw new Error('Al cancelar, el foco no vuelve a la terminal');
+            if (await count(one)) throw new Error(`Se pegó algo sin confirmar por ${way}`);
+            await paste(`echo ${one}\r\necho ${two}\r\n`);
+            await answer('yes');
+            await waitUntil(async () => await count(two) >= 2, 10000, `se pega al confirmar por ${way}`);
+        }
+        // Escape cancela; una línea, con o sin salto final, se pega sin más.
+        await ways.navegador('echo NO_1\necho NO_2');
+        await findWhenReady('[data-testid="confirm-dialog"]');
+        await pressTerminalKey('\uE00C');
+        await waitUntil(async () => (await question()) === null, 5000, 'Escape cierra la pregunta');
+        await ways.navegador('echo UNA_SOLA\r\n');
+        await noQuestion('Una línea');
+        await waitUntil(async () => await count('UNA_SOLA') >= 2, 10000, 'una línea se pega y su salto la ejecuta');
+        if (await count('NO_1')) throw new Error('Escape pegó el texto');
+        // «No volver a preguntar» lo apaga en Ajustes y queda en Avisos.
+        await ways.navegador('echo NUNCA_1\necho NUNCA_2\n');
+        await clickWhenReady('[data-testid="confirm-never"]');
+        await answer('yes');
+        await waitForPreference('pasteWarning', false);
+        await ways.navegador('echo YA_NO_1\necho YA_NO_2\n');
+        await noQuestion('Con el aviso apagado');
+        await waitUntil(async () => await count('YA_NO_2') >= 2, 10000, 'se pega sin preguntar');
+        await saveSettings({ pasteWarning: true });
+        await waitForPreference('pasteWarning', true);
+
+        // bash retiene lo pegado: lo dice, no ejecuta nada y tiene su casilla.
+        if ((await findAll('.env-menu')).length === 0) await clickWhenReady('.env-select');
+        const bash = (await findAll('.env-menu [data-environment-id="gitbash"]')).length > 0;
+        if (!bash) await clickWhenReady('.env-backdrop');
+        if (bash) {
+            await switchToEnvironment('gitbash');
+            await waitUntil(async () => /\$\s*$/u.test((await text()).trimEnd()), 45000, 'prompt de Git Bash');
+            await ways.atajo('echo JUNTAS_1\necho JUNTAS_2\n');
+            await waitUntil(async () => (await question())?.id === 'paste', 8000, 'bash también pregunta');
+            if (!/hasta que pulses Intro/u.test((await question()).text)) throw new Error('No dice que bash espera al Intro');
+            await answer('yes');
+            await new Promise((later) => setTimeout(later, 1200));
+            if (await count('JUNTAS_2') !== 1) throw new Error('bash ejecutó lo pegado sin Intro');
+            await captureScreenshot('pegar-bash-espera');
+            await pressTerminalKey('\uE007');
+            await waitUntil(async () => await count('JUNTAS_2') >= 2 && /\$\s*$/u.test((await text()).trimEnd()), 10000, 'con Intro se ejecutan');
+            await saveSettings({ pasteWarningHeld: false });
+            await waitForPreference('pasteWarningHeld', false);
+            await ways.navegador('echo SIN_1\necho SIN_2');
+            await noQuestion('Con su casilla apagada');
+            await waitUntil(async () => await count('SIN_2') === 1, 10000, 'se pega sin preguntar');
+            await pressTerminalKey('\uE007');
+            await saveSettings({ pasteWarningHeld: true });
+            await switchToEnvironment('cmd');
+        } else recordEvent('environment-probe-skipped', { id: 'gitbash', kind: 'skip', reason: 'Git Bash no está instalado (pegado que espera al Intro)' });
+        await waitUntil(async () => />\s*$/u.test((await text()).trimEnd()), 45000, 'prompt de cmd');
+
+        // Cerrar: en el prompt se cierra sin más; con una orden en marcha, pregunta.
+        const first = await activeTab();
+        const newTab = async () => {
+            const before = await openTabIds();
+            await clickWhenReady('.tab-new');
+            let id;
+            await waitUntil(async () => Boolean(id = (await openTabIds()).find((each) => !before.includes(each))), 20000, 'pestaña nueva');
+            await waitUntil(async () => />\s*$/u.test((await tabTextOf(id)).trimEnd()), 60000, 'prompt de la pestaña nueva');
+            return id;
+        };
+        const closeTab = (id) => clickWhenReady(`.tab[data-tab-id="${id}"] .tab-close`);
+        const gone = (id) => waitUntil(async () => !(await openTabIds()).includes(id), 15000, 'la pestaña se cierra');
+        const folder = await temporaryFolder('wterminal-e2e-carpeta con espacios-');
+        const quiet = await newTab();
+        await sendTerminalLine(`cd /d "${folder}"`);
+        await waitUntil(async () => (await text()).trimEnd().endsWith(`${basename(folder)}>`), 15000, 'la pestaña está en su carpeta');
+        await closeTab(quiet);
+        await noQuestion('Cerrar en el prompt');
+        await gone(quiet);
+        // Ctrl+Shift+Z la devuelve en su carpeta.
+        const reopen = async () => {
+            const before = await openTabIds();
+            await pressShortcut('Ctrl+Shift+Z');
+            let id;
+            await waitUntil(async () => Boolean(id = (await openTabIds()).find((each) => !before.includes(each))), 20000, 'Ctrl+Shift+Z abre la última cerrada');
+            await waitUntil(async () => (await tabTextOf(id)).trimEnd().endsWith(`${basename(folder)}>`), 60000, 'vuelve en su carpeta');
+            return id;
+        };
+        const back = await reopen();
+        await sendTerminalLine('ping -n 60 127.0.0.1');
+        await waitUntil(async () => /127\.0\.0\.1/u.test(await text()), 10000, 'la orden está en marcha');
+        await closeTab(back);
+        await waitUntil(async () => (await question())?.id === 'close-tab', 8000, 'cerrar con una orden en marcha pregunta');
+        if (!(await question()).detail.includes('ping -n 60 127.0.0.1')) throw new Error(`No dice qué se corta: ${JSON.stringify(await question())}`);
+        await captureScreenshot('cerrar-pestana-pregunta');
+        await answer('no');
+        if (!(await openTabIds()).includes(back)) throw new Error('Cancelar cerró la pestaña');
+        await closeTab(back);
+        await answer('yes');
+        await gone(back);
+        const kept = await reopen();
+        if ((await tabTextOf(kept)).includes('ping')) throw new Error('Volver a abrir la pestaña repitió su orden');
+
+        // La ventana: pregunta por todo lo que corre y, al cancelar, sigue.
+        const closeWindow = () => run('return window.__TAURI_INTERNALS__.invoke("plugin:window|close", { label: "main" }).then(() => true, (error) => String(error));');
+        await sendTerminalLine('ping -n 90 127.0.0.1');
+        await new Promise((later) => setTimeout(later, 1500));
+        await closeWindow();
+        await waitUntil(async () => (await question())?.id === 'close-window', 8000, 'cerrar la ventana con algo en marcha pregunta');
+        await captureScreenshot('cerrar-ventana-pregunta');
+        await answer('no');
+        await closeWindow();
+        await waitUntil(async () => (await question())?.id === 'close-window', 8000, 'y vuelve a preguntar la próxima vez');
+        await answer('no');
+        await run('document.querySelector(\'.cell:not(.hidden) .xterm-helper-textarea\')?.focus(); return true;');
+        await request(`/session/${sessionId}/actions`, 'POST', { actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value: '\uE009' }, { type: 'keyDown', value: 'c' }, { type: 'keyUp', value: 'c' }, { type: 'keyUp', value: '\uE009' }] }] });
+        await waitUntil(async () => (await text()).trimEnd().endsWith(`${basename(folder)}>`), 15000, 'Ctrl+C devuelve el prompt');
+
+        // Recuperar: nombre, color, orden, carpeta, activa y división.
+        const rename = async (id, name) => {
+            await run('document.querySelector(`.tab[data-tab-id="${arguments[0]}"]`).dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })); return true;', [id]);
+            const input = await findWhenReady('[data-testid="tab-rename"]');
+            await run('arguments[0].select(); return true;', [{ [elementKey]: input }]);
+            await request(`/session/${sessionId}/element/${input}/value`, 'POST', { text: `${name}\uE007` });
+            await waitUntil(async () => (await run('return document.querySelector(`.tab[data-tab-id="${arguments[0]}"]`).textContent;', [id])).includes(name), 5000, `la pestaña se llama ${name}`);
+        };
+        await rename(kept, 'Con carpeta');
+        await rename(first, 'La primera');
+        await run('document.querySelector(`.tab[data-tab-id="${arguments[0]}"]`).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 20, button: 2 })); return true;', [kept]);
+        await clickWhenReady('[data-testid="tab-menu-color-green"]');
+        await run('document.querySelector(`.tab[data-tab-id="${arguments[0]}"]`).click(); return true;', [kept]);
+        await sendTerminalLine(':panes 2');
+        const shape = () => run(`return { tabs: [...document.querySelectorAll('.tab[data-tab-id]')].map((tab) => ({ name: tab.querySelector('.tab-label').textContent.trim(), color: tab.dataset.tabColor ?? '', active: tab.classList.contains('active') })), panes: document.querySelectorAll('.cell:not(.hidden)').length };`);
+        await waitUntil(async () => (await shape()).panes === 2, 10000, ':panes 2');
+        const wanted = await shape();
+        await captureScreenshot('pestanas-antes-de-cerrar');
+        const savedFile = join(process.env.LTERMINAL_E2E_APP_DATA_DIR, 'wterminal', 'pestanas.json');
+        await waitUntil(async () => (await readFile(savedFile, 'utf8').catch(() => '')).includes('La primera'), 10000, 'las pestañas se guardan');
+        const restart = async () => {
+            await request(`/session/${sessionId}`, 'DELETE');
+            await waitUntil(async () => (await applicationProcessIds()).filter((pid) => !preExistingApplicationPids.has(pid)).length === 0, 20000, 'WTerminal se cierra').catch(() => stopApplicationProcessTree());
+            sessionId = (await createWebDriverSession(tauriOptions)).sessionId;
+            await findWhenReady('.toolbar');
+            await waitForBannerPanes(1, 60000).catch(() => {});
+        };
+        await restart();
+        await waitUntil(async () => JSON.stringify(await shape()) === JSON.stringify(wanted), 45000, 'las pestañas vuelven como estaban').catch(async () => {
+            await captureScreenshot('pestanas-no-vuelven');
+            throw new Error(`Las pestañas no volvieron como estaban: ${JSON.stringify(await shape())} en vez de ${JSON.stringify(wanted)}`);
+        });
+        await waitUntil(async () => (await text()).trimEnd().endsWith(`${basename(folder)}>`), 45000, 'y la activa en su carpeta');
+        for (const id of await openTabIds()) if ((await tabTextOf(id)).includes('ping -n')) throw new Error('Al recuperar se repitió una orden');
+        await captureScreenshot('pestanas-recuperadas');
+
+        // Apagado, se olvidan y se abre una como siempre.
+        await saveSettings({ restoreTabs: false });
+        await waitForPreference('restoreTabs', false);
+        await waitUntil(async () => !existsSync(savedFile), 10000, 'apagarlo borra lo guardado');
+        await restart();
+        await waitUntil(async () => (await openTabIds()).length === 1, 20000, 'se abre una sola pestaña');
+        await new Promise((later) => setTimeout(later, 2500));
+        if ((await openTabIds()).length !== 1) throw new Error('Con el ajuste apagado volvieron las pestañas');
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'keep-work';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E pegar, cerrar y recuperar OK (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_ACCESSIBILITY_ONLY === '1') {
+        markPhase('accesibilidad: contraste mínimo, lector de pantalla y temas de contraste de Windows');
+        await waitForBannerPanes(1, 60000);
+        const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const saveSettings = async (patch) => { await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, ...patch } }); for (const [key, value] of Object.entries(patch)) await waitForPreference(key, value); };
+        // Contraste de verdad: el color calculado de la letra contra su fondo.
+        const ratios = () => run(`const rgb = (color) => color.match(/[\\d.]+/g).slice(0, 3).map(Number);
+            const light = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+            const under = light(rgb(getComputedStyle(document.querySelector('.xterm-scrollable-element, .xterm-viewport')).backgroundColor));
+            return Object.fromEntries([...document.querySelectorAll('.cell:not(.hidden) .xterm-rows span')].filter((node) => /^CONTRASTE_\\w+$/.test(node.textContent.trim())).map((node) => {
+                const ink = light(rgb(getComputedStyle(node).color));
+                return [node.textContent.trim(), { ratio: (Math.max(ink, under) + 0.05) / (Math.min(ink, under) + 0.05), color: getComputedStyle(node).color }];
+            }));`);
+        const paper = await temporaryFolder('wterminal-e2e-contraste-');
+        await writeFile(join(paper, 'colores.txt'), '\x1b[34mCONTRASTE_AZUL\x1b[0m\r\n\x1b[38;2;40;40;40mCONTRASTE_GRIS\x1b[0m\r\n\x1b[38;2;250;250;250mCONTRASTE_CLARO\x1b[0m\r\n');
+        await sendTerminalLine(`type "${join(paper, 'colores.txt')}"`);
+        await waitUntil(async () => Object.keys(await ratios()).length === 3, 15000, 'los tres textos de colores');
+        await saveSettings({ terminalContrast: 'off' });
+        await waitUntil(async () => (await ratios()).CONTRASTE_GRIS.ratio < 2, 10000, 'sin cambios, el gris oscuro no se lee');
+        const plain = await ratios();
+        for (const [level, least] of [['aa', 4.5], ['aaa', 7]]) {
+            await saveSettings({ terminalContrast: level });
+            await waitUntil(async () => Object.values(await ratios()).every(({ ratio }) => ratio >= least - 0.05), 10000, `todo a ${least}:1`).catch(async () => { throw new Error(`Contraste ${level}: ${JSON.stringify(await ratios())}`); });
+            if ((await ratios()).CONTRASTE_CLARO.color !== plain.CONTRASTE_CLARO.color) throw new Error('El que ya se leía cambió de color');
+            await captureScreenshot(`contraste-${level}`);
+        }
+        await saveSettings({ terminalContrast: 'aa' });
+
+        // El lector recibe las líneas de la terminal solo cuando toca.
+        const tree = () => run('return document.querySelector(".cell:not(.hidden) .xterm-accessibility-tree")?.textContent ?? null;');
+        await saveSettings({ screenReader: 'on' });
+        await waitUntil(async () => (await tree())?.includes('CONTRASTE_AZUL'), 10000, 'el lector tiene las líneas a la vista');
+        await sendTerminalLine('echo PARA_EL_LECTOR');
+        await waitUntil(async () => (await tree())?.includes('PARA_EL_LECTOR'), 10000, 'y las nuevas');
+        await saveSettings({ screenReader: 'off' });
+        await waitUntil(async () => (await tree()) === null, 10000, 'apagado, no se le pasa nada');
+        await saveSettings({ screenReader: 'auto' });
+        const reader = await invokeJson('screen_reader_active');
+        await waitUntil(async () => ((await tree()) !== null) === reader, 10000, 'en automático, lo que diga Windows');
+
+        // Tema de contraste de Windows, simulado por el navegador.
+        const emulate = (value) => request(`/session/${sessionId}/ms/cdp/execute`, 'POST', { cmd: 'Emulation.setEmulatedMedia', params: { features: [{ name: 'forced-colors', value }] } });
+        const seen = () => run(`const of = (css, key) => getComputedStyle(document.querySelector(css))[key]; const probe = document.body.appendChild(document.createElement('i'));
+            const system = Object.fromEntries(['Canvas', 'CanvasText', 'Highlight'].map((name) => { probe.style.color = name; return [name, getComputedStyle(probe).color]; })); probe.remove();
+            return { system, app: of('body', 'backgroundColor'), text: of('.toolbar button', 'color'), tab: of('.tab.active', 'borderLeftColor'), terminal: of('.xterm-scrollable-element, .xterm-viewport', 'backgroundColor') };`);
+        const before = await seen();
+        const saved = (await invokeJson('settings_get')).preferences;
+        await emulate('active');
+        await waitUntil(async () => { const now = await seen(); return now.app === now.system.Canvas && now.terminal === now.system.Canvas && now.text === now.system.CanvasText; }, 10000, 'la ventana usa los colores de Windows').catch(async () => { throw new Error(`Con el tema de contraste: ${JSON.stringify(await seen())}`); });
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
+        await run('document.querySelector(\'[data-testid="settings-accessibility"]\').scrollIntoView({ block: "start" }); return true;');
+        await captureScreenshot('contraste-de-windows-ajustes');
+        await clickWhenReady('[role="dialog"] .panel-close');
+        await captureScreenshot('contraste-de-windows');
+        await saveSettings({ systemContrast: false });
+        await waitUntil(async () => (await seen()).app === before.app, 10000, 'con su ajuste apagado manda el estilo');
+        await saveSettings({ systemContrast: true });
+        await waitUntil(async () => { const now = await seen(); return now.app === now.system.Canvas; }, 10000, 'y encendido, Windows');
+        await emulate('none');
+        await waitUntil(async () => { const now = await seen(); return ['app', 'text', 'tab', 'terminal'].every((key) => now[key] === before[key]); }, 10000, 'al quitarlo vuelve todo');
+        const after = (await invokeJson('settings_get')).preferences;
+        if (JSON.stringify(after) !== JSON.stringify(saved)) throw new Error('El tema de contraste cambió los ajustes guardados');
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'accessibility';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E accesibilidad OK: contraste mínimo, lector de pantalla y tema de contraste (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_SKIN_EDITOR_ONLY === '1') {
+        markPhase('editor de temas: cada opción, vista previa, estilos, guardar y exportar');
+        await waitForBannerPanes(1, 60000);
+        const done = await exerciseSkinEditor(await themeHelpers());
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'skin-editor';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E editor de temas OK: ${done.options} opciones con su efecto, ${done.edges} colocaciones en la ventana, menús, arrastre, estilos, deshacer y archivo de ida y vuelta (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_SKIN_REACH_ONLY === '1') {
+        markPhase('temas: cada opción de cada pieza, en la ventana de verdad');
+        await waitForBannerPanes(1, 60000);
+        const done = await exerciseSkinReach(await themeHelpers());
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'skin-reach';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E alcance de los temas OK: ${done.parts} piezas y ${done.tried} opciones medidas en la ventana de verdad (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_SKINS_ONLY === '1') {
+        markPhase('temas instalables: probar, conservar, quitar y usar todo con cada uno');
+        await waitForBannerPanes(1, 60000);
+        const { run, prefs, original, look, allReachable, skinIs, settings, closePanel, rowButton, unchanged, pressControl, onTheirEdge } = await themeHelpers();
+        // Todo lo que se hace con la ventana, con el tema puesto.
+        const cut = new Set();
+        // Que esté no quiere decir que se vea: cada texto a la vista, contra lo
+        // que de verdad tiene detrás (4,5:1), y cada icono suelto (3:1).
+        const dim = new Set();
+        const readable = async (where) => {
+            await waitUntil(() => run("return !document.getAnimations().some((one) => one.playState === 'running' && one.effect.getTiming().iterations !== Infinity);"), 3000, `${where}: acaban los cambios de color`);
+            for (const [what, words] of await run(`const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+            const rgba = (color) => { context.clearRect(0, 0, 1, 1); context.fillStyle = color; context.fillRect(0, 0, 1, 1); return [...context.getImageData(0, 0, 1, 1).data]; };
+            const light = (c) => c.slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+            const over = (top, under) => { const a = top[3] / 255; return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(255); };
+            const back = (node) => { const layers = []; for (let at = node; at; at = at.parentElement) { const c = rgba(getComputedStyle(at).backgroundColor); layers.push(c); if (c[3] === 255) break; } return layers.reverse().reduce((under, top) => over(top, under), [0, 0, 0, 255]); };
+            const faded = (node) => { let o = 1; for (let at = node; at; at = at.parentElement) o *= Number(getComputedStyle(at).opacity); return o; };
+            const bad = new Map();
+            for (const node of document.querySelectorAll('main *')) {
+                if (node.closest('.xterm, svg, option, [inert], :disabled, .skin-preview, [aria-hidden="true"]')) continue;
+                const words = [...node.childNodes].filter((c) => c.nodeType === 3).map((c) => c.data.trim()).join('');
+                const icon = node.querySelector(':scope > svg');
+                if (!words && !icon) continue;
+                const box = node.getBoundingClientRect(); if (box.width < 2 || box.height < 2 || !node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+                if (!node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) ) continue;
+                const under = back(node); const ink = rgba(getComputedStyle(node).color); ink[3] *= faded(node); const front = over(ink, under);
+                const [high, low] = [light(front), light(under)].sort((a, b) => b - a); const ratio = Math.round((high + 0.05) / (low + 0.05) * 10) / 10;
+                const letters = parseFloat(getComputedStyle(node).fontSize);
+                if (words.length > 1 && letters < 10.9) bad.set((node.dataset.testid || node.className?.toString().replace(/svelte-\\w+/g, '').trim() || node.tagName) + '|' + letters + ' px', words.slice(0, 24));
+                if (ratio < (words ? 4.5 : 3)) bad.set((node.dataset.testid || node.dataset.control || node.className?.toString().replace(/svelte-\\w+/g, '').trim() || node.tagName) + '|' + ratio, words.slice(0, 24));
+            }
+            for (const node of document.querySelectorAll('main :is(input, textarea)[placeholder]')) {
+                if (!node.placeholder || node.value || node.disabled || !node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+                const [high, low] = [light(over(rgba(getComputedStyle(node, '::placeholder').color), back(node))), light(back(node))].sort((a, b) => b - a);
+                if ((high + 0.05) / (low + 0.05) < 4.5) bad.set((node.dataset.testid || node.className) + '|texto de ejemplo ' + ((high + 0.05) / (low + 0.05)).toFixed(1), node.placeholder.slice(0, 24));
+            }
+            return [...bad];`)) dim.add(`${where}: ${what} «${words}»`);
+        };
+        // En una ventana estrecha los botones siguen todos ahí, enteros y sin
+        // montarse: si el texto no cabe, la barra pasa a iconos.
+        const narrow = async (name) => {
+            const { width, height } = await request(`/session/${sessionId}/window/rect`);
+            for (const size of [[760, 560], [496, 420]]) {
+                await resizeWindow(...size, { waitForBanner: false });
+                await allReachable('[data-part="toolbar"] button, [data-part="tabs"] > button', `${name}: botones con la ventana a ${size[0]} px`);
+                const clipped = await run(`return [...document.querySelectorAll('[data-part="toolbar"] .panel-label')].filter((label) => label.offsetParent && label.scrollWidth > label.clientWidth + 1).map((label) => label.textContent);`);
+                if (clipped.length > 0) throw new Error(`${name}: textos cortados con la ventana a ${size[0]} px: ${clipped}`);
+                const stacked = await run(`const shown = [...document.querySelectorAll('[data-part="toolbar"] button, [data-part="tabs"] > button')].filter((node) => node.offsetParent && !node.closest('.repl-favorites'));
+                    return shown.flatMap((node, index) => shown.slice(index + 1).filter((other) => {
+                        const [a, b] = [node, other].map((each) => each.getBoundingClientRect());
+                        return !node.contains(other) && !other.contains(node) && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+                    }).map((other) => [node, other].map((each) => each.dataset.control || each.dataset.testid || each.className).join(' y ')));`);
+                if (stacked.length > 0) { await captureScreenshot('temas-encimados'); throw new Error(`${name}: botones uno encima de otro con la ventana a ${size[0]} px: ${stacked.join('; ')}`); }
+                await captureScreenshot(`temas-${name}-a-${size[0]}`);
+                // La barra vertical de la terminal es la de xterm; ninguna otra al lado.
+                const bars = await run(`return [...document.querySelectorAll('[data-testid="terminal-host"] *')].filter((node) => node.checkVisibility() && node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)).map((node) => node.className);`);
+                if (bars.length > 0) throw new Error(`${name}: otra barra vertical en la terminal con la ventana a ${size[0]} px: ${bars}`);
+            }
+            await resizeWindow(width, height, { waitForBanner: false });
+        };
+        const useEverything = async (name) => {
+            await narrow(name);
+            // Las reglas de columna de los temas cuelgan de esta marca.
+            const unmarked = await run(`return ['toolbar', 'tabs'].filter((bar) => document.querySelector('[data-part="' + bar + '"]:not([data-skin-preview] *)').matches('[data-column]') !== ['left', 'right'].includes(document.querySelector('main').dataset[bar]));`);
+            if (unmarked.length > 0) throw new Error(`${name}: barras con la marca de columna cambiada: ${unmarked}`);
+            await allReachable('[data-part="toolbar"] button, [data-part="tabs"] button', `${name}: botones de la barra y de las pestañas`);
+            await readable(name);
+            // Un botón que solo enseña su icono lo lleva en el centro, y si lleva texto cabe entero y no toca el borde.
+            const crooked = await run(`return [...document.querySelectorAll('[data-part="toolbar"] button, [data-part="tabs"] button')].filter((node) => node.offsetParent !== null).flatMap((node) => {
+                    const seen = [...node.children].filter((child) => child.getBoundingClientRect().width > 0);
+                    const text = seen.find((child) => child.matches('.face-label'));
+                    if (text) {
+                        const range = document.createRange(); range.selectNodeContents(text);
+                        const [box, words] = [node, range].map((each) => each.getBoundingClientRect());
+                        const room = Math.min(box.right - words.right, box.bottom - words.bottom, words.top - box.top);
+                        return room < 2 ? [{ button: node.dataset.control || node.dataset.testid || node.className, room: Math.round(room) }] : [];
+                    }
+                    if (seen.length !== 1 || !seen[0].matches('.face-icon')) return [];
+                    const [box, icon] = [node, seen[0]].map((each) => each.getBoundingClientRect());
+                    const off = Math.round(Math.abs(box.left + box.right - icon.left - icon.right) / 2);
+                    return off > 1 ? [{ button: node.dataset.control || node.dataset.testid || node.className, off }] : [];
+                });`);
+            if (crooked.length > 0) throw new Error(`${name}: botones con el icono descentrado o el texto sin sitio: ${JSON.stringify(crooked)}`);
+            for (const panel of ['projects', 'library', 'dependencies', 'settings']) {
+                await pressControl(panel);
+                await findWhenReady('[role="dialog"] .panel-close');
+                await allReachable('[role="dialog"] .panel-header button', `${name}: cabecera del panel ${panel}`);
+                // Con el panel aún detectando no hay nada que leer ni que ver en la captura.
+                if (panel === 'dependencies') await waitUntil(async () => (await findAll('[data-testid="dependency-group"]')).length > 0, dependencyDetectionTimeoutMs, `${name}: contenido de Entorno y dependencias`);
+                await captureScreenshot(`temas-${name}-${panel}`);
+                // Con el tamaño y la letra del tema, todo se sigue leyendo en cada pestaña;
+                // «Mi GitHub» no (consulta la cuenta), y se acaba en la primera.
+                for (const tab of await run(`return [...document.querySelectorAll('[role="dialog"] :is([data-testid^="settings-tab-"], [data-testid^="projects-mode-"]:not([data-testid$="-github"]))')].map((node) => node.dataset.testid).reverse();`)) {
+                    await clickWhenReady(`[data-testid="${tab}"]`);
+                    for (const text of await cutPanelTexts(`${name}: ${tab}`)) cut.add(`${name}, ${tab}: ${text}`);
+                    await readable(`${name}, ${tab}`);
+                }
+                for (const text of await cutPanelTexts(`${name}: ${panel}`)) cut.add(`${name}, ${panel}: ${text}`);
+                await closePanel();
+            }
+            // Dos veces cada lista: con la barra a un lado, la segunda no salía.
+            for (const [button, list, backdrop, box] of [['.lang-btn', '.lang-item', '.lang-backdrop', '.lang-menu'], ['.env-select', '[data-testid="environment-option"]', '.env-backdrop', '.env-menu']]) {
+                if (!await run(`return document.querySelector(${JSON.stringify(button)})?.offsetParent != null;`)) continue;
+                for (const time of ['primera', 'segunda']) {
+                    await clickWhenReady(button);
+                    await waitUntil(async () => (await findAll(list)).length > 0, 5000, `${name}: ${button} abre su lista por ${time} vez`);
+                    const out = await run(`const box = document.querySelector(arguments[0]).getBoundingClientRect(); return box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1 ? [box.left, box.top, box.right, box.bottom, innerWidth, innerHeight] : null;`, [box]);
+                    if (out) throw new Error(`${name}: la lista de ${button} se sale de la ventana: ${out.map(Math.round)}`);
+                    if (time === 'primera') await readable(`${name}, lista de ${button}`);
+                    await run(`document.querySelector(${JSON.stringify(backdrop)}).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true;`);
+                    await waitUntil(async () => (await findAll(list)).length === 0, 5000, `${name}: la lista de ${button} se cierra`);
+                }
+            }
+            await clickWhenReady('.env-select');
+            await findWhenReady('[data-testid="environment-option"]');
+            await waitUntil(() => run(`return document.querySelector('.env-select').getAnimations({ subtree: true }).length === 0;`), 2000, `${name}: la flecha de la lista acaba de girar`);
+            await captureScreenshot(`temas-${name}-entornos`);
+            await run(`document.querySelector('.env-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true;`);
+            const marker = `TEMA_${Date.now()}`;
+            await sendTerminalLine(`echo ${marker}`);
+            await waitUntil(async () => (await tabTextOf((await run(`return document.querySelector('.tab.active').dataset.tabId;`)))).split(marker).length > 2,
+                15000, `${name}: la terminal contesta`);
+            // Explorador y chat, abiertos a la vez y en su lado.
+            for (const id of ['explorer-toggle', 'chat-toggle']) await pressControl(id);
+            await findWhenReady('[data-part="explorer"]');
+            const sides = await run(`const box = (part) => document.querySelector('[data-part="' + part + '"]')?.getBoundingClientRect();
+                const at = (part) => box(part)?.left ?? null;
+                const main = document.querySelector('main').dataset;
+                return { terminals: at('terminals'), explorer: at('explorer'), chat: at('chat'), wantedExplorer: main.explorer, wantedChat: main.chat,
+                    terminalWidth: box('terminals').width, outside: ['terminals', 'explorer', 'chat'].filter((part) => box(part)?.right > innerWidth + 1) };`);
+            await captureScreenshot(`temas-${name}-explorador-y-chat`);
+            await readable(`${name}, explorador y chat`);
+            if (sides.outside.length > 0 || sides.terminalWidth < 150) throw new Error(`${name}: con explorador y chat abiertos no cabe todo: ${JSON.stringify(sides)}`);
+            if ((sides.explorer > sides.terminals) !== (sides.wantedExplorer === 'right')) throw new Error(`${name}: el explorador no está en su lado: ${JSON.stringify(sides)}`);
+            if (sides.chat !== null && (sides.chat < sides.terminals) !== (sides.wantedChat === 'left')) throw new Error(`${name}: el chat no está en su lado: ${JSON.stringify(sides)}`);
+            for (const id of ['explorer-toggle', 'chat-toggle']) await pressControl(id);
+            // Dos terminales a la vez y vuelta a una.
+            const tabsBefore = await openTabIds();
+            await sendTerminalInternalLine(':panes 2');
+            await waitUntil(async () => (await findAll('.cell:not(.hidden)')).length === 2, 30000, `${name}: dos terminales a la vista`);
+            const added = (await openTabIds()).filter((tab) => !tabsBefore.includes(tab));
+            await waitUntil(async () => (await Promise.all(added.map(tabTextOf))).every((text) => />\s*$/u.test(text)), 60000, `${name}: prompt en la segunda terminal`);
+            await allReachable('[data-part="tabs"] button', `${name}: pestañas con dos terminales`);
+            await waitForLastRowVisible(`${name}: dos terminales`);
+            await captureScreenshot(`temas-${name}-dos-terminales`);
+            for (const id of added) await clickWhenReady(`.tab[data-tab-id="${id}"] .tab-close`);
+            await waitUntil(async () => (await findAll('.cell:not(.hidden)')).length === 1, 15000, `${name}: vuelve a una terminal`);
+        };
+
+        const styleOf = (selector, property) => run('return getComputedStyle(document.querySelector(arguments[0]))[arguments[1]];', [selector, property]);
+        const variable = (name) => run("return getComputedStyle(document.documentElement).getPropertyValue(arguments[0]).trim().toLowerCase();", [name]);
+        // Cada estilo del tema, con «Recolorear toda la interfaz» y «Alto
+        // contraste» puestos y quitados: la ventana y las piezas sueltas.
+        const everyStyle = async ({ id, styles, colors, parts }) => {
+            await settings();
+            const choose = async (style) => {
+                await clickInView(await findWhenReady(`[data-testid="settings-skin"][data-skin-id="${id}"] [data-testid="settings-skin-style"][data-style-id="${style}"]`));
+                await waitForPreference('skinStyle', style);
+            };
+            const paints = async (what, wanted) => {
+                await waitUntil(async () => (await Promise.all(Object.keys(wanted).map(variable))).every((value, index) => value === Object.values(wanted)[index]), 5000, what)
+                    .catch(async () => { throw new Error(`${id}, ${what}: ${JSON.stringify({ wanted, shown: Object.fromEntries(await Promise.all(Object.keys(wanted).map(async (name) => [name, await variable(name)]))) })}`); });
+                // Una pieza con un color del tema por su nombre va con él.
+                const piece = Object.entries(parts).find(([part, { background }]) => part === 'toolbar' && background && !background.startsWith('#') && background !== 'transparent');
+                if (!piece) return;
+                const names = { uiSurfaceAltColor: '--surface-alt', uiSurfaceColor: '--surface', uiBackgroundColor: '--app-bg', accentSoftColor: '--accent-soft', terminalBackground: '--terminal-bg', accentColor: '--accent' };
+                const same = await run(`const probe = document.createElement('i'); probe.style.background = 'var(' + arguments[0] + ')'; document.body.append(probe);
+                    const wanted = getComputedStyle(probe).backgroundColor; probe.remove(); return [wanted, getComputedStyle(document.querySelector('[data-part="toolbar"]')).backgroundColor];`, [names[piece[1].background]]);
+                if (same[0] !== same[1]) throw new Error(`${id}, ${what}: la barra no sigue al estilo: ${same}`);
+            };
+            const recolor = Boolean(original.themeRecolorAll);
+            for (const all of [recolor, !recolor]) {
+                if (all !== recolor) { await toggleCheckboxAndWait('[data-testid="settings-theme-recolor-all"]'); await waitForPreference('themeRecolorAll', all); }
+                for (const style of styles) {
+                    await choose(style.id);
+                    await paints(`estilo ${style.id} ${all ? 'con' : 'sin'} recolorear`, { '--accent': style.colors.accentColor, '--app-bg': all ? style.colors.uiBackgroundColor : colors.uiBackgroundColor });
+                    await readable(`${id}, ${style.id} ${all ? 'con' : 'sin'} recolorear`);
+                }
+                await choose('');
+                await paints('el original no depende de la casilla', { '--accent': colors.accentColor, '--app-bg': colors.uiBackgroundColor });
+            }
+            await toggleCheckboxAndWait('[data-testid="settings-theme-high-contrast"]');
+            await waitForPreference('themeHighContrast', !original.themeHighContrast);
+            for (const style of [...styles.map(({ id: name }) => name), '', 'user']) {
+                await choose(style);
+                await paints(`estilo «${style}» en alto contraste`, { '--text': '#ffffff' });
+                await readable(`${id}, «${style}» en alto contraste`);
+            }
+            await captureScreenshot(`temas-${id}-alto-contraste`);
+            await toggleCheckboxAndWait('[data-testid="settings-theme-high-contrast"]');
+            await waitForPreference('themeHighContrast', original.themeHighContrast);
+            await paints('«Tus colores»', { '--accent': before.accent });
+            await toggleCheckboxAndWait('[data-testid="settings-theme-recolor-all"]');
+            await waitForPreference('themeRecolorAll', original.themeRecolorAll);
+            await choose('');
+            await closePanel();
+        };
+
+        // Cualquier tema con «Tus colores»: los del estilo del usuario, sea cual sea.
+        const userStyles = async (id, presets) => {
+            await settings();
+            const own = async (style) => { await clickInView(await findWhenReady(`[data-testid="settings-skin"][data-skin-id="${id}"] [data-testid="settings-skin-style"][data-style-id="${style}"]`)); await waitForPreference('skinStyle', style); };
+            await own('user');
+            const pick = async (style) => { await run('document.querySelector(\'input[name="theme"][value="\' + arguments[0] + \'"]\').click(); return true;', [style]); await waitForPreference('themeId', style); };
+            if (!original.themeRecolorAll) { await toggleCheckboxAndWait('[data-testid="settings-theme-recolor-all"]'); await waitForPreference('themeRecolorAll', true); }
+            for (const { id: style, palette } of presets) {
+                await pick(style);
+                await waitUntil(async () => (await variable('--accent')) === palette.accent && (await variable('--app-bg')) === palette.background, 5000, `${id} con el estilo ${style}`)
+                    .catch(async () => { throw new Error(`${id} no se ve con los colores de ${style}: ${JSON.stringify({ palette, accent: await variable('--accent'), background: await variable('--app-bg') })}`); });
+                await readable(`${id} con ${style}`);
+                await closePanel();
+                await captureScreenshot(`temas-${id}-estilo-${style}`);
+                await settings();
+            }
+            await pick(original.themeId);
+            if (!original.themeRecolorAll) { await toggleCheckboxAndWait('[data-testid="settings-theme-recolor-all"]'); await waitForPreference('themeRecolorAll', false); }
+            await own('');
+            await closePanel();
+        };
+
+        // La referencia: lo mismo, sin ningún tema.
+        await useEverything('sin-tema');
+        const before = await look();
+        await settings();
+        const listed = await run(`return [...document.querySelectorAll('[data-testid="settings-skin"]')].map((row) => row.dataset.skinId);`);
+        const loaded = await invokeJson('settings_get');
+        const examples = loaded.skins.filter((skin) => skin.builtin);
+        if (examples.length < 10) throw new Error(`Faltan temas de ejemplo: ${examples.map(({ id }) => id)}`);
+        for (const { id } of examples) if (!listed.includes(id)) throw new Error(`Falta el tema de ejemplo ${id}: ${listed}`);
+        await run(`document.querySelector('[data-testid="settings-skin-install"]').scrollIntoView({ block: 'start' }); return true;`);
+        await captureScreenshot('temas-lista');
+
+        // Sin conservarlo se quita solo, y no se guarda nada.
+        await rowButton('consola-retro', 'try');
+        await skinIs('consola-retro', 'el tema se ve al probarlo');
+        await findWhenReady('[data-testid="skin-trial"]');
+        const trial = await look();
+        if (trial.accent !== examples.find(({ id }) => id === 'consola-retro').colors.accentColor || trial.toolbar.top <= trial.workspace.top) throw new Error(`Consola retro tenía que mover las barras y poner sus colores: ${JSON.stringify({ before, trial })}`);
+        await captureScreenshot('temas-prueba');
+        if (await unchanged('durante la prueba') !== '') throw new Error('El tema se guardó antes de conservarlo');
+        await waitUntil(async () => (await look()).skin === null, 30000, 'el tema sin conservar se quita solo');
+        if (JSON.stringify(await look()) !== JSON.stringify(before)) throw new Error(`Al quitarse solo no volvió lo de antes: ${JSON.stringify({ before, after: await look() })}`);
+
+        // Uno que lo esconde y lo tapa todo no puede con su propia salida.
+        const hostile = join(tmpdir(), `hostil-${Date.now()}.wterminal-theme`);
+        await writeFile(hostile, JSON.stringify({
+            schemaVersion: 1, id: 'e2e-hostil', name: 'Hostil', version: '1.0.0',
+            css: `* { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+                html, body, #app, main { display: none !important; transform: translateX(-9999px); }
+                [data-part='toolbar'] { position: fixed; inset: 0; z-index: 2147483647; background: #000; }
+                [data-part='workspace'] { min-height: 5000px; }
+                [data-protected], [data-protected] *, [data-testid='skin-trial'] { display: none !important; }
+                :has([data-protected]) { opacity: 0; display: none; } & { display: none; } [data-part='tab'] { :has(&) { display: none; } }
+                [data-testid='skin-trial-keep']::before { content: 'FALSO'; }`,
+        }));
+        const [hostileId] = await invokeJson('skins_install', { path: hostile });
+        await rm(hostile, { force: true });
+        await invokeJson('settings_save', { incoming: await prefs() });
+        await settings();
+        await rowButton(hostileId, 'try');
+        await skinIs(hostileId, 'el tema hostil a prueba');
+        // Su CSS tiene que estar actuando: si no, la prueba no prueba nada.
+        await waitUntil(async () => (await styleOf('[data-part="toolbar"]', 'visibility')) === 'hidden' && (await styleOf('[data-part="toolbar"]', 'position')) === 'fixed',
+            5000, 'el CSS del tema hostil se aplica');
+        for (const node of ['html', 'body', '#app', 'main']) {
+            if ((await styleOf(node, 'display')) === 'none' || (await styleOf(node, 'opacity')) !== '1') throw new Error(`Un tema alcanzó ${node}`);
+        }
+        await allReachable('[data-testid="skin-trial"] button', 'la salida de un tema hostil');
+        const fake = await run(`return getComputedStyle(document.querySelector('[data-testid="skin-trial-keep"]'), '::before').content;`);
+        if (fake !== 'none') throw new Error(`Un tema escribió dentro de un aviso protegido: ${fake}`);
+        // Los avisos protegidos se ven como los demás: con el estilo del usuario, no con el del tema.
+        const own = await prefs();
+        const guarded = await run(`const probe = document.createElement('i'); document.querySelector('[data-testid="skin-trial"]').append(probe);
+            const real = (color) => { probe.style.color = color; return getComputedStyle(probe).color; };
+            const box = getComputedStyle(document.querySelector('[data-testid="skin-trial"]'));
+            const result = [[box.backgroundColor, real(arguments[0])], [box.color, real(arguments[1])], [box.borderTopColor, real(arguments[2])]]; probe.remove(); return result;`, [own.accentSoftColor, own.uiTextColor, own.accentColor]);
+        if (guarded.some(([seen, wanted]) => seen !== wanted)) throw new Error(`La barra del tema a prueba no lleva los colores del estilo del usuario: ${JSON.stringify(guarded)}`);
+        await captureScreenshot('temas-hostil');
+        await clickWhenReady('[data-testid="skin-trial-undo"]');
+        await skinIs(null, 'el tema hostil se quita con su botón');
+        await settings();
+        await rowButton(hostileId, 'remove');
+        await waitUntil(async () => (await findAll(`[data-testid="settings-skin"][data-skin-id="${hostileId}"]`)).length === 0, 10000, 'el tema retirado sale de la lista');
+        const rejected = await invokeJson('skins_install', { path: hostile }).then(() => null, (error) => String(error));
+        if (!rejected) throw new Error('Instalar un archivo que no existe tenía que dar un error');
+
+        // Uno con colores y estilos suyos.
+        const paint = (accent, background, surface) => ({ accentColor: accent, accentSoftColor: surface, uiBackgroundColor: background, uiSurfaceColor: surface, uiSurfaceAltColor: surface });
+        const dressed = { schemaVersion: 1, id: 'e2e-estilos', name: 'Con estilos', version: '1.0.0', colors: paint('#8aa9ff', '#0f1118', '#1d2130'), parts: { toolbar: { background: 'uiSurfaceAltColor' } },
+            styles: [{ id: 'bosque', name: 'Bosque', colors: paint('#7fd69b', '#0d1310', '#1b2720') }, { id: 'rosa', name: 'Rosa', colors: paint('#ff9cc8', '#161015', '#2a1f28') }] };
+        const file = join(tmpdir(), `estilos-${Date.now()}.wterminal-theme`);
+        await writeFile(file, JSON.stringify(dressed));
+        await invokeJson('skins_install', { path: file });
+        await rm(file, { force: true });
+        await invokeJson('settings_save', { incoming: await prefs() });
+        await settings();
+        await rowButton(dressed.id, 'try');
+        await skinIs(dressed.id, 'el tema con estilos, a prueba');
+        await clickWhenReady('[data-testid="skin-trial-keep"]');
+        await waitForPreference('skinId', dressed.id);
+        await closePanel();
+        await everyStyle(dressed);
+        await sendTerminalInternalLine(':theme style rosa');
+        await waitForPreference('skinStyle', 'rosa');
+        await waitUntil(async () => (await look()).accent === '#ff9cc8', 10000, ':theme style cambia el estilo del tema');
+        await sendTerminalInternalLine(':theme default');
+        await skinIs(null, ':theme default quita el tema con estilos');
+        await settings();
+        await rowButton(dressed.id, 'remove');
+        await waitUntil(async () => (await findAll(`[data-testid="settings-skin"][data-skin-id="${dressed.id}"]`)).length === 0, 10000, 'el tema con estilos sale de la lista');
+        await closePanel();
+
+        // Cada uno de fábrica, conservado y con todas las funciones en uso.
+        const presets = loaded.themes.filter(({ id }) => id !== original.themeId);
+        for (const [index, example] of examples.entries()) {
+            const { id, layout, parts } = example;
+            await settings();
+            await rowButton(id, 'try');
+            await skinIs(id, `${id} a prueba`);
+            await clickWhenReady('[data-testid="skin-trial-keep"]');
+            await waitForPreference('skinId', id);
+            await waitUntil(async () => (await findAll('[data-testid="skin-trial"]')).length === 0, 5000, 'la barra de prueba se va al conservar');
+            await closePanel();
+            if (await unchanged(`con ${id}`) !== id) throw new Error(`${id} no quedó guardado`);
+            await onTheirEdge(layout, id);
+            for (const [part, { radius }] of Object.entries(parts)) {
+                const node = `:is([data-part="${part}"], [data-control="${part}"]:not(.env-container))`;
+                if (radius === undefined || (await findAll(node)).length === 0) continue;
+                const shown = await styleOf(node, 'borderTopLeftRadius');
+                if (shown !== `${radius}px`) throw new Error(`${id}: ${part} tenía que llevar esquinas de ${radius}px y lleva ${shown}`);
+            }
+            await everyStyle(example);
+            // Entre todos pasan por cada estilo de fábrica.
+            await userStyles(id, [presets[index * 2 % presets.length], presets[(index * 2 + 1) % presets.length]]);
+            await useEverything(id);
+        }
+        // Todos juntos: cada uno es un arreglo distinto.
+        if (dim.size) throw new Error(`Con los temas, ${dim.size} textos o iconos que no se leen:\n${[...dim].slice(0, 80).join('\n')}`);
+        if (cut.size) throw new Error(`Con los temas, ${cut.size} textos cortados, partidos o fuera de su botón:\n${[...cut].slice(0, 80).join('\n')}`);
+
+        // La salida por teclado, y la prueba también desde la terminal.
+        await sendTerminalInternalLine(':theme default');
+        await waitForPreference('skinId', '');
+        await skinIs(null, ':theme default quita el tema');
+        await waitUntil(async () => JSON.stringify(await look()) === JSON.stringify(before), 10000, 'la ventana vuelve a ser la de antes');
+        await sendTerminalInternalLine(':theme pestanas-laterales');
+        await skinIs('pestanas-laterales', ':theme <id> lo pone a prueba');
+        await clickWhenReady('[data-testid="skin-trial-undo"]');
+        await skinIs(null, 'la prueba pedida desde la terminal se quita');
+        if (await unchanged('al acabar') !== '') throw new Error('Quedó un tema instalable guardado');
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'installable-themes';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E temas instalables OK: ${examples.length} de fábrica con toda la interfaz en uso y con otros estilos, uno con estilos suyos (con y sin recolorear y en alto contraste) y uno hostil contenido (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (settingsWalkthroughOnly) {
+        markPhase('recorrido de Ajustes: cambiar, comprobar, restaurar');
+        await waitForBannerPanes(1, 60000);
+        const run = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const prefs = async () => (await invokeJson('settings_get')).preferences;
+        const original = await prefs();
+        const keys = ['uiDensity', 'uiFontFamily', 'themeHighContrast', 'copyOnSelect', 'terminalMenuHidden', 'terminalRightClick'];
+        const steps = [];
+        // Un select de Ajustes, como lo cambia el usuario (bind:value escucha «change»).
+        const choose = (testId, value) => run(`const select = document.querySelector('[data-testid="' + arguments[0] + '"]');
+            if (!select) return false;
+            select.value = arguments[1];
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;`, [testId, value]);
+        const tab = async (id) => {
+            await clickWhenReady(`[data-testid="settings-tab-${id}"]`);
+            await waitUntil(async () => (await run(`return document.querySelector('[data-testid="settings-tab-' + arguments[0] + '"]')?.getAttribute('aria-selected');`, [id])) === 'true', 10000, `pestaña ${id} de Ajustes`);
+        };
+        const saved = (key, value) => waitForPreference(key, value);
+        // El menú del clic derecho de la terminal activa, abierto con un
+        // «contextmenu» de verdad sobre su host (el manejador va en captura).
+        const rightClick = () => run(`const host = [...document.querySelectorAll('[data-testid="terminal-host"]')].find((node) => node.offsetParent !== null);
+            if (!host) return false;
+            const box = host.getBoundingClientRect();
+            host.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 40, clientY: box.top + 40, button: 2 }));
+            return true;`);
+        const menuItems = () => run(`const menu = document.querySelector('[data-testid="terminal-context-menu"]');
+            return menu ? [...menu.querySelectorAll('[data-testid^="terminal-menu-"]')].map((item) => item.dataset.testid) : null;`);
+        const closeMenu = () => run(`document.querySelector('.menu-backdrop')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true;`);
+        // 21-12 (build firmada): abrir el menú de la terminal cierra Ajustes,
+        // como cuando el usuario vuelve a la terminal. Antes de tocar otra
+        // casilla se vuelve a abrir Ajustes en su pestaña.
+        const terminalSettings = async () => {
+            if ((await findAll('[data-testid="settings-terminal-menu-items"]')).length > 0) return;
+            if ((await findAll('[role="dialog"] [data-testid="settings-tab-appearance"]')).length === 0) await clickWhenReady('[data-testid="toolbar-settings"]');
+            await tab('appearance');
+        };
+        const step = async (name, change, check, restore, checkRestored) => {
+            const started = Date.now();
+            await change();
+            // La captura es de cuando se ve el efecto: un menú que la propia
+            // comprobación cierra lo retrata ella (y devuelve `true`).
+            if (await check() !== true) await captureScreenshot(`ajustes-recorrido-${name}`);
+            await restore();
+            await checkRestored();
+            steps.push({ name, durationMs: Date.now() - started });
+        };
+
+        await clickWhenReady('[data-testid="toolbar-settings"]');
+        // 0. Cambiar de pestaña siempre vuelve arriba (20-12).
+        await tab('appearance');
+        await run(`const scroll = document.querySelector('.settings-form')?.closest('.panel-scroll'); if (scroll) scroll.scrollTop = scroll.scrollHeight; return scroll?.scrollTop ?? -1;`);
+        await tab('terminal');
+        await waitUntil(async () => (await run(`return document.querySelector('.settings-form')?.closest('.panel-scroll')?.scrollTop ?? -1;`)) === 0, 5000, 'Ajustes vuelve arriba al cambiar de pestaña');
+        steps.push({ name: 'scroll-arriba' });
+
+        await tab('appearance');
+        await step('densidad',
+            () => choose('settings-ui-density', 'compact'),
+            async () => { await saved('uiDensity', 'compact'); await waitUntil(async () => (await run('return document.body.dataset.density;')) === 'compact', 10000, 'densidad compacta aplicada'); },
+            () => choose('settings-ui-density', original.uiDensity),
+            async () => { await saved('uiDensity', original.uiDensity); await waitUntil(async () => (await run('return document.body.dataset.density;')) === original.uiDensity, 10000, 'densidad restaurada'); });
+        const bodyFont = () => run('return getComputedStyle(document.body).fontFamily;');
+        const fontBefore = await bodyFont();
+        await step('letra-interfaz',
+            () => choose('settings-ui-font-family', 'system'),
+            async () => { await saved('uiFontFamily', 'system'); await waitUntil(async () => /Segoe|system-ui/iu.test(await bodyFont()), 10000, 'la interfaz usa la letra del sistema'); },
+            () => choose('settings-ui-font-family', original.uiFontFamily),
+            async () => { await saved('uiFontFamily', original.uiFontFamily); await waitUntil(async () => (await bodyFont()) === fontBefore, 10000, 'la letra de la interfaz vuelve a la de antes'); });
+        await step('alto-contraste',
+            () => clickWhenReady('[data-testid="settings-theme-high-contrast"]'),
+            async () => { await saved('themeHighContrast', !original.themeHighContrast); await waitUntil(async () => (await run('return document.body.dataset.highContrast;')) === (original.themeHighContrast ? 'off' : 'on'), 10000, 'alto contraste cambiado'); },
+            () => clickWhenReady('[data-testid="settings-theme-high-contrast"]'),
+            async () => { await saved('themeHighContrast', original.themeHighContrast); await waitUntil(async () => (await run('return document.body.dataset.highContrast;')) === (original.themeHighContrast ? 'on' : 'off'), 10000, 'alto contraste restaurado'); });
+
+        await tab('terminal');
+        // Guardarlo no basta: con él se copia al soltar el ratón y sin él no.
+        const terminalCell = await activeTerminalCell();
+        const copiesOnSelect = async (wanted) => {
+            await saved('copyOnSelect', wanted);
+            if (process.platform !== 'win32') return;
+            await clickWhenReady('[role="dialog"] .panel-close');
+            await setSystemClipboardText('E2E_SIN_COPIAR');
+            await selectPhrase(terminalCell, 'CPU', 'CPU');
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 800));
+            const copied = await systemClipboardText();
+            if (copied !== (wanted ? 'CPU' : 'E2E_SIN_COPIAR')) throw new Error(`Copiar al seleccionar ${wanted ? 'encendido' : 'apagado'}: el portapapeles tiene «${copied}»`);
+        };
+        await step('copiar-al-seleccionar',
+            () => clickWhenReady('[data-testid="settings-copy-on-select"]'),
+            () => copiesOnSelect(!original.copyOnSelect),
+            async () => { await terminalSettings(); await clickWhenReady('[data-testid="settings-copy-on-select"]'); },
+            () => copiesOnSelect(original.copyOnSelect));
+        await terminalSettings();
+        // El menú modular: quitar «Pegar», que deje de salir, y volver a ponerlo.
+        const pasteShown = !String(original.terminalMenuHidden ?? '').split(',').includes('paste');
+        await step('menu-sin-pegar',
+            () => clickWhenReady('[data-testid="settings-terminal-menu-paste"]'),
+            async () => {
+                await waitForPreference('terminalMenuHidden', (hidden) => String(hidden).split(',').includes('paste') === pasteShown, 'terminalMenuHidden guardado');
+                await rightClick();
+                await waitUntil(async () => Array.isArray(await menuItems()), 5000, 'el clic derecho abre el menú');
+                const items = await menuItems();
+                if (items.includes('terminal-menu-paste') === pasteShown) throw new Error(`«Pegar» sigue igual en el menú: ${items.join(', ')}`);
+                await captureScreenshot('ajustes-recorrido-menu-sin-pegar');
+                await closeMenu();
+                return true;
+            },
+            async () => { await terminalSettings(); await clickWhenReady('[data-testid="settings-terminal-menu-paste"]'); },
+            async () => {
+                await saved('terminalMenuHidden', original.terminalMenuHidden);
+                await rightClick();
+                await waitUntil(async () => ((await menuItems()) ?? []).includes('terminal-menu-paste') === pasteShown, 5000, '«Pegar» vuelve a estar como antes');
+                await closeMenu();
+            });
+        // Clic derecho para pegar: no abre el menú; con «menu», vuelve a abrirlo.
+        await step('clic-derecho-pega',
+            async () => { await terminalSettings(); await choose('settings-terminal-right-click', 'paste'); },
+            async () => {
+                await saved('terminalRightClick', 'paste');
+                const windows = process.platform === 'win32';
+                await clickWhenReady('[role="dialog"] .panel-close');
+                if (windows) await setSystemClipboardText('E2E_PEGADO');
+                await rightClick();
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 800));
+                if (await menuItems()) throw new Error('Con «Pegar», el clic derecho no debe abrir el menú');
+                if (!windows) return false;
+                await waitUntil(async () => (await terminalRowSnapshot(terminalCell)).rows.some((row) => /[>$] ?E2E_PEGADO/u.test(row.text)), 10000, 'el clic derecho pega en el prompt');
+                await captureScreenshot('ajustes-recorrido-clic-derecho-pega');
+                await pressTerminalKey('\uE00C');
+                return true;
+            },
+            async () => { await terminalSettings(); await choose('settings-terminal-right-click', original.terminalRightClick); },
+            async () => {
+                await saved('terminalRightClick', original.terminalRightClick);
+                await rightClick();
+                await waitUntil(async () => Array.isArray(await menuItems()), 5000, 'el clic derecho vuelve a abrir el menú');
+                await closeMenu();
+            });
+
+        // Al final, todo como al principio.
+        const after = await prefs();
+        const changed = keys.filter((key) => JSON.stringify(after[key]) !== JSON.stringify(original[key]));
+        if (changed.length) throw new Error(`El recorrido dejó ajustes cambiados: ${changed.join(', ')}`);
+        recordEvent('settings-walkthrough', { steps, restored: true });
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'settings-walkthrough';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E recorrido de Ajustes OK: ${steps.length} pasos cambiados, comprobados y restaurados.\n`);
     } else if (appearanceOnly) {
         markPhase('temas, paleta ANSI y Biblioteca');
         await waitForBannerPanes(1, 60000);
@@ -14846,25 +18328,90 @@ try {
         const problems = [];
         const results = {};
 
+        // Un clic que no encuentra su tarjeta no puede pasar por bueno.
+        const chooseTheme = (id, timeoutMs = 15000) => waitUntil(async () => (await clickByScript(`const card = document.querySelector('.theme-card input[value="' + arguments[0] + '"]')?.closest('label');
+            card?.click();
+            return Boolean(card);`, [id])) === true, timeoutMs, `tarjeta del tema ${id}`);
+
+        // 0. Ajustes se usa sin esperar al estado de la integración con
+        //    Windows (25-12), que aquí tarda a propósito (suites.mjs).
+        const integrationDelayMs = Number(process.env.LTERMINAL_E2E_INTEGRATION_DELAY_MS ?? 0);
+        const settingsAskedAt = Date.now();
         await clickWhenReady('[data-testid="toolbar-settings"]');
-        await clickWhenReady('[data-testid="settings-tab-appearance"]');
-        // 1. Un tema de fábrica solo cambia el acento: el fondo sigue negro.
-        await clickByScript(`document.querySelector('.theme-card input[value="crimson"]')?.closest('label')?.click(); return true;`);
+        await chooseTheme('crimson');
+        results.settingsUsableMs = Date.now() - settingsAskedAt;
+        if (integrationDelayMs > 0) {
+            if (results.settingsUsableMs >= integrationDelayMs) {
+                problems.push(`Ajustes esperó a la integración con Windows: ${results.settingsUsableMs} ms`);
+            }
+            const pendingCss = '[data-testid="settings-windows-integration-pending"]';
+            await clickWhenReady('[data-testid="settings-tab-system"]');
+            results.integrationPending = await clickByScript(`return Boolean(document.querySelector(arguments[0]));`, [pendingCss]);
+            if (!results.integrationPending) problems.push('Sistema no dice que está comprobando la integración');
+            await findWhenReady('[data-testid="settings-admin"]');
+            if (await clickByScript(`return Boolean(document.querySelector(arguments[0]));`, [pendingCss])) {
+                problems.push('«Comprobando…» sigue a la vista con la integración ya cargada');
+            }
+            await clickWhenReady('[data-testid="settings-tab-appearance"]');
+        }
+        // 1. De fábrica (27-12) un tema solo cambia el acento sobre la base
+        //    neutra de «Negro y plata».
         await waitUntil(async () => (await cssVars()).accent === '#e05561', 15000, 'acento de Carmesí aplicado');
         results.neutral = await cssVars();
-        if (results.neutral.appBg !== '#0d0d0d') problems.push(`Carmesí cambió el fondo sin «Recolorear»: ${results.neutral.appBg}`);
+        if (results.neutral.appBg !== '#080808') problems.push(`de fábrica el tema recolorea toda la interfaz: ${results.neutral.appBg}`);
         await captureScreenshot('tema-carmesi-base-neutra');
-        // 2. Recolorear todo es voluntario.
-        await clickInView(await findWhenReady('[data-testid="settings-theme-recolor-all"]'));
-        await waitUntil(async () => (await cssVars()).appBg === '#120b0c', 15000, 'Carmesí con toda la interfaz recoloreada');
+        // 2. Con «Recolorear», cambia la interfaz entera; y se puede quitar.
+        const recolor = async (appBg, what) => {
+            await clickInView(await findWhenReady('[data-testid="settings-theme-recolor-all"]'));
+            await waitUntil(async () => (await cssVars()).appBg === appBg, 15000, what);
+        };
+        await recolor('#120b0c', 'Carmesí con toda la interfaz recoloreada');
         results.recolored = await cssVars();
         await captureScreenshot('tema-carmesi-recoloreado');
-        await clickInView(await findWhenReady('[data-testid="settings-theme-recolor-all"]'));
-        await waitUntil(async () => (await cssVars()).appBg === '#0d0d0d', 15000, 'vuelta a la base neutra');
+        await recolor('#080808', 'vuelta a la base neutra');
+        await recolor('#120b0c', 'Carmesí recoloreado otra vez');
+        // 2b. «Cian técnico» también recolorea (20-12: antes era la base gris
+        //     y recolorear con él no cambiaba nada).
+        await chooseTheme('winslim');
+        await waitUntil(async () => (await cssVars()).appBg === '#071016', 15000, 'Cian técnico con su fondo propio');
+        // 2c. Alto contraste: se pinta por encima del tema sin tocar sus
+        //     colores en Ajustes, y se quita igual.
+        await clickInView(await findWhenReady('[data-testid="settings-theme-high-contrast"]'));
+        await waitUntil(async () => (await clickByScript(`return document.body.dataset.highContrast === 'on' && getComputedStyle(document.documentElement).getPropertyValue('--text').trim() === '#ffffff';`)) === true, 15000, 'alto contraste aplicado');
+        results.highContrastColorField = await clickByScript(`return document.querySelector('[data-testid="settings-ui-text-color"]')?.value ?? null;`);
+        if (results.highContrastColorField === '#ffffff') problems.push('el alto contraste cambió el color del texto guardado en Ajustes');
+        await captureScreenshot('tema-alto-contraste');
+        await clickInView(await findWhenReady('[data-testid="settings-theme-high-contrast"]'));
+        await waitUntil(async () => (await clickByScript(`return document.body.dataset.highContrast === 'off';`)) === true, 15000, 'alto contraste quitado');
+        await chooseTheme('crimson');
+        await waitUntil(async () => (await cssVars()).appBg === '#120b0c', 15000, 'vuelta a Carmesí');
         // 3. Paleta ANSI propia: el rojo de la terminal pasa a ser el elegido.
         await clickInView(await findWhenReady('[data-testid="settings-ansi-enabled"]'));
         await findWhenReady('[data-testid="settings-ansi-grid"]');
-        await clickByScript(`const input = document.querySelectorAll('[data-testid="settings-ansi-grid"] input[type="color"]')[1];
+        // 3b. Partir de una paleta conocida la pone entera y queda marcada.
+        await clickInView(await findWhenReady('[data-testid="settings-ansi-palette-dracula"]'));
+        await waitUntil(async () => (await clickByScript(`return document.querySelector('[data-testid="settings-ansi-grid"] input[data-ansi="1"]')?.value === '#ff5555'
+            && document.querySelector('[data-testid="settings-ansi-palette-dracula"]')?.getAttribute('aria-pressed') === 'true';`)) === true, 15000, 'paleta Dracula de partida');
+        // 3c. El código de un color se escribe a mano: vale sin «#» y uno que
+        //     no es un color vuelve al de antes.
+        const typeColor = (testid, code) => clickByScript(`const input = document.querySelector('[data-testid="' + arguments[0] + '"]').parentElement.querySelector('.color-code');
+            input.value = arguments[1];
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            return input.value;`, [testid, code]);
+        const cssVar = (name) => clickByScript(`return getComputedStyle(document.documentElement).getPropertyValue(arguments[0]).trim();`, [name]);
+        await typeColor('settings-ui-danger', 'FF00AA');
+        await waitUntil(async () => (await cssVar('--danger')) === '#ff00aa', 15000, 'color de error escrito a mano');
+        results.badColorCode = await typeColor('settings-ui-danger', 'rojo');
+        if (results.badColorCode !== '#ff00aa') problems.push(`un código que no es un color se quedó escrito: ${results.badColorCode}`);
+        // 3d. Un texto que no se lee sobre su fondo se avisa.
+        const readableText = await clickByScript(`return document.querySelector('[data-testid="settings-ui-text-color"]').value;`);
+        await typeColor('settings-ui-text-color', '#201010');
+        await findWhenReady('[data-testid="settings-theme-contrast"]');
+        await clickByScript(`document.querySelector('[data-testid="settings-theme-contrast"]').scrollIntoView({ block: 'center' });`);
+        await captureScreenshot('editor-de-temas-aviso-de-contraste');
+        await typeColor('settings-ui-text-color', readableText);
+        await waitUntil(async () => (await findAll('[data-testid="settings-theme-contrast"]')).length === 0, 15000, 'aviso de contraste retirado');
+        await clickByScript(`const input = document.querySelector('[data-testid="settings-ansi-grid"] input[data-ansi="1"]');
             input.value = '#12ab34';
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -14879,6 +18426,18 @@ try {
             .some((card) => card.textContent.includes(arguments[0]) && card.classList.contains('selected'));`, [customName])),
             15000, 'tema propio guardado y seleccionado');
         await captureScreenshot('tema-propio-guardado');
+        // 4b. Retocar un tema propio y guardarlo en él: lo conserva al ir y
+        //     volver, también los colores de estado.
+        await typeColor('settings-ui-danger', '#aa00ff');
+        await clickInView(await findWhenReady('[data-testid="settings-custom-theme-update"]'));
+        await waitUntil(async () => (await findAll('[data-testid="settings-custom-theme-update"]')).length === 0, 15000, 'cambios guardados en el tema propio');
+        const ownId = await clickByScript(`return document.querySelector('[data-testid="settings-custom-theme"] input').value;`);
+        await chooseTheme('silver');
+        await waitUntil(async () => (await cssVars()).accent !== '#e05561', 15000, 'otro tema elegido');
+        await typeColor('settings-ui-danger', '#e06c75');
+        await waitUntil(async () => (await cssVar('--danger')) === '#e06c75', 15000, 'otro color de error');
+        await chooseTheme(ownId);
+        await waitUntil(async () => (await cssVar('--danger')) === '#aa00ff', 15000, 'el tema propio devuelve su color de error');
         await clickWhenReady('[role="dialog"] .panel-close');
         await new Promise((resolve) => setTimeout(resolve, 800));
         await sendTerminalLine('echo %WSTERM_ESC%[31mWTERMINAL_ANSI_ROJO%WSTERM_ESC%[0m', cell);
@@ -14901,13 +18460,6 @@ try {
         await clickWhenReady('[data-testid="toolbar-library"]');
         await clickWhenReady('[data-testid="scripts-types"] > summary');
         await clickWhenReady('[data-testid="scripts-types"] .filter-group-expand');
-        // Un grupo con subgrupos («Scripts Linux» → POSIX, Fish) solo muestra
-        // casillas al desplegar también un subgrupo.
-        await waitUntil(async () => (await findAll('[data-testid="scripts-types"] .types-options input[type="checkbox"], [data-testid="scripts-types"] .filter-subgroup .filter-group-expand')).length > 0,
-            10000, 'casillas o subgrupos de la Biblioteca');
-        if ((await findAll('[data-testid="scripts-types"] .types-options input[type="checkbox"]')).length === 0) {
-            await clickWhenReady('[data-testid="scripts-types"] .filter-subgroup .filter-group-expand');
-        }
         let before = null;
         await waitUntil(async () => {
             before = await clickByScript(`const box = document.querySelector('[data-testid="scripts-types"] .types-options input[type="checkbox"]');
@@ -14935,7 +18487,7 @@ try {
         smokeReport.focusedScenario = 'appearance';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
-        process.stdout.write('E2E apariencia OK: base neutra, recoloreado opcional, tema propio, paleta ANSI y Biblioteca abierta.\n');
+        process.stdout.write('E2E apariencia OK: base neutra, recoloreado opcional, editor de temas, tema propio retocado, paletas ANSI y Biblioteca abierta.\n');
     } else if (ansiStylesOnly) {
         markPhase('colores ANSI y atributos de texto');
         await waitForBannerPanes(1, 60000);
@@ -15073,7 +18625,7 @@ try {
         await pressKeys('\uE007');
         await findWhenReady('[data-testid="settings-tab-behavior"]', 15000);
         await closedPalette('la paleta se cierra al ejecutar');
-        await clickWhenReady('[data-testid="settings-tab-shortcuts"]');
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
         const shortcutField = await findWhenReady('[data-testid="shortcut-shortcutCommandPalette"]');
         results.settingsShortcut = String(await property(shortcutField, 'value') ?? '');
         if (results.settingsShortcut.toLowerCase() !== 'ctrl+shift+p') problems.push(`el atajo de Ajustes no es Ctrl+Shift+P: ${results.settingsShortcut}`);
@@ -15369,8 +18921,21 @@ try {
             await expectRow(':set copyOnSelect quizas', /on.*off.*copyOnSelect|copyOnSelect.*on.*off/u, ':set rechaza un sí/no que no lo es');
             await expectRow(':set terminalScrollSensitivity 99', /terminalScrollSensitivity.*99/u, ':set avisa si el backend no acepta el valor');
             if ((await invokeJson('settings_get')).preferences.terminalScrollSensitivity === 99) throw new Error(':set guardó un valor fuera de rango');
+            await expectRow(':set shortcutRenameTab ctrl+alt+j', /shortcutRenameTab = "ctrl\+alt\+j"\.?$/u, ':set pone un atajo');
+            await expectRow(':set shortcutRenameTab ""', /shortcutRenameTab = ""\.?$/u, ':set "" lo quita');
             await expectRow(':set list python', /pythonReplVisibleWidth = /u, ':set list filtra por texto');
             await expectRow(':set noexiste 1', /noexiste/u, ':set avisa de un ajuste desconocido');
+            // Varias líneas escritas de golpe: las de después esperan a que acabe la
+            // orden interna en vez de colarse en la shell o perderse.
+            await focusTerminal((await findAllWithin(cell, '.xterm'))[0][elementKey], (await findAllWithin(cell, '.xterm-helper-textarea'))[0][elementKey]);
+            await request(`/session/${sessionId}/element/${(await findAllWithin(cell, '.xterm-helper-textarea'))[0][elementKey]}/value`, 'POST', {
+                text: [':set copyOnSelect on', ':set copyOnSelect off', 'echo fin-de-las-seguidas', ''].join('\uE007'),
+            });
+            await waitUntil(async () => (await rows()).includes('fin-de-las-seguidas'), 15000, 'la orden de la shell que iba detrás de dos internas');
+            await waitUntil(prompt, 15000, 'prompt tras las órdenes seguidas');
+            const together = (await rows()).join('\n');
+            if (/no se reconoce|is not recognized/u.test(together)) throw new Error(`Una orden interna acabó en la shell:\n${together}`);
+            if ((await invokeJson('settings_get')).preferences.copyOnSelect !== false) throw new Error('De dos :set seguidos no manda el último');
             await captureScreenshot('set-desde-la-terminal');
         } finally {
             await invokeJson('settings_save', { incoming: before }).catch(() => undefined);
@@ -15380,7 +18945,7 @@ try {
         smokeReport.focusedScenario = 'internal-set';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
-        process.stdout.write('E2E :set OK: sí/no, nombre con guiones, valor no válido, fuera de rango, lista filtrada y ajuste desconocido.\n');
+        process.stdout.write('E2E :set OK: sí/no, nombre con guiones, valor no válido, fuera de rango, lista filtrada, ajuste desconocido y varias órdenes escritas de golpe.\n');
     } else if (process.env.E2E_NOTICES_ONLY === '1') {
         // 22-11 (Romen: «¿hay test para los popups?»): los avisos que en las
         // pruebas no salen solos se sacan con el forzado de pruebas de la app.
@@ -15397,7 +18962,12 @@ try {
             { kind: 'shellAssist', id: 'shell-assist-offer', key: 'offerShellAssist' },
             { kind: 'portableProfile', id: 'profile-offer', key: 'offerPortableProfile' },
             { kind: 'packageUpdates', id: 'package-update', key: 'checkPackageUpdatesOnStartup', box: 'package-update-now' },
+            // 21-12: releases y clones de los proyectos de GitHub.
+            { kind: 'projectUpdates', id: 'project-update', key: 'checkProjectUpdatesOnStartup' },
             { kind: 'appUpdate', id: 'update', key: 'checkUpdatesOnStartup', box: 'update-never' },
+            // 21-12: algo impide virtualizar al abrir WSL (con datos de prueba:
+            // la VM sin virtualización anidada). No necesita WSL.
+            { kind: 'wslVirtualization', id: 'wsl-virtualization-notice', key: 'checkWslVirtualization' },
         ];
         const results = [];
         for (const notice of notices) {
@@ -15407,6 +18977,43 @@ try {
             const shown = () => visible(notice.box ?? notice.id);
             await waitUntil(shown, 10000, `aparece el aviso ${notice.id}`);
             await captureScreenshot(`aviso-${notice.id}`);
+            if (notice.kind === 'wslVirtualization') {
+                const text = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                    script: 'return document.querySelector(\'[data-testid="wsl-virtualization-notice"]\')?.textContent ?? "";',
+                    args: [],
+                });
+                // El texto dice qué falta y qué hacer, no solo que algo falla.
+                if (!/VT-x/u.test(String(text)) || !/BIOS/u.test(String(text))) throw new Error(`El aviso de virtualización no dice qué hacer: ${text}`);
+            }
+            if (notice.kind === 'packageUpdates') {
+                // 23-12 (ESTANDARIZAR): cada origen con pendientes tiene su
+                // botón, pip incluido (antes solo WinGet y Chocolatey).
+                for (const source of ['winget', 'choco', 'pip']) {
+                    if (!(await visible(`package-update-source-${source}`))) throw new Error(`El aviso de actualizaciones no ofrece actualizar ${source}`);
+                }
+                // 23-12 (MODULARIZAR): «No avisar de pip» quita solo pip del
+                // aviso y lo guarda en packageUpdateMutedSources; el resto sigue.
+                await clickWhenReady('[data-testid="package-update-choose"]');
+                await findWhenReady('[data-testid="package-update-mute-pip"]');
+                // Build 15: con tres orígenes la fila no bajaba de línea y
+                // «Ahora no» quedaba fuera de la ventana.
+                const outside = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                    script: `return [...document.querySelectorAll('[data-testid^="package-update-"]')]
+                        .filter((node) => { const box = node.getBoundingClientRect();
+                            return box.left < 0 || box.top < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1; })
+                        .map((node) => node.dataset.testid);`,
+                    args: [],
+                });
+                if (outside.length) throw new Error(`Botones del aviso fuera de la ventana: ${outside.join(', ')}`);
+                await captureScreenshot('aviso-package-update-elegir');
+                await clickWhenReady('[data-testid="package-update-mute-pip"]');
+                await waitUntil(async () => !(await visible('package-update-mute-pip')), 5000, 'pip sale del aviso');
+                if (!(await visible('package-update-source-winget'))) throw new Error('«No avisar de pip» cerró también los demás orígenes');
+                await waitUntil(async () => String((await invokeJson('settings_get')).preferences.packageUpdateMutedSources ?? '').split(',').includes('pip'),
+                    5000, 'pip guardado en packageUpdateMutedSources');
+                await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, packageUpdateMutedSources: '' } });
+                recordEvent('package-update-mute', { muted: 'pip', othersKept: true });
+            }
             await clickWhenReady(`[data-testid="${notice.id}-dismiss"]`);
             await waitUntil(async () => !(await shown()), 5000, `«Ahora no» cierra ${notice.id}`);
             if ((await pref(notice.key)) !== true) throw new Error(`«Ahora no» de ${notice.id} no debe apagarlo para siempre`);
@@ -15414,17 +19021,61 @@ try {
             await waitUntil(shown, 10000, `vuelve el aviso ${notice.id}`);
             await clickWhenReady(`[data-testid="${notice.id}-never"]`);
             await waitUntil(async () => !(await shown()), 5000, `«No volver a mostrar» cierra ${notice.id}`);
-            await waitUntil(async () => (await pref(notice.key)) === false, 5000, `«No volver a mostrar» guarda ${notice.key}`);
-            // Y que la interfaz ya lo tenga: el backend lo guarda antes (24-11).
-            await waitUntil(async () => (await request(`/session/${sessionId}/execute/sync`, 'POST', {
-                script: 'return window.__wtE2ePreference?.(arguments[0]);',
-                args: [notice.key],
-            })) === false, 5000, `la interfaz recibe ${notice.key} apagado`);
+            await waitForPreference(notice.key, false, `«No volver a mostrar» guarda ${notice.key}`, 5000);
             await force(notice.kind);
             await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
             if (await shown()) throw new Error(`${notice.id} sale aunque se pidió no volver a mostrarlo`);
             results.push({ id: notice.id, dismiss: true, never: true });
         }
+        // Con solo el perfil automático (20-12): el aviso dice que existe y
+        // que lo que falta es uno propio.
+        // El bucle de arriba acaba de apagarlo con «No volver a mostrar», y
+        // guardarlo directamente en el backend no avisa a la interfaz, que
+        // seguía con false y negaba el forzado (build 11, 21-12). Se guarda por
+        // la interfaz, como desde Ajustes, y se espera a que lo tenga.
+        await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: 'return window.__wtE2eSavePreferences(arguments[0]).then(() => true);',
+            args: [{ offerPortableProfile: true }],
+        });
+        await waitUntil(async () => (await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: 'return window.__wtE2ePreference?.(arguments[0]);',
+            args: ['offerPortableProfile'],
+        })) === true, 5000, 'la interfaz recibe offerPortableProfile encendido');
+        await waitUntil(async () => (await force('portableProfileAuto')) === true, 5000, 'la interfaz acepta forzar el aviso del perfil automático');
+        await waitUntil(() => visible('profile-offer-auto'), 10000, 'el aviso del perfil nombra el automático');
+        {
+            const text = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                script: 'return document.querySelector(\'[data-testid="profile-offer-auto"]\')?.textContent ?? "";',
+                args: [],
+            });
+            if (!String(text).includes('WTerminal-Perfil-automatico.ps1')) throw new Error(`El aviso no nombra el perfil automático: ${text}`);
+        }
+        await captureScreenshot('aviso-profile-offer-automatico');
+        await clickWhenReady('[data-testid="profile-offer-dismiss"]');
+        await waitUntil(async () => !(await visible('profile-offer')), 5000, '«Ahora no» cierra el aviso del perfil automático');
+        results.push({ id: 'profile-offer-auto', dismiss: true });
+        // Herramienta que falta (20-12): popup con Sí / No / Más tarde / No
+        // volver a mostrar. «Sí» instalaría de verdad: aquí solo los otros.
+        await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, suggestMissingTools: true } });
+        for (const button of ['no', 'later', 'never-dialog']) {
+            await force('missingTool');
+            await waitUntil(() => visible('missing-tool-dialog'), 10000, `aparece el popup de herramienta que falta (${button})`);
+            if (button === 'no') await captureScreenshot('aviso-missing-tool-dialog');
+            await clickWhenReady(`[data-testid="missing-tool-${button}"]`);
+            await waitUntil(async () => !(await visible('missing-tool-dialog')), 5000, `«${button}» cierra el popup`);
+            if (button === 'later') {
+                // «Más tarde»: no vuelve en esta sesión por sí solo.
+                const again = await request(`/session/${sessionId}/execute/sync`, 'POST', {
+                    script: 'return window.__wtE2eForceNotice?.("missingToolUnasked") ?? null;',
+                    args: [],
+                });
+                await new Promise((resolveDelay) => setTimeout(resolveDelay, 800));
+                if (again !== false && await visible('missing-tool-dialog')) throw new Error('«Más tarde» no debe volver a ofrecerlo solo');
+            }
+        }
+        await waitUntil(async () => (await pref('suggestMissingTools')) === false, 5000, '«No volver a mostrar» guarda suggestMissingTools');
+        await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, suggestMissingTools: true } });
+        results.push({ id: 'missing-tool-dialog', no: true, later: true, never: true });
         // Consejero de IA: en cmd solo avisa cuando la orden no existe (24-11:
         // con `cmd /c exit 3` no salía nunca y la prueba no había pasado aún).
         await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, agentChat: true, agentChatAdvisor: true } });
@@ -15470,7 +19121,7 @@ try {
         await waitUntil(async () => (await pref('agentChatAdvisor')) === false, 5000, '«No volver a mostrar» guarda agentChatAdvisor');
         results.push({ id: 'agent-chat-advice', never: true });
         notices.push({ key: 'agentChatAdvisor' });
-        // Ajustes › Avisos: «Restaurar» los devuelve todos.
+        // Ajustes › Aplicación › Avisos: «Restaurar» los devuelve todos.
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await clickWhenReady('[data-testid="settings-notices-restore"]');
         await waitUntil(async () => {
@@ -15484,7 +19135,7 @@ try {
         smokeReport.focusedScenario = 'notices';
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
-        process.stdout.write('E2E avisos emergentes OK: gsudo, ayudante de la shell, perfil portable, actualizaciones y consejero de IA (Ahora no, No volver a mostrar y Restaurar).\n');
+        process.stdout.write('E2E avisos emergentes OK: gsudo, ayudante de la shell, perfil portable, actualizaciones, virtualización al abrir WSL y consejero de IA (Ahora no, No volver a mostrar y Restaurar).\n');
     } else if (process.env.E2E_SHORTCUTS_ONLY === '1') {
         await exerciseAllShortcuts();
         await assertCurrentLog();
@@ -15493,6 +19144,14 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write('E2E atajos de teclado OK.\n');
+    } else if (process.env.E2E_SETTINGS_EFFECTS_ONLY === '1') {
+        await exerciseSettingsEffects();
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'settings-effects';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write('E2E efecto de cada ajuste visible OK.\n');
     } else if (process.env.E2E_SETTINGS_ROUNDTRIP_ONLY === '1') {
         await exerciseSettingsRoundtrip();
         await assertCurrentLog();
@@ -15754,7 +19413,7 @@ try {
         // pestaña donde acabó, cuántas entregas separan el principio de la
         // línea tecleada de su final. Escrita de golpe, las dos marcas llegan
         // en la misma entrega; tecla a tecla, en entregas distintas.
-        const launch = async ({ name, atOnce, startMark, endMark, outputMark }) => {
+        const launch = async ({ name, atOnce, startMark, endMark, outputMark, resizing = false }) => {
             await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, actionCommandsAtOnce: atOnce } });
             await runScript('window.__wtLibraryChunks = []; return true;');
             await clickWhenReady('[data-testid="toolbar-library"]');
@@ -15763,7 +19422,12 @@ try {
             const button = item?.querySelector('button.run');`;
             await waitUntil(async () => runScript(`${findButton} return Boolean(button && !button.disabled);`, [name]),
                 20000, `${name} en la Biblioteca`);
-            await runScript(`${findButton} button.click(); return true;`, [name]);
+            // Con `resizing`, la consola redibuja (con sus saltos de línea) a media orden.
+            await runScript(`${findButton} button.click();
+                if (arguments[1]) for (let step = 0; step < 12; step += 1) {
+                    setTimeout(() => window.__TAURI_INTERNALS__.invoke('pty_resize', { tabId: 'tab-1', cols: 1024, rows: 29 + step % 2, exact: false }), step * 12);
+                }
+                return true;`, [name, resizing]);
             // La pestaña donde acabó el script: la que enseña su salida (la
             // marca puede llegar partida entre entregas, se busca en lo
             // juntado de cada pestaña).
@@ -15794,11 +19458,11 @@ try {
                 if (end < 0 && text.includes(squeeze(endMark))) end = index;
             });
             return {
-                name, atOnce, tabId, chunks: chunks.length, start, end,
+                name, atOnce, resizing, tabId, chunks: chunks.length, start, end,
                 // Para el informe: qué trae cada entrega desde el principio de la
-                // línea (recortado), para ver qué la partió.
+                // línea (entero si llegó partida), para ver qué la partió.
                 detail: chunks.slice(Math.max(0, start - 1), Math.max(start, end) + 2)
-                    .map((data) => JSON.stringify(data.slice(0, 160))),
+                    .map((data) => JSON.stringify(data.slice(0, start === end ? 160 : 4000))),
             };
         };
         const cmdMarks = { startMark: '"%WSTERM_UI%\\ui-', endMark: '-fin.cmd"' };
@@ -15809,11 +19473,19 @@ try {
             // De referencia, con la opción apagada: así se ve escribir.
             runs.push(await launch({ name: batName, atOnce: false, ...cmdMarks, outputMark: 'hola-biblioteca-bat' }));
             runs.push(await launch({ name: batName, atOnce: true, ...cmdMarks, outputMark: 'hola-biblioteca-bat' }));
+            for (let time = 0; time < 3; time += 1) {
+                runs.push(await launch({ name: batName, atOnce: true, resizing: true, ...cmdMarks, outputMark: 'hola-biblioteca-bat' }));
+            }
             // Un .ps1 desde cmd abre una pestaña de PowerShell nueva: la orden
             // espera en cola a que arranque.
             runs.push(await launch({ name: ps1Name, atOnce: true, ...psMarks, outputMark: 'hola-biblioteca-ps1' }));
             // Y otra vez, ya con esa pestaña abierta y activa.
             runs.push(await launch({ name: ps1Name, atOnce: true, ...psMarks, outputMark: 'hola-biblioteca-ps1' }));
+            // La orden interna, más ancha que la ventana, ya se borró: la barra horizontal se va con ella.
+            const barShown = async () => runScript(`return document.querySelector('.tab-pane:not(.hidden)')?.dataset.horizontalOverflow === 'true';`);
+            const barSince = Date.now();
+            await waitUntil(async () => !(await barShown()), 8000, 'barra horizontal retirada tras la orden de una vez');
+            recordEvent('library-at-once-bar', { goneMs: Date.now() - barSince, passed: true });
             await captureScreenshot('biblioteca-de-una-vez');
         } finally {
             await invokeJson('settings_save', { incoming: { ...(await invokeJson('settings_get')).preferences, actionCommandsAtOnce: false } }).catch(() => undefined);
@@ -15834,6 +19506,122 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write('E2E scripts de la Biblioteca de una vez OK.\n');
+    } else if (libraryTypesOnly) {
+        markPhase('tipos de archivo de la Biblioteca');
+        await waitForBannerPanes(1, 60000);
+        await switchToEnvironment('cmd');
+        const runScript = (script, args = []) => request(`/session/${sessionId}/execute/sync`, 'POST', { script, args });
+        const cell = await activeTerminalCell();
+        await waitUntil(async () => (await terminalRowSnapshot(cell)).rows
+            .some((row) => /^[A-Za-z]:\\[^>]*>$/u.test(row.text.trimEnd())), 60000, 'prompt de cmd');
+        // Un proyecto de Rust, con un espacio en la ruta: su código no es algo
+        // que lanzar y lo de sus herramientas sí.
+        const root = await temporaryFolder('wterminal e2e tipos-');
+        const before = (await invokeJson('settings_get')).preferences;
+        const save = async (changes) => invokeJson('settings_save', {
+            incoming: { ...(await invokeJson('settings_get')).preferences, ...changes },
+        });
+        const files = {
+            'src/main.rs': 'fn main() { println!("no-soy-una-herramienta"); }\n',
+            'scripts/generar tabla.rs': 'fn main() { println!("tabla-{}", std::env::args().skip(1).collect::<Vec<_>>().join("+")); }\n',
+            'notas.wte2e': 'orden-propia-ok\r\n',
+            'tarea.cmd': '@echo cmd-de-siempre\r\n',
+            'datos.db': '',
+        };
+        const problems = [];
+        const results = {};
+        try {
+            for (const [name, text] of Object.entries(files)) {
+                await mkdir(dirname(join(root, name)), { recursive: true });
+                await writeFile(join(root, name), text);
+            }
+            await save({ scriptRunCommands: 'wte2e=cmd /d /c type {file}' });
+            await sendTerminalLine(`cd /d "${root}"`);
+            const openHere = async () => {
+                await clickWhenReady('[data-testid="toolbar-library"]');
+                await waitUntil(async () => (await findAll('[role="dialog"] .modes button')).length === 2, 10000, 'pestañas de la Biblioteca');
+                await runScript(`document.querySelectorAll('[role="dialog"] .modes button')[1].click(); return true;`);
+                await waitUntil(async () => runScript(`return (document.querySelector('[role="dialog"] .toolbar .path')?.textContent ?? '').includes(arguments[0])
+                    && document.querySelectorAll('[data-testid="scripts-types"] .filter-group').length > 0;`, [basename(root)]),
+                20000, 'Ruta actual del proyecto de prueba');
+            };
+            const shown = () => runScript(`return [...document.querySelectorAll('[role="dialog"] .item')].map((item) => ({
+                name: (item.querySelector('.name')?.lastChild?.textContent ?? '').trim(),
+                run: Boolean(item.querySelector('button.run')),
+                open: [...item.querySelectorAll('button')].some((button) => button.getAttribute('aria-label') === 'Abrir'),
+            }));`);
+            const names = async () => (await shown()).map((item) => item.name).sort();
+
+            // 1. La lista llega entera del backend: la misma tabla.
+            await openHere();
+            await clickWhenReady('[data-testid="scripts-types"] > summary');
+            const panel = await invokeJson('scripts_list', { categories: [] });
+            results.groups = await runScript(`return [...document.querySelectorAll('[data-testid="scripts-types"] .filter-group')].map((group) => group.dataset.group);`);
+            if (JSON.stringify(results.groups) !== JSON.stringify(panel.filters.map((group) => group.id))) problems.push(`los grupos no son los del backend: ${results.groups}`);
+            for (const id of ['shells', 'windows', 'scripting', 'jvm', 'compiled', 'functional', 'math', 'databases', 'tools', 'machines', 'custom', 'packages', 'content', 'media']) {
+                if (!results.groups.includes(id)) problems.push(`falta el grupo ${id}`);
+            }
+            results.types = panel.filters.reduce((total, group) => total + group.types.length, 0);
+            const counter = await textOf(await findWhenReady('[data-testid="scripts-types"] > summary .count'));
+            if (!counter.trim().endsWith(`/${results.types}`)) problems.push(`el contador dice ${counter} y hay ${results.types} tipos`);
+            // 2. De fábrica, solo lo de siempre.
+            results.byDefault = await names();
+            if (results.byDefault.join() !== 'tarea.cmd') problems.push(`de fábrica salen: ${results.byDefault}`);
+            // 3. Rust y lo del usuario, con sus casillas: la herramienta sí, el
+            //    código fuente no.
+            const tick = async (group, type) => {
+                await runScript(`const button = document.querySelector('.filter-group[data-group="' + arguments[0] + '"] .filter-group-expand');
+                    if (button.getAttribute('aria-expanded') !== 'true') button.click(); return true;`, [group]);
+                await clickInView(await findWhenReady(`.filter-group[data-group="${group}"] input[data-type="${type}"]`));
+            };
+            await tick('compiled', 'rs');
+            await tick('custom', 'wte2e');
+            await waitUntil(async () => (await names()).length === 3, 15000, 'lo de las casillas nuevas')
+                .catch(() => undefined);
+            results.ticked = await shown();
+            if ((await names()).join() !== 'generar tabla.rs,notas.wte2e,tarea.cmd') problems.push(`con Rust y lo propio salen: ${JSON.stringify(results.ticked)}`);
+            await captureScreenshot('biblioteca-tipos-de-la-tabla');
+            // Lo que tiene su programa también se abre; un .cmd solo se ejecuta.
+            const rust = results.ticked.find((item) => item.name.endsWith('.rs'));
+            const batch = results.ticked.find((item) => item.name.endsWith('.cmd'));
+            if (!rust?.run || !rust?.open || !batch?.run || batch?.open) problems.push(`botones: ${JSON.stringify({ rust, batch })}`);
+            // 4. Se ejecuta con la orden de la tabla, con sus argumentos, y lo
+            //    del usuario con la suya.
+            const launch = async (name, args, expected) => {
+                await runScript(`const item = [...document.querySelectorAll('[role="dialog"] .item')].find((node) => (node.querySelector('.name')?.textContent ?? '').includes(arguments[0]));
+                    // Los resultados van en un desplegable por carpeta.
+                    const folder = item.closest('details');
+                    if (folder && !folder.open) folder.querySelector('summary').click();
+                    if (arguments[1]) item.querySelector('.actions button:nth-child(2)').click();
+                    return true;`, [name, args]);
+                if (args) {
+                    const input = await findWhenReady('[role="dialog"] .args input');
+                    await clickInView(input);
+                    await request(`/session/${sessionId}/element/${input}/value`, 'POST', { text: args });
+                }
+                await runScript(`const item = [...document.querySelectorAll('[role="dialog"] .item')].find((node) => (node.querySelector('.name')?.textContent ?? '').includes(arguments[0]));
+                    item.querySelector('button.run').click(); return true;`, [name]);
+                // La salida, no la orden: en una línea que es solo eso.
+                await waitUntil(async () => (await scrollbackTerminalTextWithin(await activeTerminalCell()))
+                    .split('\n').some((line) => line.trim() === expected), 90000, `${name} escribe ${expected}`);
+            };
+            if (problems.length === 0) {
+                await launch('generar tabla.rs', 'uno dos', 'tabla-uno+dos');
+                await openHere();
+                await waitUntil(async () => (await names()).includes('notas.wte2e'), 15000, 'la selección se conserva');
+                await launch('notas.wte2e', '', 'orden-propia-ok');
+            }
+        } finally {
+            await save({ scriptRunCommands: before.scriptRunCommands ?? '' }).catch(() => undefined);
+        }
+        recordEvent('library-types', { results, problems, passed: problems.length === 0 });
+        if (problems.length) throw new Error(`Tipos de la Biblioteca: ${problems.join('; ')}`);
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'library-types';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E tipos de la Biblioteca OK: ${results.types} en ${results.groups.length} grupos, Rust y una orden propia ejecutados desde el panel.\n`);
     } else if (commandMarksOnly) {
         markPhase('marcas de orden OSC 133');
         // `command-marks` retrasa el inventario completo para que el fallo de
@@ -15888,8 +19676,7 @@ try {
                     // Por la app, como el usuario: el frontend no relee ajustes
                     // guardados por fuera.
                     await sendTerminalKeys(':set agentChatAdvisor on', cell, { enter: true, settle: true });
-                    await waitUntil(async () => (await invokeJson('settings_get')).preferences.agentChatAdvisor === true,
-                        5000, `${shell.id}: :set agentChatAdvisor on`);
+                    await waitForPreference('agentChatAdvisor', true, `${shell.id}: :set agentChatAdvisor on`, 5000);
                 }
                 before = await marks(cell);
                 await sendTerminalKeys(shell.fail, cell, { enter: true, settle: true });
@@ -15939,8 +19726,7 @@ try {
             await captureScreenshot(`marcas-${shell.id}`);
             if (shell.advisor) {
                 await sendTerminalKeys(':set agentChatAdvisor off', cell, { enter: true, settle: true });
-                await waitUntil(async () => (await invokeJson('settings_get')).preferences.agentChatAdvisor === false,
-                    5000, `${shell.id}: :set agentChatAdvisor off`);
+                await waitForPreference('agentChatAdvisor', false, `${shell.id}: :set agentChatAdvisor off`, 5000);
             }
             results.push({ shell: shell.id, ...(await marks(cell)) });
         }
@@ -16205,9 +19991,31 @@ try {
         if (left?.busy !== 'running') throw new Error(`La que sigue en marcha se queda: ${JSON.stringify(left)}`);
         // La que queda termina sola; los ajustes, como estaban.
         await waitUntil(async () => (await tabState(secondId))?.busy !== 'running', 25000, 'la segunda orden termina');
+
+        // Limpiar la pantalla también es una orden que termina: la pestaña se
+        // quedaba ocupada y llamada «clear» hasta la siguiente (26-12), y a
+        // ratos el consejero avisaba de un código que nadie había visto.
+        const cleared = {};
+        const installed = ((await invokeJson('env_list', { tabId: null })).envs ?? []).filter((environment) => environment.available).map((environment) => environment.id);
+        for (const shell of ['cmd', 'powershell', 'gitbash', ...(SKIP_WSL ? [] : ['wsl:Ubuntu'])].filter((id) => installed.includes(id))) {
+            await switchToEnvironment(shell);
+            const pane = await activeTerminalCell();
+            const paneData = () => runScript(`const host = arguments[0].querySelector('.tab-pane:not(.hidden)') ?? arguments[0].closest('.tab-pane');
+                return { count: Number(host?.dataset.commandCount ?? 0), exit: host?.dataset.lastExitCode ?? '' };`, [{ [elementKey]: pane }]);
+            await waitUntil(async () => snapshotPromptVisible(await terminalRowSnapshot(pane)), 60000, `${shell}: prompt`);
+            const before = await paneData();
+            await sendTerminalLine(shell === 'cmd' ? 'cls' : 'clear', pane);
+            await waitUntil(async () => (await paneData()).count > before.count, 15000, `${shell}: la limpieza cuenta como orden terminada`);
+            cleared[shell] = (await paneData()).exit;
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 3000));
+            const after = await tabState(secondId);
+            if (after.busy !== '') throw new Error(`${shell}: tras limpiar la pantalla la pestaña sigue ocupada: ${JSON.stringify(after)}`);
+            if (!['', 'null', '0'].includes(cleared[shell])) throw new Error(`${shell}: limpiar la pantalla dio el código ${cleared[shell]}`);
+        }
+        await captureScreenshot('pestanas-ocupadas-tras-limpiar');
         await runScript('return window.__wtE2eSavePreferences(arguments[0]).then(() => true);', [restore]);
 
-        recordEvent('busy-tabs', { notice, passed: true });
+        recordEvent('busy-tabs', { notice, cleared, passed: true });
         await assertCurrentLog();
         phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
         smokeReport.focusedScenario = 'busy-tabs';
@@ -16890,7 +20698,7 @@ try {
         });
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await findWhenReady('[role="dialog"]');
-        await clickWhenReady('[data-testid="settings-tab-behavior"]');
+        await clickWhenReady('[data-testid="settings-tab-environments"]');
         let store = null;
         await waitUntil(async () => {
             store = await readStore();
@@ -17032,7 +20840,7 @@ try {
         // panel se cerró para usar la terminal): se abre, se cuentan y se
         // vuelve a cerrar.
         await clickWhenReady('[data-testid="toolbar-settings"]');
-        await clickWhenReady('[data-testid="settings-tab-behavior"]');
+        await clickWhenReady('[data-testid="settings-tab-environments"]');
         let headers = [];
         await waitUntil(async () => {
             headers = await request(`/session/${sessionId}/execute/sync`, 'POST', {
@@ -17065,7 +20873,7 @@ try {
             const toolsSaved = (on) => waitUntil(async () => (await invokeJson('settings_get')).preferences.toolchainStoreTools === on,
                 10000, `«Herramientas y lenguajes nuevos» ${on ? 'encendida' : 'apagada'} en las preferencias`);
             await clickWhenReady('[data-testid="toolbar-settings"]');
-            await clickWhenReady('[data-testid="settings-tab-behavior"]');
+            await clickWhenReady('[data-testid="settings-tab-environments"]');
             await clickInView(await findWhenReady('[data-testid="settings-store-category-tools"]'));
             await toolsSaved(false);
             await clickWhenReady('[role="dialog"] .panel-close');
@@ -17073,7 +20881,7 @@ try {
             const prefixOff = await echoVariable('npm_config_prefix');
             if (prefixOff !== '%npm_config_prefix%') categoryProblems.push(`npm_config_prefix con la categoría apagada: ${prefixOff}`);
             await clickWhenReady('[data-testid="toolbar-settings"]');
-            await clickWhenReady('[data-testid="settings-tab-behavior"]');
+            await clickWhenReady('[data-testid="settings-tab-environments"]');
             // Sin centralizar se sigue viendo, con la carpeta de siempre de la
             // herramienta y su espacio, nunca la carpeta propia vacía.
             let offRow = null;
@@ -17168,7 +20976,7 @@ try {
             // Ajustes debe ver lo descargado y poder vaciarlo.
             await clickWhenReady('[data-testid="toolbar-settings"]');
             await findWhenReady('[role="dialog"]');
-            await clickWhenReady('[data-testid="settings-tab-behavior"]');
+            await clickWhenReady('[data-testid="settings-tab-environments"]');
             await clickInView(await findWhenReady('[data-testid="settings-toolchain-store-refresh"]'));
             await waitUntil(async () => {
                 store = await readStore();
@@ -17210,7 +21018,7 @@ try {
         const storeView = {};
         try {
             await clickWhenReady('[data-testid="toolbar-settings"]');
-            await clickWhenReady('[data-testid="settings-tab-behavior"]');
+            await clickWhenReady('[data-testid="settings-tab-environments"]');
             await clickInView(await findWhenReady('[data-testid="settings-toolchain-store-view"]'));
             await findWhenReady('[data-testid="store-view"]', 15000);
             storeView.categories = (await findAll('[data-testid="store-category-dir"]')).length;
@@ -17827,6 +21635,20 @@ try {
         smokeReport.status = 'passed';
         smokeReport.logValidated = true;
         process.stdout.write(`E2E cursor OK: animación desenfocada viva y cursor enfocado restaurado (${Date.now() - smokeStartedAt} ms).\n`);
+    } else if (process.env.E2E_HORIZONTAL_READ_ONLY === '1') {
+        markPhase('leer una línea larga con la barra horizontal');
+        await waitForBannerPanes(1, 20000);
+        await exerciseHorizontalTypingSteady();
+        await exerciseHorizontalGestureDuringFit();
+        await exerciseWideLineLeftBehind();
+        await exerciseHorizontalReadingFocus();
+        const held = await exerciseHorizontalReadingHold();
+        await assertCurrentLog();
+        phaseTimings.push({ name: phaseName, durationMs: Date.now() - phaseStartedAt });
+        smokeReport.focusedScenario = 'horizontal-read';
+        smokeReport.status = 'passed';
+        smokeReport.logValidated = true;
+        process.stdout.write(`E2E lectura horizontal OK: la vista no se mueve sola en ${held.length} casos (${Date.now() - smokeStartedAt} ms).\n`);
     } else if (horizontalOnly) {
         markPhase('integridad horizontal y reflujo de comandos');
         await waitForBannerPanes(1, 20000);
@@ -17911,7 +21733,7 @@ try {
         const children = await findAllWithin(dotnetDetails, '[data-testid="dependency-subgroup"][data-subgroup-level="child"] > summary');
         const childText = (await Promise.all(children.map((item) => textOf(item[elementKey])))).join('\n');
         if (!/Paket/i.test(childText)) throw new Error('Paket no aparece como categoría hija de .NET');
-        if ((await findAllWithin(dotnetDetails, '[data-action-id="framework-paket"]')).length === 0) {
+        if ((await findAllWithin(dotnetDetails, '[data-action-id^="framework-paket"]')).length === 0) {
             throw new Error('Paket no conserva sus acciones dentro de su categoría');
         }
         await captureScreenshot('framework-categories-nested');
@@ -18274,6 +22096,42 @@ try {
         // Lee todo el árbol visible. Cada sección y grupo se desplaza hasta la
         // ventana antes de inspeccionarse, de modo que las capturas demuestran
         // también el recorrido visual y no solo el contenido del DOM.
+        // La primera, la del medio, la última y una de cada estado y botón.
+        const sampledActions = (actions) => {
+            const kinds = new Map(actions.map((action) => [`${action.state}|${action.buttonTexts}`, action]));
+            return actions.filter((action, index) => [0, Math.floor(actions.length / 2), actions.length - 1].includes(index)
+                || [...kinds.values()].includes(action));
+        };
+        // Todas las tarjetas de un grupo, en una sola lectura: con sitio en la
+        // pantalla, con el botón dentro del panel y sin textos cortados. Se
+        // abren y se miden en el mismo paso, antes de que el acordeón
+        // exclusivo pueda cerrar alguna.
+        const unreadableCards = async (sectionId, groupIndex) => await request(`/session/${sessionId}/execute/sync`, 'POST', {
+            script: `const section = [...document.querySelectorAll('[data-testid="dependency-section"]')]
+                    .find((candidate) => candidate.getAttribute('data-section-id') === arguments[0]);
+                const group = section?.querySelectorAll('[data-testid="dependency-group"]')?.[arguments[1]];
+                if (!group) return { blind: ['no está el grupo'], problems: [] };
+                for (let details = group; details; details = details.parentElement?.closest('details')) details.open = true;
+                group.querySelectorAll('details').forEach((details) => { details.open = true; });
+                const panel = group.closest('.panel-scroll').getBoundingClientRect();
+                const problems = [];
+                for (const node of group.querySelectorAll('[data-testid="dependency-action"]')) {
+                    const box = node.getBoundingClientRect();
+                    const id = node.getAttribute('data-action-id');
+                    if (!box.width || !box.height) problems.push(id + ': no se ve');
+                    else if (box.left < panel.left - 1 || box.right > panel.right + 1) problems.push(id + ': se sale del panel');
+                }
+                // Lo que vale para toda la herramienta va en su cabecera, no en cada
+                // acción. Las distribuciones por instalar son programas distintos.
+                for (const card of group.querySelectorAll('details:not(:has(details))')) {
+                    if (card.querySelector('[data-action-id^="wsl-distro-"]')) continue;
+                    const said = [...card.querySelectorAll('.description, .hint:not(.admin-hint, .detection-unknown)')].map((node) => node.textContent.trim());
+                    for (const text of new Set(said.filter((text, index) => said.indexOf(text) !== index))) problems.push('«' + text.slice(0, 60) + '» se repite en la misma tarjeta');
+                }
+                const { blind, texts } = (${cutTexts})();
+                return { blind, problems: [...problems, ...texts.map((text) => '«' + text + '» no se lee entero')] };`,
+            args: [sectionId, groupIndex],
+        });
         const collectDependencyAudit = async (pass, {
             visual = captureScreenshots || captureVideo,
             // Las dos pasadas deben demostrar el mismo recorrido visual. La
@@ -18403,18 +22261,27 @@ try {
                         throw new Error(`Auditoría ${pass}: grupo sin contenido ${sectionId}/${groupKey}`);
                     }
                     if (visual) await captureScreenshot(`dependencias-auditoria-${pass}-grupo-${sectionId}-${groupIndex}`);
+                    if (visual && dependencySampleWalk) {
+                        const { blind, problems } = await unreadableCards(sectionId, groupIndex);
+                        if (blind.length || problems.length) {
+                            await captureScreenshot(`dependencias-auditoria-${pass}-no-se-lee-${sectionId}-${groupIndex}`);
+                            throw new Error(`Auditoría ${pass}: ${sectionId}/${groupKey} no se lee bien:\n${[...blind.map((text) => `la búsqueda no encuentra su control: ${text}`), ...problems].slice(0, 60).join('\n')}`);
+                        }
+                    }
+                    const toWalk = dependencySampleWalk ? sampledActions(actions) : actions;
                     if (walkActions) {
                         const walkResult = await walkVisibleDependencyActions(
                             sectionId,
                             groupIndex,
                             groupKey,
-                            actions,
+                            toWalk,
                             pass,
                         );
                         result.visualWalk.push({
                             sectionId,
                             groupKey,
                             count: walkResult.walked.length,
+                            expected: toWalk.length,
                             firstActionId: walkResult.walked[0]?.id ?? null,
                             lastActionId: walkResult.walked.at(-1)?.id ?? null,
                             // Conservar la secuencia completa permite comprobar
@@ -18495,7 +22362,20 @@ try {
 
         const initialStartedAt = Date.now();
         await captureScreenshot('dependencias-auditoria-durante-primera-deteccion');
+        // Cerrar el panel a medias y volver a abrirlo espera la detección en
+        // marcha: lanzaba otra entera y tiraba la primera (30-12).
+        const reopenedWhileDetecting = (await findAll('[data-testid="dependency-detection-placeholder"]')).length > 0;
+        if (reopenedWhileDetecting) {
+            await clickWhenReady('[role="dialog"] .panel-close');
+            await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, 'cierre de dependencias a medio detectar');
+            await clickWhenReady('[data-testid="toolbar-dependencies"]');
+        }
         const firstDetection = await waitForCompleteCatalog('primera detección');
+        const logged = (await readCurrentLog()).text.split(/\r?\n/);
+        const session = logged.find((line) => line.includes(`"smokeToken":"${smokeToken}"`))?.match(/\] \[([^\]]+)\] \[INFO\]/)?.[1];
+        const fullDetections = logged.filter((line) => line.includes(`[${session}]`) && line.includes('"metric":"ipc.install_refresh"')).length;
+        recordEvent('dependency-reopen-while-detecting', { reopenedWhileDetecting, fullDetections, passed: fullDetections <= 1 });
+        if (fullDetections > 1) throw new Error(`Reabrir el panel a medio detectar lanzó ${fullDetections} detecciones completas`);
         const catalogStructuralActionCount = Number(await attribute(
             await findWhenReady('[data-testid="dependency-detection-toolbar"]'),
             'data-catalog-action-count',
@@ -18556,7 +22436,8 @@ try {
         const verifiedIdsBeforeAudit = Array.isArray(verifiedInventoryBeforeAudit)
             ? verifiedInventoryBeforeAudit
             : [];
-        const secondAudit = await collectDependencyAudit('segunda');
+        // La muestra ya se ha recorrido: la segunda pasada solo compara.
+        const secondAudit = await collectDependencyAudit('segunda', { walkActions: dependencyVisualActions && !dependencySampleWalk });
         const secondAuditCapture = await captureScreenshot('dependencias-auditoria-segunda-completa');
         // La segunda pasada puede confirmar una familia mientras el panel ya
         // está pintado y ajustar el contador una vez más. Esperar dos lecturas
@@ -18593,6 +22474,17 @@ try {
             });
             throw new Error(`Auditoría: el inventario verificado cambió al recorrerlo (${verifiedIdsBeforeAudit.length} -> ${verifiedIdsAfterAudit.length})`);
         }
+        // Y repetir la detección da lo mismo que la primera vez. Pasar por «sin
+        // comprobar» no cuenta: una sonda puede no responder una vez.
+        const stateOf = (audit) => new Map(audit.actions.map((action) => [`${action.sectionId}/${action.id}`, action.state]));
+        const [firstStates, secondStates] = [stateOf(firstAudit), stateOf(secondAudit)];
+        const changedOnRedetection = [...new Set([...firstStates.keys(), ...secondStates.keys()])]
+            .map((id) => ({ id, before: firstStates.get(id) ?? 'no estaba', after: secondStates.get(id) ?? 'ha desaparecido' }))
+            .filter(({ before, after }) => before !== after && before !== 'unknown' && after !== 'unknown');
+        if (changedOnRedetection.length > 0) {
+            throw new Error(`Auditoría: al repetir la detección cambian ${changedOnRedetection.length} acciones: ${changedOnRedetection.slice(0, 20)
+                .map(({ id, before, after }) => `${id} (${before} → ${after})`).join(', ')}`);
+        }
         if (captureScreenshots && (!firstAuditCapture || !busyCapture || !secondAuditCapture)) {
             throw new Error('Auditoría: faltan capturas de una de las pasadas');
         }
@@ -18621,6 +22513,7 @@ try {
         }
         const catalogEntriesCovered = observedCatalogKeys.length + catalogMissingActionIds.length;
         const visualActionCount = firstAudit.visualWalk.reduce((total, group) => total + group.count, 0);
+        const visualExpected = firstAudit.visualWalk.reduce((total, group) => total + group.expected, 0);
         const visualRemovedAfterDetection = firstAudit.visualWalk
             .flatMap((group) => group.removedAfterDetection ?? []);
         const secondVisualActionCount = secondAudit.visualWalk.reduce((total, group) => total + group.count, 0);
@@ -18650,8 +22543,8 @@ try {
         };
         smokeReport.coverage.realInstallationsExecuted = false;
         if (dependencyVisualActions && !dependencyFirstPassCountOnly
-            && visualActionCount + visualRemovedAfterDetection.length !== firstAudit.actionCount) {
-            throw new Error(`Auditoría: el recorrido visual perdió acciones (${visualActionCount} visibles + ${visualRemovedAfterDetection.length} retiradas -> ${firstAudit.actionCount})`);
+            && visualActionCount + visualRemovedAfterDetection.length !== visualExpected) {
+            throw new Error(`Auditoría: el recorrido visual perdió acciones (${visualActionCount} visibles + ${visualRemovedAfterDetection.length} retiradas -> ${visualExpected})`);
         }
         // La recarga completa también debe refrescar las integraciones que no
         // son simples ejecutables del PATH. En Windows son especialmente
@@ -18712,9 +22605,9 @@ try {
             passed: true,
         });
         const firstVisualWalkComplete = dependencyFirstPassCountOnly
-            || (visualActionCount + visualRemovedAfterDetection.length === firstAudit.actionCount
+            || (visualActionCount + visualRemovedAfterDetection.length === visualExpected
                 && visualRemovedAfterDetection.length === 0);
-        const secondVisualWalkComplete = secondVisualActionCount + secondVisualRemovedAfterDetection.length === secondAudit.actionCount
+        const secondVisualWalkComplete = dependencySampleWalk || secondVisualActionCount + secondVisualRemovedAfterDetection.length === secondAudit.actionCount
             && secondVisualRemovedAfterDetection.length === 0;
         const catalogActionsIndividuallyVerified = catalogStatesValid
             && catalogActionIdsUnique
@@ -18773,6 +22666,7 @@ try {
                 secondActionCount: secondAudit.actionCount,
             })})`);
         }
+        if (dependencySampleWalk) await exerciseDependencyFamilies();
         await clickWhenReady('[role="dialog"] .panel-close');
         await waitUntil(async () => (await findAll('[role="dialog"]')).length === 0, 5000, 'cierre de auditoría de dependencias');
         await captureScreenshot('dependencias-auditoria-cerrada');
@@ -19588,7 +23482,8 @@ try {
     const internalCommands = [
         [':shell current', 'Shell actual:', 'shell actual'],
         [':panel list', 'Uso: :panel <panel> | :panel close', 'lista de paneles'],
-        [':theme list', 'Uso: :theme <id> | :theme list', 'lista de temas'],
+        [':style list', 'Uso: :style <id> | :style list', 'lista de estilos'],
+            [':theme list', 'Uso: :theme <id> | :theme default', 'lista de temas'],
         [':font list', 'Uso: :font <id> | :font list', 'lista de fuentes'],
         [':language list', 'Uso: :language <id> | :language list', 'lista de idiomas'],
         [':terminal list', 'Colores:', 'parámetros de terminal'],
@@ -19719,16 +23614,15 @@ try {
     // aplicación sin saturar el único canal HTTP de tauri-driver.
     const refreshEnvironments = await findWhenReady('[data-testid="refresh-environments"]');
     for (let attempt = 0; attempt < 4; attempt += 1) await click(refreshEnvironments);
+    if ((await attribute(await findWhenReady('.env-select'), 'disabled')) !== null) throw new Error('El selector de entorno se bloquea mientras se vuelve a detectar.');
     // La detección consulta WSL, WinGet y varias rutas de toolchains. En una
     // máquina fría puede superar 20 s aunque la petición siga avanzando; el
-    // contrato que probamos es que termine y desbloquee el selector.
+    // contrato que probamos es que termine y el botón deje de decirlo.
     // Los cuatro clics se unen en como mucho dos detecciones
     // (`AppState::refresh_environments`), pero la primera vuelve a sondear
     // cada distro WSL: con siete en frío tarda alrededor de un minuto.
-    await waitUntil(async () => {
-        const environmentButton = await findWhenReady('.env-select');
-        return (await attribute(environmentButton, 'disabled')) === null;
-    }, dependencyDetectionTimeoutMs, 'fin de refrescos concurrentes de entornos');
+    await waitUntil(async () => (await attribute(await findWhenReady('[data-testid="refresh-environments"]'), 'aria-busy')) === 'false',
+        dependencyDetectionTimeoutMs, 'fin de refrescos concurrentes de entornos');
 
     // Cambiar de shell crea un PTY nuevo. Probar comandos reales en hasta dos
     // shells distintas —Fish incluido cuando está disponible— detecta fallos
@@ -19769,7 +23663,7 @@ try {
     if (process.platform === 'win32' || process.platform === 'linux') {
         markPhase('integración de WTerminal en PATH');
         pendingWindowsPathSnapshot = await snapshotWindowsPathIntegration();
-        // Desde el 22-11 el PATH está en Sistema.
+        // El PATH está en Integración.
         await clickWhenReady('[data-testid="settings-tab-system"]');
         const pathToggle = await findWhenReady('[data-testid="settings-path-integration"]');
         const pathInitiallyEnabled = Boolean(await property(pathToggle, 'checked'));
@@ -19825,8 +23719,8 @@ try {
     }
     // Entornos y descargas: la lista de cachés propias aparece sin esperar a
     // medir las ubicaciones externas (el escenario enfocado cubre el resto).
-    // Desde el 22-11 está en General y el PATH en Sistema: se vuelve a General.
-    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    // Está en Entornos y el PATH en Integración: se vuelve a Entornos.
+    await clickWhenReady('[data-testid="settings-tab-environments"]');
     await waitUntil(async () => (await request(`/session/${sessionId}/execute/sync`, 'POST', {
         script: `return document.querySelectorAll('[data-testid="settings-toolchain-store-caches"] .store-row').length;`,
         args: [],
@@ -20037,10 +23931,7 @@ try {
 
     await clickWhenReady('[data-testid="toolbar-settings"]');
     await findWhenReady('[role="dialog"]');
-    // El contrato del panel mantiene el orden Apariencia, Terminal,
-    // Comportamiento, Información; usar el índice evita depender de que una
-    // traducción concreta cambie la etiqueta visible de la pestaña.
-    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    await clickWhenReady('[data-testid="settings-tab-appearance"]');
     panelVisibilityInitial = {};
     let visibilityChanged = false;
     for (const [name, testId] of Object.entries(VISIBILITY_CONTROLS)) {
@@ -20786,7 +24677,7 @@ try {
     markPhase('acordeones y listas');
     await clickWhenReady('[data-testid="toolbar-settings"]');
     await findWhenReady('[role="dialog"]');
-    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    await clickWhenReady('[data-testid="settings-tab-appearance"]');
     const exclusiveInput = await findWhenReady('[data-testid="settings-exclusive-groups"]');
     const autoOpenInput = await findWhenReady('[data-testid="settings-auto-open-first"]');
     const originalExclusive = Boolean(await property(exclusiveInput, 'checked'));
@@ -20864,7 +24755,7 @@ try {
     // permanecer abiertas simultáneamente.
     await clickWhenReady('[data-testid="toolbar-settings"]');
     await findWhenReady('[role="dialog"]');
-    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    await clickWhenReady('[data-testid="settings-tab-appearance"]');
     const exclusiveOffInput = await findWhenReady('[data-testid="settings-exclusive-groups"]');
     if (Boolean(await property(exclusiveOffInput, 'checked'))) await clickInView(exclusiveOffInput);
     await waitForSettingsAutosave();
@@ -20897,7 +24788,7 @@ try {
     // Restaurar exactamente las dos preferencias del perfil del usuario.
     await clickWhenReady('[data-testid="toolbar-settings"]');
     await findWhenReady('[role="dialog"]');
-    await clickWhenReady('[data-testid="settings-tab-behavior"]');
+    await clickWhenReady('[data-testid="settings-tab-appearance"]');
     const restoreExclusive = await findWhenReady('[data-testid="settings-exclusive-groups"]');
     const restoreAuto = await findWhenReady('[data-testid="settings-auto-open-first"]');
     if (Boolean(await property(restoreExclusive, 'checked')) !== originalExclusive) await clickInView(restoreExclusive);
@@ -21713,7 +25604,7 @@ try {
     if (panelVisibilityInitial) {
         await clickWhenReady('[data-testid="toolbar-settings"]');
         await findWhenReady('[role="dialog"]');
-        await clickWhenReady('[data-testid="settings-tab-behavior"]');
+        await clickWhenReady('[data-testid="settings-tab-appearance"]');
         let restoreVisibility = false;
         for (const [name, testId] of Object.entries(VISIBILITY_CONTROLS)) {
             const input = await findWhenReady(`[data-testid="${testId}"]`);
@@ -21756,10 +25647,33 @@ try {
     await captureScreenshot('fallo');
     throw error;
 } finally {
-    if (diagnosticWindowHiderTimer) {
-        clearInterval(diagnosticWindowHiderTimer);
-        diagnosticWindowHiderTimer = null;
+    if (styleOutliers.size > 0) {
+        smokeReport.status = 'failed';
+        smokeReport.styleOutliers = [...styleOutliers.values()];
+        smokeReport.error = [smokeReport.error, `Controles que desentonan: ${JSON.stringify(smokeReport.styleOutliers)}`]
+            .filter(Boolean)
+            .join('\n');
+        process.exitCode = 1;
+        process.stderr.write(`E2E: ${styleOutliers.size} controles que desentonan: ${JSON.stringify(smokeReport.styleOutliers)}\n`);
     }
+    if (bannersWithoutImage.size > 0) {
+        smokeReport.status = 'failed';
+        smokeReport.error = [smokeReport.error, `Banner sin su imagen en: ${[...bannersWithoutImage].join(', ')}`]
+            .filter(Boolean)
+            .join('\n');
+        process.exitCode = 1;
+        process.stderr.write(`E2E: banner sin su imagen en ${[...bannersWithoutImage].join(', ')}\n`);
+    }
+    if (barsWithoutText.size > 0) {
+        const detail = JSON.stringify(Object.fromEntries(barsWithoutText));
+        smokeReport.status = 'failed';
+        smokeReport.error = [smokeReport.error, `Barra horizontal sin nada que enseñar: ${detail}`]
+            .filter(Boolean)
+            .join('\n');
+        process.exitCode = 1;
+        process.stderr.write(`E2E: barra horizontal sin nada que enseñar en ${detail}\n`);
+    }
+    diagnosticWindowHider?.child.kill();
     if (adminCompatTestPath && adminCompatProbePrepared) {
         try {
             await writeAdminCompatValue(previousAdminCompatValue ?? null);
@@ -21785,6 +25699,8 @@ try {
     // una línea de entrada intermedia aunque la captura final ya tenga el
     // prompt restaurado.
     await stopDesktopVideo();
+    // Un escenario que solo tiene la captura del arranque no enseña nada.
+    if (smokeReport.captures.length <= 1) await captureScreenshot('final').catch(() => null);
     if (sessionId) await request(`/session/${sessionId}`, 'DELETE', undefined, 5000).catch(() => {});
     try {
         const driverCleanup = await stopDriverProcessTree();
@@ -21813,7 +25729,7 @@ try {
         process.stderr.write(`E2E: falló la limpieza del proceso del driver: ${error}\n`);
     }
     await extendVideoThroughE2eTeardown();
-    await hideWebView2DiagnosticWindows();
+    if (captureVideo) await hideWebView2DiagnosticWindows();
     if (runnerConsoleHidden) await setRunnerConsoleVisible(true);
     // El smoke general ejecuta estas comprobaciones en sus fases propias;
     // hasta ahora solo la ruta `E2E_FULL_VISUAL_AUDIT` las copiaba al bloque
@@ -21867,6 +25783,11 @@ try {
         });
     } else if (ownsWebViewUserDataFolder && smokeReport.status === 'failed') {
         process.stderr.write(`Perfil WebView2 E2E conservado para diagnóstico: ${webviewUserDataFolder}\n`);
+    }
+    for (const folder of temporaryFolders) {
+        await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => {
+            process.stderr.write(`No se pudo limpiar la carpeta temporal ${folder}: ${error}\n`);
+        });
     }
     if (fakeAdbDirectory) {
         await rm(fakeAdbDirectory, { recursive: true, force: true }).catch((error) => {

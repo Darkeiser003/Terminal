@@ -29,7 +29,10 @@ export type FullScreenAppReason =
     /** Se tecleó en una shell `python` o `py` sin script: el mismo REPL
      *  dentro de la pestaña. Termina cuando la shell vuelve a su prompt, como
      *  `ai-command`. */
-    | 'python-command';
+    | 'python-command'
+    /** La pestaña entera es k9s: en Windows dibuja con la API de consola, sin
+     *  pantalla alternativa, y ocupaba las 1024 columnas de la reserva. */
+    | 'k9s-environment';
 
 /** Motivos que mandan sobre la pantalla alternativa que el programa use por
  *  dentro: los fija la pestaña o la orden tecleada, no un DECSET. */
@@ -38,6 +41,7 @@ const OWNING_REASONS: ReadonlySet<FullScreenAppReason> = new Set([
     'ai-command',
     'python-environment',
     'python-command',
+    'k9s-environment',
 ]);
 
 /** Órdenes tecleadas que terminan cuando la shell vuelve a su prompt. */
@@ -93,6 +97,7 @@ export function environmentFullScreenReason(
     options: EnvironmentWidthOptions,
 ): FullScreenAppReason | null {
     if (isAiEnvironmentId(environmentId)) return 'ai-environment';
+    if (environmentId === 'kubernetes:k9s') return 'k9s-environment';
     if (options.windows && options.pythonVisibleWidth && environmentId === 'lang:python') return 'python-environment';
     return null;
 }

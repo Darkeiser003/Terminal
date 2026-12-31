@@ -29,7 +29,7 @@ flowchart TB
 | Ver varias terminales a la vez | `:panes 2` (de 1 a 4) o `Ctrl+Shift+\` |
 | Encontrar cualquier acción | la paleta, `Ctrl+Shift+P` |
 | Instalar, actualizar o quitar programas y lenguajes | Entorno y dependencias (`:panel deps`) |
-| Cambiar tema, letra o idioma | `:theme list`, `:terminal font-size 14`, `:language list` |
+| Cambiar estilo (colores), tema, letra o idioma | `:style list`, `:theme list`, `:terminal font-size 14`, `:language list` |
 | Agrandar o achicar toda la interfaz | `Ctrl+Alt+=` y `Ctrl+Alt+-`, o `:ui-scale 125` |
 | Ver todos los atajos con su tecla | `:keys` (o `:keys tab`, que filtra) |
 | Cambiar cualquier ajuste sin ratón | `:set list <texto>` y `:set <ajuste> <valor>` |

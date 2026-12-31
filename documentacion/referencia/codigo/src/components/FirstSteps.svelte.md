@@ -19,7 +19,7 @@
 > las órdenes para copiarlas y ofrece abrir cada herramienta. Al abrir una
 > herramienta la guía se aparta y, al volver a abrirla, sigue en ese paso.
 
-*Svelte 5 · 417 líneas*
+*Svelte 5 · 463 líneas*
 
 ## Propiedades del componente
 
@@ -33,20 +33,20 @@
 
 Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../../../../uso/configuracion/todos-los-ajustes-con-su-tipo-y-su-valor-de-fabrica.md).
 
-`showFirstSteps`
+`applyProgramDefaults`, `showFirstSteps`
 
 ## Relaciones
 
-**Usa:** [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/command-palette.ts`](../lib/command-palette.ts.md), [`src/lib/first-steps.ts`](../lib/first-steps.ts.md), [`src/lib/performance.ts`](../lib/performance.ts.md)
+**Usa:** [`src/lib/api.ts`](../lib/api.ts.md), [`src/lib/appState.svelte.ts`](../lib/appState.svelte.ts.md), [`src/lib/first-steps.ts`](../lib/first-steps.ts.md), [`src/lib/performance.ts`](../lib/performance.ts.md)
 
 **Lo usan:** [`src/App.svelte`](../App.svelte.md)
 
 ## Textos traducidos
 
-Usa 11 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 15 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`firstSteps.advancedLabel` · `firstSteps.advancedOffer` · `firstSteps.back` · `firstSteps.commandsLabel` · `firstSteps.copied` · `firstSteps.copy` · `firstSteps.counter` · `firstSteps.done` · `firstSteps.next` · `firstSteps.noShortcut` · `firstSteps.skip`
+`firstSteps.advancedLabel` · `firstSteps.advancedOffer` · `firstSteps.back` · `firstSteps.commandsLabel` · `firstSteps.copied` · `firstSteps.copy` · `firstSteps.counter` · `firstSteps.done` · `firstSteps.next` · `firstSteps.skip` · `firstSteps.windowsApply` · `installer.defaultTerminal` · `installer.explorer` · `installer.path` · `settings.applyProgramDefaults`
 
 </details>

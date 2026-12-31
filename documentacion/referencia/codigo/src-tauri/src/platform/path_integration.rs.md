@@ -12,7 +12,7 @@
 > cambio. Linux crea un lanzador gestionado en `~/.local/bin` y añade esa
 > carpeta a los perfiles de shell más comunes. No necesita permisos root.
 
-*Rust · 1269 líneas*
+*Rust · 1435 líneas*
 
 ## Comandos IPC
 
@@ -29,7 +29,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 |---|---|---|
 | `PathIntegrationStatus` | estructura | — |
 | `owned_by_other_copy` | función | Lo registrado es de otra copia de WTerminal (un portable junto a la instalada, por ejemplo) si apunta a otro sitio que sigue existiendo: al desinstalar esta copia no se toca, o la otra perdería su integración. Si ya no existe, nadie lo usa y se limpia como propio. |
-| `path_with_tool_bins` | función | PATH de usuario con las carpetas `bin` de las herramientas centralizadas. Quita las que WTerminal añadió antes y ya no tocan, añade al final las que faltan (al final: no tapan nada que el usuario ya tuviera) y devuelve también cuáles son suyas: una carpeta que ya estaba en el PATH no se apunta como añadida, así que nunca se quita al desactivarlo. |
+| `path_with_tool_bins` | función | PATH de usuario con las carpetas `bin` de las herramientas centralizadas. Quita las que WTerminal añadió antes y ya no tocan, añade al final las que faltan (al final: no tapan nada que el usuario ya tuviera) y devuelve también cuáles son suyas: una carpeta que ya estaba en el PATH no se apunta como añadida, así que nunca se quita al desactivarlo. Un `;` final se conserva. |
 | `survives_uninstall` | función | Al desinstalar, una carpeta de herramientas (una `bin` del PATH o el valor de una variable como `CARGO_HOME`) se queda si existe y no cae dentro de lo que el desinstalador va a borrar (`going_away`). Antes se quitaba todo aunque la carpeta propia se conservara: Rust dejaba de funcionar fuera de WTerminal hasta volver a abrirlo (29-11, VM nueva). |
 | `VariableChange` | enumeración | Qué hacer con una variable de herramientas en el entorno del usuario. |
 | `tool_variable_changes` | función | Variables de herramientas del entorno del usuario: las que WTerminal publicó antes (`previous`, con el valor que escribió) frente a las que necesitan ahora sus carpetas `bin` (`desired`). `current` lee el valor actual. Solo se toca lo propio: una variable que el usuario ya tenía (o cambió después a mano) no se pisa ni se borra, y tampoco se apunta como propia. Devuelve los cambios y la nueva lista de variables propias. |
@@ -38,7 +38,9 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `broadcast_environment_change` | función | — |
 | `status` | función | — |
 | `set_enabled` | función | — |
+| `forget_own_directory` | función | Quita del PATH la carpeta de esta copia, conste o no que la añadió WTerminal, y nada más. |
 | `uninstall_cleanup` | función | Desinstalación: fuera la carpeta de WTerminal del PATH; las `bin` y las variables de herramientas que puso él, solo si apuntan a algo que el desinstalador va a borrar (`going_away`) o que ya no existe. Lo que se queda sigue apuntado como propio (`ToolBinDirs`, `ToolVariables`): una reinstalación lo reconoce, y una desinstalación posterior que borre la carpeta propia lo quita. Nunca vuelve a poner lo que el usuario quitó. |
+| `in_shared_folder` | función | Carpetas del perfil que usa todo el mundo (ver `shared_user_folder`). Esta copia se abrió desde una carpeta donde cae cualquier descarga. |
 | `ensure_default_enabled` | función | — |
 | `registered_by_other_copy` | función | — |
 | `forget_state` | función | Borra todo el estado de la integración (`RegisteredPath`, `AutoAdd`, carpetas y variables propias). Solo tras `set_enabled(false)`, que ya ha usado ese estado para saber qué quitar. |
@@ -58,7 +60,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `registered_by_other_copy` | función | — |
 | `forget_state` | función | — |
 | `ensure_default_enabled` | función | Registra WTerminal en el PATH la primera vez. La desactivación explícita en Ajustes se conserva entre inicios; la integración de otras aplicaciones sigue siendo responsabilidad de cada herramienta que las instala. |
-| `uninstall_cleanup` | función | Desinstalación: quita su carpeta del PATH y las carpetas `bin` y variables de herramientas que apuntan a lo que el desinstalador borra (`going_away`, vacío si se conserva la carpeta propia), y olvida su estado. Lo que se queda en la carpeta propia (toolchains de Rust, programas…) sigue en el entorno del usuario: antes se quitaba todo y Rust dejaba de funcionar fuera de WTerminal (29-11). No se usa `set_enabled(false)`, que además guarda «el usuario la desactivó» (`AutoAdd = 0`): esa preferencia sobrevivía a la desinstalación y una reinstalación ya no se añadía sola al PATH. Si la integración es de otra copia, se queda como está: desinstalar esta le quitaba el PATH y las herramientas al portable. |
+| `uninstall_cleanup` | función | Desinstalación: quita su carpeta del PATH y las carpetas `bin` y variables de herramientas que apuntan a lo que el desinstalador borra (`going_away`, vacío si se conserva la carpeta propia), y olvida su estado. Lo que se queda en la carpeta propia (toolchains de Rust, programas…) sigue en el entorno del usuario: antes se quitaba todo y Rust dejaba de funcionar fuera de WTerminal (29-11). No se usa `set_enabled(false)`, que además guarda «el usuario la desactivó» (`AutoAdd = 0`): esa preferencia sobrevivía a la desinstalación y una reinstalación ya no se añadía sola al PATH. Si la integración es de otra copia, se queda como está (desinstalar esta le quitaba el PATH y las herramientas al portable), menos la carpeta de esta, que desaparece: con un portable abierto después, se quedaba (27-12). |
 
 ## Relaciones
 
@@ -68,10 +70,13 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 
 ## Lo que garantizan sus pruebas
 
-11 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+14 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- No se anade solo desde el escritorio ni descargas
+- Una entrada sin wterminal dentro sobra
 - Al desinstalar se queda lo que sigue existiendo y no se borra
 - Conservar unas bin quita las demas y las sigue apuntando como propias
+- Poner y quitar lo propio deja el path identico
 - Publica la variable que necesita su bin y la apunta como propia
 - Nunca pisa ni borra la variable del usuario
 - Retira la propia al apagar y la actualiza si cambia la raiz

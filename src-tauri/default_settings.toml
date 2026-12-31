@@ -25,7 +25,6 @@ bannerImagePath = ""
 showDependenciesPanel = true
 showProjectsPanel = true
 showScriptsPanel = true
-showQuickActions = true
 # LTools es una integración experimental y permanece oculta hasta que el
 # usuario la habilita explícitamente desde Ajustes.
 ltoolsEnabled = false
@@ -100,28 +99,39 @@ shortcutTerminalFontDown = "Ctrl+Minus"
 # se reconocen por su carácter, así valen en el teclado español y en el inglés.
 shortcutTerminalFontReset = "Ctrl+0"
 shortcutToggleAgentChat = "Ctrl+Shift+A"
+shortcutReopenTab = "Ctrl+Shift+Z"
 # Ir a la pestaña N: esta combinación con 1…9 (pestañas 1 a 9) y 0 (la 10).
 # Ctrl+Shift y no Ctrl+Alt: en un teclado español AltGr es Ctrl+Alt y con
 # AltGr+1/2/3 se escriben | @ # (22-11).
 shortcutGoToTab = "Ctrl+Shift+1"
 
-# Los temas de fábrica comparten la base negra de «Cian técnico» y solo
-# cambian el acento y la selección. themeRecolorAll = true deja que el tema
-# recoloree también fondos, superficies y texto.
+# De fábrica, «Negro y plata» sin recolorear toda la interfaz (27-12): todos
+# los temas comparten su base negra y solo cambian el acento y la selección.
+# Con themeRecolorAll = true, el tema cambia también fondos, bordes y texto.
 themeId = "silver"
 themeRecolorAll = false
+# Alto contraste para el tema que sea (de fábrica o propio): texto blanco,
+# fondos más negros, bordes y acento más visibles. No cambia los colores de
+# Ajustes; se aplica por encima al pintar. Apagado de fábrica.
+themeHighContrast = false
+# Tema instalable en uso: cambia la interfaz entera (Ajustes › Personalización ›
+# Temas instalables, o :skin). Vacío: ninguno.
+skinId = ""
+# Su estilo (recolor). Vacío: el original. "user": tus colores en vez de los
+# del tema. themeRecolorAll y themeHighContrast valen también aquí.
+skinStyle = ""
 accentColor = "#b8bec6"
-uiBackgroundColor = "#0d0d0d"
-uiSurfaceColor = "#1e1e1e"
-uiSurfaceAltColor = "#161616"
-uiBorderColor = "#333333"
-uiTextColor = "#d4d4d4"
-uiMutedColor = "#888888"
+uiBackgroundColor = "#080808"
+uiSurfaceColor = "#191919"
+uiSurfaceAltColor = "#111111"
+uiBorderColor = "#3b3d40"
+uiTextColor = "#d7d7d7"
+uiMutedColor = "#a2a4a7"
 terminalSelectionColor = "#4b5056"
 fastfetchColor = "#b8bec6"
 terminalCursorColor = "#b8bec6"
-terminalBackground = "#0d0d0d"
-terminalForeground = "#d4d4d4"
+terminalBackground = "#080808"
+terminalForeground = "#d7d7d7"
 # Fondo de lo activo (pestaña, botón o tema elegidos): el acento suave del
 # tema, editable como los demás colores.
 accentSoftColor = "#34383d"
@@ -134,6 +144,10 @@ uiFavoriteColor = "#f2c94c"
 uiOnlineColor = "#54d6b0"
 # Temas guardados por el usuario («Guardar como tema» en Ajustes).
 customThemes = []
+# Colores de cada pieza de la ventana y de cada clase de terminal (Ajustes ›
+# Personalización › Colores de cada parte). Vacío = los generales.
+themeParts = {}
+themeShells = {}
 # 16 colores ANSI de la terminal; vacío = la paleta de xterm.
 terminalAnsiColors = []
 # Fuente instalada escrita a mano, delante de la familia elegida.
@@ -171,6 +185,16 @@ busyTabExclude = "vim,nvim,vi,nano,micro,emacs,hx,less,more,man,htop,top,btop,gl
 commandDoneNotice = true
 commandDoneSeconds = 10
 commandDoneSecondsLowPower = 20
+# Segundos que se ve ese aviso (0: hasta que lo cierres) y los que dura en la
+# pestaña la marca de «terminado».
+commandDoneNoticeSeconds = 12
+busyDoneMarkSeconds = 8
+# Órdenes que recuerda el buscador del historial (0: ninguna); de fábrica,
+# tantas como líneas guarda cada pestaña (terminalScrollback).
+commandHistoryMax = 10000
+# Chat de IA: chats abiertos a la vez y archivos por pregunta.
+agentChatMaxOpen = 6
+agentChatMaxAttachments = 5
 # Si la que termina es otra pestaña, avisarlo en la que se está viendo,
 # con su nombre y un botón para ir a ella.
 commandDoneOtherTab = true
@@ -278,7 +302,34 @@ terminalScrollSensitivity = 3
 # Copiar al seleccionar (22-11, Romen): seleccionar ya copia; siguen
 # Ctrl+Shift+C/V y el clic derecho por si se apaga.
 copyOnSelect = true
+# El menú del clic derecho de la terminal (20-12): las opciones que NO salen,
+# separadas por comas (copy, cut, delete, paste, selectAll, search, clear,
+# saveOutput, copyLastOutput, settings, openDirectory). Una opción nueva sale
+# sola; «Seleccionar todo» y «Limpiar la terminal» llegaron ocultas.
+terminalMenuHidden = "selectAll,clear"
+# Qué hace el clic derecho: "menu", "paste" (pegar, como las consolas de
+# Windows) o "copyPaste" (copiar si hay selección, si no pegar). Con Mayús,
+# siempre el menú.
+terminalRightClick = "menu"
+# Preguntar antes de pegar varias líneas, y también cuando la shell las recibe
+# juntas y no ejecuta nada hasta el Intro.
+pasteWarning = true
+pasteWarningHeld = true
+# Preguntar antes de cerrar una pestaña o la ventana con órdenes en marcha.
+closeWarning = true
+# Al abrir, volver a las pestañas de la última vez: entorno, carpeta, nombre,
+# color y vista dividida. Lo que corría en ellas no se repite.
+restoreTabs = true
+# Lector de pantalla: "auto" (si Windows dice que hay uno), "on" u "off".
+screenReader = "auto"
+# Contraste mínimo del texto de la terminal: "off", "aa" (4,5:1) o "aaa" (7:1).
+terminalContrast = "aa"
+# Usar los colores de Windows cuando tiene puesto un tema de contraste.
+systemContrast = true
 uiDensity = "comfortable"
+# La letra de la interfaz: "terminal" (la misma que la terminal) o "system"
+# (la del sistema, Segoe UI en Windows) (20-12).
+uiFontFamily = "terminal"
 uiScale = 100
 suggestRepositoryImport = true
 # Integración con Windows (11-12): otros programas, el Explorador y el sistema
@@ -292,8 +343,9 @@ externalOpenTarget = "tab"
 # solo se abre una pestaña en su carpeta.
 associationEditor = ""
 # Cómo ejecuta «Ejecutar en WTerminal» las extensiones que WTerminal no conoce
-# o que se quieren de otra forma: una línea por extensión, ext=orden {file}.
-scriptRunCommands = "mysh=mysh {file}"
+# o que se quieren de otra forma: una línea por extensión, ext=orden {file}
+# (por ejemplo, "py=uv run {file}").
+scriptRunCommands = ""
 lowPowerMode = false
 # Sondas de detección (26-11): con prioridad baja, para que Windows atienda
 # antes a las pestañas, y como mucho `probeMaxParallel` a la vez (0:
@@ -302,8 +354,21 @@ probeLowPriority = true
 probeMaxParallel = 0
 lowPowerSuggest = true
 # Si una orden no existe y WTerminal sabe instalarla, un aviso abajo lo ofrece
-# (nunca instala nada solo), con «No volver a mostrar».
+# (nunca instala nada solo), con «No volver a mostrar». Si lo que falta lo pide
+# un panel (clonar sin Git, entrar en GitHub sin gh), sale un popup con «Sí»,
+# «No», «Más tarde» y «No volver a mostrar» que la instala directamente
+# (20-12).
 suggestMissingTools = true
+# Al terminar una instalación lanzada desde la app (Entorno y dependencias, el
+# popup de la herramienta que falta, la Tienda…), repetir sola la detección de
+# esa herramienta y de los entornos: se puede usar enseguida, sin reiniciar ni
+# pulsar «Repetir detección» (20-12).
+autoDetectAfterInstall = true
+# Al abrir una pestaña de WSL, comprobar si algo impide virtualizar (la
+# plataforma de máquina virtual activada sin virtualización por hardware, o una
+# distro WSL2 sin la plataforma) y avisar abajo, con «No volver a mostrar»
+# (21-12). Solo Windows.
+checkWslVirtualization = true
 # Si has cambiado ajustes y no hay ningún perfil portable en su carpeta
 # (<carpeta propia>\configuracion\perfiles), un aviso sugiere guardar uno.
 offerPortableProfile = true
@@ -314,16 +379,38 @@ offerProfileUpdate = true
 # (<app>-Perfil-automatico.ps1/.sh) de la carpeta de los perfiles: siempre hay
 # una copia de la configuración más reciente. Los perfiles propios van aparte.
 profileAutoSave = true
+# Qué guarda un perfil (20-12): ajustes, plugins, programas (las acciones
+# «Instalar» del catálogo que están hechas, para ofrecer instalarlas en el otro
+# equipo), proyectos (anclados y repositorios descargados) y biblioteca (los
+# scripts de texto). Separadas por comas; sin ninguna válida, todas.
+profileParts = "settings,plugins,programs,projects,library"
+# De los ajustes, cuáles (claves separadas por comas). Vacío = todos,
+# también los que lleguen en versiones nuevas.
+profileSettingsKeys = ""
 githubSessionMode = "onExhausted"
 # Privacidad y red: lo que WTerminal hace por su cuenta al arrancar.
 checkUpdatesOnStartup = true
 checkPackageUpdatesOnStartup = true
+# Orígenes de los que NO avisa el aviso de actualizaciones de programas (ni se
+# les pregunta): ids separados por comas, p. ej. "choco,pip". Vacío: todos.
+packageUpdateMutedSources = ""
+# Orígenes que «Actualizar todo» se salta (los mismos ids). Vacío: ninguno.
+packageUpdateAllSkip = ""
+# Si la versión nueva de un programa usa otro tipo de instalador, «Actualizar
+# todo» lo reinstala: descarga la nueva, quita la vieja y, si falla, la repone.
+updateReinstall = true
+# Horas que «Ahora no» calla el aviso de actualizaciones de programas y el de
+# proyectos si no cambia lo pendiente. 0: vuelve a salir al abrir WTerminal.
+packageUpdateReminderHours = 24
+# Con menos de estos GB libres en el disco del sistema, «Actualizar todo» pide
+# confirmación. 0: nunca.
+lowDiskWarnGb = 5
+checkProjectUpdatesOnStartup = true
 # Si falta WebView2 (Windows): "ask" (preguntar), "download" (descargarlo de
 # Microsoft) o "never" (solo avisar).
 webview2Missing = "ask"
 
 defaultEnvironmentId = ""
-terminalAdminByDefault = false
 # Cachés de lenguajes y gestores de paquetes en una carpeta propia. Vacía = la
 # de fábrica, «WTerminal/entornos» dentro de los datos locales del usuario.
 toolchainStoreEnabled = true

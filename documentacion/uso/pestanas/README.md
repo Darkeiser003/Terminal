@@ -18,4 +18,5 @@
 | [Al terminar la shell](al-terminar-la-shell.md) | Al terminar la shell (`exit`, Ctrl+D) **la pestaña se cierra sola**, y con la última se cierra la aplicación. |
 | [Desplazarse: vertical y horizontal](desplazarse-vertical-y-horizontal.md) | La rueda del ratón desplaza verticalmente el scrollback de xterm. |
 | [El menú contextual de la terminal](el-menu-contextual-de-la-terminal.md) | El menú contextual de la terminal (clic derecho) ofrece copiar, cortar entrada, borrar entrada, pegar, **buscar**, **guardar la salida**, **copiar la salida… |
-| [Sin el menú del navegador](sin-el-menu-del-navegador.md) | Donde la app no pone un menú suyo (la barra de pestañas vacía, la cabecera, los márgenes de los paneles), el clic derecho ya no saca el menú del navegador… |
+| [Sin el menú del navegador](sin-el-menu-del-navegador.md) | Donde la app no pone un menú suyo (la barra de pestañas vacía, la cabecera, los márgenes de los paneles), el clic derecho no saca el menú del navegador… |
+| [Pegar, cerrar y recuperar pestañas](pegar-cerrar-y-recuperar.md) | Pregunta antes de pegar varias líneas y de cerrar con órdenes en marcha, y las pestañas de la última vez vuelven al abrir. |

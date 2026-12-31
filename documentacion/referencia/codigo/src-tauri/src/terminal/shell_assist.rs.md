@@ -37,7 +37,15 @@
 > y la shell conserva su configuración. En E2E se desactiva por defecto para
 > que las pruebas de eco no dependan de lo que haya instalado en la máquina.
 
-*Rust · 1273 líneas*
+*Rust · 1364 líneas*
+
+## Comandos IPC
+
+Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se pide.
+
+| Comando | Parámetros | Lo llama `api.ts` | Desde | Qué hace |
+|---|---|---|---|---|
+| `shell_assist_status` | `refresh: Option<bool>` | `getShellAssistStatus` | [`src/App.svelte`](../../../src/App.svelte.md), [`src/components/SettingsPanel.svelte`](../../../src/components/SettingsPanel.svelte.md) | El estado de cada shell. Con `refresh`, en Windows se hace el inventario detallado de WSL (segundos); sin él solo se usa lo que ya esté en caché, sin arrancar ninguna distro. |
 
 ## Lo que expone
 
@@ -62,6 +70,12 @@
 | `clink_default_profile_dir` | función | El perfil de siempre, fuera de la carpeta propia. «Traer lo ya instalado» lo copia desde aquí (`store_adopt`). |
 | `ensure_clink_profile` | función | Deja el perfil listo con su `default_settings` y lo devuelve; `None` si no se pudo escribir (Clink usará entonces su perfil de siempre). |
 | `ensure_clink_profile_with` | función | Igual, con unos valores de fábrica concretos (los de Ajustes). |
+| `clink_script` | función | `clink.bat` si Clink está instalado: en el PATH o en sus carpetas de instalación habituales (el instalador no siempre lo añade al PATH). |
+| `registered_install_dirs` | función | Carpetas de instalación registradas en las claves `Uninstall` (HKLM, su vista de 32 bits y HKCU) de los programas cuyo `DisplayName` empieza por `prefix`: `InstallLocation` o, si falta, la carpeta de `DisplayIcon`. La misma regla que `registered_install_dirs!` en las sondas del catálogo. |
+| `registered_install_dirs` | función | — |
+| `ShellAssistStatus` | estructura | Lo que Ajustes enseña bajo cada interruptor: qué herramienta usa esa shell y si está instalada, aquí o en cada distro WSL. |
+| `ShellAssistShell` | estructura | — |
+| `ShellAssistComponent` | estructura | — |
 
 ## Ajustes que lee
 
@@ -77,12 +91,13 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Lo que garantizan sus pruebas
 
-16 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+17 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - Cmd inyecta clink con call solo si esta instalado
 - Powershell solo activa las predicciones si nadie las configuro
 - Bash y zsh comprueban en la propia shell que el plugin exista
 - La ruta de ble sh de e2e sustituye a la de usuario solo si es inofensiva
+- Cada ajuste del aspecto cambia solo lo suyo
 - Cada shell se puede desactivar por separado
 - La sonda de wsl imprime un marcador por complemento presente
 - Un complemento se detecta en la carpeta personal

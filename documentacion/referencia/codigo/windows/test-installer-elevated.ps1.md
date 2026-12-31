@@ -2,7 +2,7 @@
 
 [Documentación](../../../README.md) › [Referencia del código](../README.md) › `windows/test-installer-elevated.ps1`
 
-*PowerShell · 82 líneas*
+*PowerShell · 91 líneas*
 
 ## Funciones
 

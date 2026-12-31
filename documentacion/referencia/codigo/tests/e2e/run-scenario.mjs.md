@@ -12,13 +12,13 @@
 > JSON y su log de la aplicación en la carpeta indicada, con un tiempo límite
 > que mata el árbol de procesos si el escenario se queda colgado.
 
-*JavaScript (Node) · 106 líneas*
+*JavaScript (Node) · 109 líneas*
 
 ## Funciones
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
-| `scenarioSummaryLine` | función | Última línea útil de la salida: el «E2E ... OK» final o el error. |
+| `scenarioSummaryLine` | función | Última línea útil de la salida: el «E2E ... OK» final o el error. Con `failure` (el escenario ha fallado) manda su motivo: un «OK» seguido de una comprobación final en rojo salía como «FALLO … OK» (26-12). |
 | `runSmokeScenario` | función | @param {object} options @param {string} options.projectRoot raíz del repositorio (donde está tests/e2e/smoke.mjs) @param {string} options.binary wterminal.exe que se prueba @param {string} options.id identificador del escenario (nombre de sus archivos) @param {Record<string,string>} options.env variables E2E_* que seleccionan el escenario @param {number} options.timeoutMs tiempo máximo antes de matar el escenario @param {string} options.outDir carpeta de resultados |
 
 ## Relaciones

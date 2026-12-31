@@ -36,7 +36,7 @@ de … no tiene sugerencias ni colores al escribir: falta …», con **«Instala
 …»** (abre Entorno y dependencias ya filtrado, como en Ajustes, para ver y
 confirmar lo que se instala), **«Ahora no»** (por shell y distro) y **«No
 volver a mostrar»** (apaga el ajuste; se recupera en su casilla o en Ajustes ›
-General › Avisos). Si coincide con el de gsudo o con el de WinGet, se
+Aplicación › Avisos). Si coincide con el de gsudo o con el de WinGet, se
 apilan: los que ofrecen instalar algo van encima. Nunca sale en las pruebas
 E2E (`e2eTesting` en la información de la app).
 

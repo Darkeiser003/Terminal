@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { writeSource } from "./lib/write-source.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const version = process.argv[2]?.trim();
@@ -17,7 +18,7 @@ function json(path) {
 }
 
 function writeJson(path, value) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+  writeSource(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 const packagePath = resolve(root, "package.json");
@@ -48,7 +49,7 @@ packageLock.version = version;
 if (packageLock.packages?.[""]) packageLock.packages[""].version = version;
 writeJson(packagePath, packageJson);
 writeJson(lockPath, packageLock);
-writeFileSync(cargoTomlPath, updatedToml);
-writeFileSync(cargoLockPath, updatedLock);
+writeSource(cargoTomlPath, updatedToml);
+writeSource(cargoLockPath, updatedLock);
 
 console.log(`Versión de paquete actualizada a ${version}.`);

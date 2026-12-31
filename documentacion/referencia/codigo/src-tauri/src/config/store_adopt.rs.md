@@ -31,7 +31,7 @@
 > publican también en el usuario (`toolchain_store::published_variables`):
 > así lo traído se sigue viendo fuera de WTerminal tras borrar el original.
 
-*Rust · 1776 líneas*
+*Rust · 1941 líneas*
 
 ## Comandos IPC
 
@@ -67,6 +67,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `installed_catalog_ids` | función | Lo instalado del catálogo. La lista completa (`visible`, la que guardó la comprobación de Dependencias) QUITA las instalaciones que su sonda da por hechas: lo instalado son las acciones «Instalar» con sonda del catálogo sin filtrar (`probed`, `commands_install::probed_install_ids`) que no salen en ella. |
 | `export_text` | función | — |
 | `import_plan` | función | Lee una lista exportada: devuelve el cambio de preferencias que hay que guardar (JSON con las mismas claves que Ajustes) y qué falta instalar. `actions` es la lista completa de este equipo y `probed` el catálogo sin filtrar (ver [`installed_catalog_ids`]): una acción que está en el catálogo pero no en la lista ya está instalada aquí. |
+| `missing_actions` | función | De `installed` (ids de acciones «Instalar» de otro equipo), las que aquí faltan, con su nombre, y las que este catálogo no conoce. Lo usan la lista de la carpeta propia y la parte «Programas» de un perfil (20-12). |
 
 ## Ajustes que lee
 
@@ -76,14 +77,16 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Relaciones
 
-**Usa:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/settings.rs`](settings.rs.md), [`src-tauri/src/config/toolchain_store.rs`](toolchain_store.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
+**Usa:** [`src-tauri/src/app/state.rs`](../app/state.rs.md), [`src-tauri/src/config/i18n.rs`](i18n.rs.md), [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/settings.rs`](settings.rs.md), [`src-tauri/src/config/toolchain_store.rs`](toolchain_store.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/packages/actions.rs`](../packages/actions.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
 
-**Lo usan:** [`src-tauri/src/config/toolchain_store.rs`](toolchain_store.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md)
+**Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/config/toolchain_store.rs`](toolchain_store.rs.md), [`src-tauri/src/packages/install_queue.rs`](../packages/install_queue.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-10 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+13 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- Las acl de un programa solo se copian elevando
+- Ghcup y cabal se buscan donde dicen sus variables
 - Copiar mezcla sin pisar y comprueba cada archivo
 - Una copia cortada no pasa la comprobacion
 - Los enlaces del original se vuelven a crear en la copia
@@ -94,3 +97,4 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 - Solo se mezcla lo que se puede regenerar y las herramientas
 - Exportar lleva lo que la lista quito por instalado
 - Importar dice que falta y que no conoce este catalogo
+- Los lenguajes van antes que lo que se instala con ellos

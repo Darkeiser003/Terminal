@@ -17,7 +17,7 @@
 > archivo a medias si la app se cierra en mitad de la escritura. Nada sale
 > del equipo.
 
-*Rust · 621 líneas*
+*Rust · 644 líneas*
 
 ## Comandos IPC
 
@@ -44,6 +44,7 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `MAX_CHATS` | constante | Se guardan como mucho estos chats: al pasar, se borran los más antiguos que no estén abiertos. |
 | `ChatSummary` | estructura | Lo que enseña la lista del historial sin cargar cada conversación. |
 | `valid_chat_id` | función | El id hace de nombre de archivo: solo letras, números y guiones, sin rutas ni nombres reservados. |
+| `write_atomic` | función | Escribe en un temporal y lo renombra: un cierre a mitad deja el archivo anterior entero. De uno en uno: dos hilos que guardan el mismo archivo comparten el temporal, y uno se quedaba sin él. |
 | `summary_of` | función | — |
 | `list_in` | función | — |
 | `pinned_ids` | función | Los ids fijados (`pins.json`), sin los que no son ids válidos. |
@@ -67,10 +68,13 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 **Usa:** [`src-tauri/src/config/paths.rs`](../config/paths.rs.md), [`src-tauri/src/config/preferences.rs`](../config/preferences.rs.md)
 
+**Lo usan:** [`src-tauri/src/config/plugins.rs`](../config/plugins.rs.md), [`src-tauri/src/terminal/saved_tabs.rs`](../terminal/saved_tabs.rs.md), [`src-tauri/src/terminal/session_files.rs`](../terminal/session_files.rs.md)
+
 ## Lo que garantizan sus pruebas
 
-8 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+9 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
+- Dos guardados a la vez no se pisan el temporal
 - El id no puede salir de la carpeta
 - Guarda lista carga y borra del mas nuevo al mas viejo
 - Rechaza ids malos y chats enormes

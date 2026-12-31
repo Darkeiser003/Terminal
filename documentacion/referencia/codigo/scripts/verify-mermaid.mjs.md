@@ -17,7 +17,7 @@
 > El navegador se busca en WTERMINAL_MERMAID_BROWSER, en las rutas de Edge y
 > Chrome de Windows (también EdgeCore, el de las ediciones LTSC) y en el PATH.
 
-*JavaScript (Node) · 178 líneas · lo ejecuta `npm run check:diagrams`*
+*JavaScript (Node) · 180 líneas · lo ejecuta `npm run check:diagrams`*
 
 ## Funciones
 
@@ -32,6 +32,6 @@
 
 ## Relaciones
 
-**Usa:** [`scripts/lib/docs.mjs`](lib/docs.mjs.md)
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md), [`scripts/lib/docs.mjs`](lib/docs.mjs.md)
 
 **Lo usan:** [`scripts/build-report.mjs`](build-report.mjs.md), [`scripts/test-build-report.mjs`](test-build-report.mjs.md)

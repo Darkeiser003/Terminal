@@ -360,7 +360,7 @@ pub async fn update_check(app: AppHandle) -> UpdateStatus {
 /// seguir usando `update_check` para informar de una release manualmente.
 #[tauri::command]
 pub async fn update_check_on_startup(app: AppHandle) -> UpdateStatus {
-    // Ajustes › Privacidad y red: sin la opción no se consulta GitHub.
+    // Ajustes › Aplicación: sin la opción no se consulta GitHub.
     if install_dir::staging().is_none()
         || !security::release_signing_configured()
         || !crate::preferences::current().check_updates_on_startup
@@ -370,9 +370,11 @@ pub async fn update_check_on_startup(app: AppHandle) -> UpdateStatus {
     update_check(app).await
 }
 
-/// Consulta el gestor nativo de paquetes en segundo plano. Solo lista
-/// actualizaciones disponibles; el popup lleva al panel de dependencias, donde
-/// el comando de actualización queda visible y se ejecuta en una shell normal.
+/// Consulta en segundo plano todos los orígenes de programas del equipo
+/// (WinGet, Microsoft Store, Chocolatey, Scoop, npm, pip, rustup, cargo; en
+/// Linux el gestor de la distro, AUR, Flatpak y Snap; en macOS Homebrew y la
+/// Mac App Store). Solo lista lo pendiente; el aviso ejecuta, si se pide, la
+/// misma acción de «Actualizaciones» que se ve en Entorno y dependencias.
 #[tauri::command(async)]
 pub fn package_updates_check(
     state: State<'_, Arc<AppState>>,
@@ -386,7 +388,7 @@ pub fn package_updates_check(
     {
         return package_updates::PackageUpdateStatus::default();
     }
-    // Ajustes › Privacidad y red: sin la opción no se pregunta al gestor.
+    // Ajustes › Aplicación: sin la opción no se pregunta al gestor.
     if !crate::preferences::current().check_package_updates_on_startup {
         log_info!(
             "Búsqueda de actualizaciones de programas al arrancar desactivada en Ajustes",
@@ -394,11 +396,22 @@ pub fn package_updates_check(
         );
         return package_updates::PackageUpdateStatus::default();
     }
-    let Some(manager) = package_updates::host_manager(state.inventory().pkg_manager.as_deref())
-    else {
+    let linux_manager = state.inventory().pkg_manager;
+    if !package_updates::has_sources(linux_manager.as_deref()) {
         return package_updates::PackageUpdateStatus::default();
-    };
-    package_updates::check(manager)
+    }
+    let muted =
+        package_updates::muted_ids(&crate::preferences::current().package_update_muted_sources);
+    package_updates::check_all(linux_manager.as_deref(), &muted)
+}
+
+/// Los orígenes de programas de este equipo, para elegir en Ajustes de
+/// cuáles avisa el aviso de actualizaciones (23-12). Solo mira qué
+/// ejecutables hay: no pregunta a ninguno.
+#[tauri::command(async)]
+pub fn package_update_sources(state: State<'_, Arc<AppState>>) -> Vec<package_updates::SourceInfo> {
+    let linux_manager = state.inventory().pkg_manager;
+    package_updates::present_sources(linux_manager.as_deref())
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

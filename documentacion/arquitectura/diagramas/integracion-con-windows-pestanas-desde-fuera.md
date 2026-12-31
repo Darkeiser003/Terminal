@@ -24,8 +24,11 @@ sequenceDiagram
     alt hay una ventana escuchando
         Win->>Win: handle y apply_in_window
         Win-->>CLI: id de la pestaña, código 0
+    else otra se está abriendo
+        EO->>EO: take_turn: espera a que se vea
+        EO->>Win: dispatch otra vez: entra en una pestaña suya
     else no hay ninguna
-        EO->>EO: apply_startup_request
+        EO->>EO: take_turn y apply_startup_request
     end
     opt con --admin
         EO->>EO: launch_elevated: UAC, código 4 si se cancela

@@ -13,4 +13,4 @@
 > categoría o relaja una protección de layout, este comando falla antes de
 > que el error llegue a una build o a una release.
 
-*JavaScript (Node) · 220 líneas · lo ejecuta `npm run test:preventive`*
+*JavaScript (Node) · 228 líneas · lo ejecuta `npm run test:preventive`*

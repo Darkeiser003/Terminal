@@ -37,7 +37,7 @@
 > herramientas, cada una con una explicación ([`LocationInfo`]): para qué
 > sirve, si se puede borrar y qué pasa si se borra.
 
-*Rust · 3132 líneas*
+*Rust · 3230 líneas*
 
 ## Comandos IPC
 
@@ -72,8 +72,10 @@ Lo que la ventana puede pedirle a este archivo con `invoke`, y desde dónde se p
 | `default_root` | función | Raíz por defecto: `%LOCALAPPDATA%\WTerminal\entornos` en Windows (datos locales del usuario; `ProgramData` es compartido entre cuentas y permitiría a otra plantar paquetes en estas cachés). En E2E vive dentro del perfil aislado de la prueba para no escribir en el perfil real. |
 | `centralized_projects_dir` | función | `<carpeta propia>\proyectos` si «Proyectos de GitHub» está activa: la carpeta de Proyectos de fábrica cuando el usuario no eligió otra (`projects::github::projects_folder`). `None` si la categoría o su elemento están apagados: los clones vuelven a su sitio de siempre, como dice la vista de la carpeta propia. |
 | `effective_root` | función | Raíz efectiva según las preferencias: `None` si está desactivada. |
+| `resolved` | función | La ruta con sus enlaces, uniones y nombres cortos (`ADMINI~1`) resueltos, para comparar carpetas que quizá aún no existen: se resuelve la parte que ya existe y se le añade el resto tal cual. Sin el prefijo `\\?\` que pone Windows. Si no existe nada de la ruta, la devuelve igual. |
 | `paths_overlap` | función | Una de las dos rutas es la otra o está dentro de ella, con enlaces, uniones y nombres cortos resueltos y, en Windows, sin mayúsculas. `store_adopt` la usa para no borrar un original que es (o contiene) su propia copia. |
 | `published_bin_dirs` | función | Carpetas `bin` de las herramientas nuevas con las preferencias guardadas: las mismas que van delante en el PATH de WTerminal. La integración con el PATH las pone también en el del usuario (`path_integration::sync_tool_bins`). |
+| `refresh_bin_dirs` | función | Vuelve a calcular solo las carpetas `bin` que van delante del PATH de lo que lanza la app, sin tocar variables ni crear carpetas. 21-12, repetición de la instalación real: `pip --user` crea `Python312\Scripts` con lo primero que instala; si eso pasa con la app ya abierta, la carpeta no entraba en el PATH hasta reiniciarla y cada instalación de pip avisaba «… is installed in '…\Scripts' which is not on PATH». Se llama tras instalar o quitar algo desde el panel. |
 | `published_variables` | función | Variables que la integración con el PATH publica junto a esas carpetas `bin`, para que sus programas funcionen también fuera de WTerminal (`BIN_REQUIRES`). Nunca incluye una variable que ya definió el usuario. |
 | `AdoptableEntry` | estructura | Lo que «Traer lo ya instalado» (`store_adopt`) puede traer por variable: cada entrada con su ubicación de siempre y su sitio en la carpeta propia. Fuera quedan las descargas (temporales), los programas (van con una unión, aparte), los proyectos (tienen su propia carpeta en Ajustes) y lo que comparte carpeta con otras cosas ([`adoptable`]). |
 | `AdoptConflict` | enumeración | Lo que impide traer una entrada: copiar y luego confirmar (que borra el original) perdería datos. |
@@ -101,18 +103,20 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 **Usa:** [`src-tauri/src/config/i18n.rs`](i18n.rs.md), [`src-tauri/src/config/identity.rs`](identity.rs.md), [`src-tauri/src/config/paths.rs`](paths.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/store_adopt.rs`](store_adopt.rs.md), [`src-tauri/src/environments/ai.rs`](../environments/ai.rs.md), [`src-tauri/src/infrastructure/path_env.rs`](../infrastructure/path_env.rs.md), [`src-tauri/src/infrastructure/process.rs`](../infrastructure/process.rs.md), [`src-tauri/src/packages/program_paths.rs`](../packages/program_paths.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md)
 
-**Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/regenerable.rs`](regenerable.rs.md), [`src-tauri/src/config/settings.rs`](settings.rs.md), [`src-tauri/src/config/store_adopt.rs`](store_adopt.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md), [`src-tauri/src/platform/handoff_banner.rs`](../platform/handoff_banner.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
+**Lo usan:** [`src-tauri/src/app/commands.rs`](../app/commands.rs.md), [`src-tauri/src/config/preferences.rs`](preferences.rs.md), [`src-tauri/src/config/regenerable.rs`](regenerable.rs.md), [`src-tauri/src/config/settings.rs`](settings.rs.md), [`src-tauri/src/config/store_adopt.rs`](store_adopt.rs.md), [`src-tauri/src/packages/commands.rs`](../packages/commands.rs.md), [`src-tauri/src/platform/first_run.rs`](../platform/first_run.rs.md), [`src-tauri/src/platform/path_integration.rs`](../platform/path_integration.rs.md), [`src-tauri/src/projects/github.rs`](../projects/github.rs.md), [`src-tauri/src/terminal/shell_assist.rs`](../terminal/shell_assist.rs.md)
 
 ## Lo que garantizan sus pruebas
 
-21 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
+23 pruebas de Rust en este archivo (`cargo test`). Cada nombre es la regla que comprueba:
 
 - Las ubicaciones de siempre se miden una vez y las propias siempre
+- Cada casilla de la carpeta propia es la de su categoria
 - Las toolchains solo se reubican si no estaban ya instaladas
 - De fabrica se centraliza todo y las herramientas llevan su bin
 - Los modelos de ollama que ya tienes no se dejan de ver
 - Las herramientas nuevas van a su carpeta y su bin al path
 - La integracion publica pythonuserbase solo si su bin existe
+- Lean encuentra sus versiones fuera de wterminal
 - La variable publicada por wterminal no cuenta como del usuario
 - Sin centralizar se mide la ubicacion de siempre de cada herramienta
 - Vaciar caches solo cuenta la categoria de caches

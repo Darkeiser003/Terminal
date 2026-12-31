@@ -162,7 +162,7 @@ static LANGUAGE_DEFS: &[LanguageDef] = &[
     LanguageDef { id: "chibi-scheme", label: "Scheme · Chibi", windows_exe: "chibi-scheme", unix_exe: "chibi-scheme", args: &[], note: None },
     LanguageDef { id: "supercollider", label: "SuperCollider · sclang", windows_exe: "sclang", unix_exe: "sclang", args: &[], note: None },
     LanguageDef { id: "nix-repl", label: "Nix", windows_exe: "nix", unix_exe: "nix", args: &["repl"], note: Some("El REPL de Nix requiere el gestor de paquetes Nix.") },
-    LanguageDef { id: "postscript", label: "PostScript · Ghostscript", windows_exe: "gswin64c", unix_exe: "gs", args: &["-q"], note: Some("Ghostscript es un intérprete de PostScript; escribe quit para salir.") },
+    LanguageDef { id: "postscript", label: "PostScript · Ghostscript", windows_exe: "gswin64c", unix_exe: "gs", args: &["-q", "-dNODISPLAY"], note: Some("Ghostscript es un intérprete de PostScript; escribe quit para salir. Arranca sin dispositivo de salida (-dNODISPLAY): sin pantalla X, el de serie en Linux y WSL cierra Ghostscript nada más abrirlo.") },
 ];
 
 pub const LANGUAGE_GROUP: &str = "Lenguajes · intérprete interactivo";
@@ -181,7 +181,8 @@ pub struct Probe<'a> {
 /// Mantenerlos fuera del selector evita abrir una pestaña que solo imprime
 /// ayuda o termina inmediatamente.
 fn is_non_interactive_repl(id: &str) -> bool {
-    matches!(id, "swift" | "scala-cli" | "purescript")
+    // Lean solo compila archivos: sin ninguno, enseña su ayuda y termina.
+    matches!(id, "swift" | "scala-cli" | "purescript" | "lean")
 }
 
 pub fn detect_language_environments(platform: &str, probe: &Probe<'_>) -> Vec<Environment> {
@@ -464,7 +465,8 @@ mod tests {
 
     #[test]
     fn herramientas_sin_repl_estable_no_aparecen_en_el_selector() {
-        let (is_installed, resolve_path) = probe_with(&["swift", "scala-cli", "purs"]);
+        let (is_installed, resolve_path) =
+            probe_with(&["swift", "scala-cli", "purs", "lean", "sml"]);
         let environments = detect_language_environments(
             "windows",
             &Probe {
@@ -475,9 +477,10 @@ mod tests {
         assert!(environments.iter().all(|environment| {
             !matches!(
                 environment.language.as_deref(),
-                Some("swift" | "scala-cli" | "purescript")
+                Some("swift" | "scala-cli" | "purescript" | "lean")
             )
         }));
+        assert!(environments.iter().any(|env| env.id == "lang:standard-ml"));
     }
 
     #[test]
@@ -688,6 +691,12 @@ mod tests {
                 .exe,
             "/bin/gswin64c"
         );
+        // 21-12, build 5: en WSL sin pantalla X, `gs -q` se cerraba al abrir
+        // («Cannot open X display»). En Windows tampoco abre ventana.
+        for env in [&linux, &windows] {
+            let postscript = env.iter().find(|env| env.id == "lang:postscript").unwrap();
+            assert!(postscript.args.iter().any(|arg| arg == "-dNODISPLAY"));
+        }
     }
 
     #[test]

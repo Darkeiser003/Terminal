@@ -33,7 +33,7 @@
 //! tmb»):
 //!
 //! - **Modos de permisos** por agente ([`Mode`]): Manual, Plan, Aceptar
-//!   ediciones, Auto y Omitir permisos, con la opción de cada CLI. Lo que
+//!   ediciones, Auto y Acceso completo, con la opción de cada CLI. Lo que
 //!   edita pide `agentChatCanEdit`; omitir permisos, además
 //!   `agentChatAllowBypass`. El de fábrica siempre solo lee.
 //! - **Ultracode** (`--effort ultracode`, Claude Code), con 30 minutos de
@@ -339,7 +339,7 @@ const ONE_SHOT: &[OneShot] = &[
         // lateral»). En su modo de una pregunta (`-p`) aprueba él solo todas
         // sus operaciones (`allOperations`: órdenes y cambios de archivos) y
         // no puede quedarse en solo leer (`--max-tool-rounds 0` vale 400):
-        // su único modo es «Omitir permisos», con sus dos ajustes. Contesta
+        // su único modo es «Acceso completo», con sus dos ajustes. Contesta
         // con un mensaje JSON por línea ([`grok_answer_line`]). La pregunta
         // solo la acepta como argumento: node directo, nunca su `.cmd`.
         ai: "grok",
@@ -758,7 +758,7 @@ fn unavailable_reason(env_id: &str) -> &'static str {
         // Solo aceptan la pregunta como argumento: por su `.cmd`, cmd
         // interpretaría `&`, `|` o `%` de lo que se escriba.
         "opencode" | "continue" => "args-only",
-        // Lo aprueba todo él solo: entra con «Omitir permisos».
+        // Lo aprueba todo él solo: entra con «Acceso completo».
         "grok" => "needs-bypass",
         // Edita sin preguntar: entra con «Dejar editar».
         "amp" => "needs-edit",
@@ -2609,7 +2609,7 @@ mod tests {
         );
         // Los que solo contestan texto no cambian.
         assert_eq!(editing("ai:llm"), Ok(Vec::new()));
-        // Saltarse los permisos del todo solo está en «Omitir permisos», y
+        // Saltarse los permisos del todo solo está en «Acceso completo», y
         // nunca es el modo de fábrica, con ningún ajuste.
         for spec in ONE_SHOT {
             for arg in spec.head.iter().chain(spec.tail) {
@@ -3085,7 +3085,7 @@ mod tests {
         );
     }
 
-    /// Grok en el chat (14-11): solo con «Omitir permisos», y su JSON se
+    /// Grok en el chat (14-11): solo con «Acceso completo», y su JSON se
     /// lee como texto.
     #[test]
     fn grok_solo_con_omitir_permisos_y_su_json_se_lee_como_texto() {

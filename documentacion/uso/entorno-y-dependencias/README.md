@@ -13,6 +13,7 @@
 | [Cómo se organiza](como-se-organiza.md) | Dos niveles: |
 | [Carga por partes y caché de estados](carga-por-partes-y-cache-de-estados.md) | La navegación es modular y no bloquea la ventana: |
 | [Solo caminos que existen de verdad](solo-caminos-que-existen-de-verdad.md) | El panel solo ofrece caminos que existen de verdad en ese sistema. |
+| [Cualquier Linux: gestores, permisos y solo lectura](cualquier-linux-gestores-permisos-y-solo-lectura.md) | El catálogo no tiene una entrada por distribución: clasifica cada Linux por gestor, familia, permisos y raíz de solo lectura. |
 | [gsudo en Windows](gsudo-en-windows.md) | En Windows, **gsudo** (Shells → gsudo, `gerardog.gsudo`) es opcional: |
 | [Sugerencias y colores en la línea de órdenes](sugerencias-y-colores-en-la-linea-de-ordenes/README.md) | 4 páginas |
 | [Inteligencia artificial](inteligencia-artificial.md) | Tiene su propia sección en el panel: |

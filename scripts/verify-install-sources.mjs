@@ -1,4 +1,5 @@
 import process from 'node:process';
+import { reportChecks } from './lib/check-count.mjs';
 
 // Esta comprobación no intenta resolver los 200 paquetes del catálogo: eso
 // sería lento, dependiente de la distro y daría falsos negativos por cambios
@@ -85,6 +86,7 @@ for (const [name, url, result] of results) {
 }
 
 console.log(`Fuentes de instalación: ${sources.length - failures.length} OK, ${failures.length} sin respuesta.`);
+reportChecks(sources.length - failures.length);
 if (failures.length > 0 && mode === 'strict') {
     console.error('Fuentes de instalación: el build se detiene porque un registro necesario no responde.');
     console.error('Fuentes de instalación: usa LTERMINAL_INSTALL_SOURCE_CHECK=warn para continuar y diagnosticar.' );

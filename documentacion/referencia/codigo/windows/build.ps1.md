@@ -2,13 +2,14 @@
 
 [Documentación](../../../README.md) › [Referencia del código](../README.md) › `windows/build.ps1`
 
-*PowerShell · 3201 líneas · lo ejecuta `npm run dist:win`, `npm run dist:win:fast`, `npm run dist:win:installer`, `npm run dist:win:validate`, `npm run dist:win:quick`*
+*PowerShell · 3411 líneas · lo ejecuta `npm run dist:win`, `npm run dist:win:fast`, `npm run dist:win:installer`, `npm run dist:win:validate`, `npm run dist:win:quick`*
 
 ## Funciones
 
 | Nombre | Tipo | Qué hace |
 |---|---|---|
 | `Backup-VersionManifests` | función | — |
+| `Save-AppLog` | función | El registro de la app vive en el temporal de la build, que se borra al salir: se copia también cuando un fallo corta la build antes del resumen. |
 | `Restore-VersionManifests` | función | — |
 | `Add-PostBuildIssue` | función | — |
 | `Add-BuildTest` | función | — |
@@ -32,6 +33,7 @@
 | `Show-SmokeDiagnostics` | función | — |
 | `Test-SmokeReady` | función | — |
 | `Test-Command` | función | — |
+| `Get-WTerminalProgramRoots` | función | — |
 | `Resolve-ProbeExecutable` | función | — |
 | `Initialize-NpmCompatibilityShim` | función | — |
 | `Get-WebView2RuntimeVersion` | función | — |

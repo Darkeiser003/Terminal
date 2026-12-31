@@ -6,21 +6,16 @@
 
 **Lo que dice el propio archivo:**
 
-> Integración con Windows (11-12, Romen): WTerminal como terminal del
-> sistema. Abrir desde otros programas (`wterminal open`), abrir aquí como
-> administrador, «terminal» en el buscador, las asociaciones de scripts
-> (ejecutar no es editar: cada verbo por separado) y el sudo de Windows.
-> La terminal predeterminada (13-12, Romen: «no podemos incluir funciones
-> que funcionaran en una pequeña parte de los equipos solo»): solo sale
-> cuando la parte del sistema (WinSlim) registró su servidor de traspaso
-> (`wterminalReceives`); si no, Windows no deja elegir WTerminal y el
-> bloque solo confundiría. Siempre está la orden `:default-terminal`. Lo del registro se aplica al momento y se lee
-> de vuelta (`platform/windows_shell_extras.rs`); lo demás son
-> preferencias del borrador de Ajustes. Las casillas que tocan el
-> registro llevan «integration» en su data-testid: la prueba de «todas
-> las casillas» no las toca.
+> Integración con Windows: WTerminal como terminal del sistema. Abrir desde
+> otros programas (`wterminal open`), abrir aquí como administrador,
+> «terminal» en el buscador, las extensiones que ejecuta (cada verbo por
+> separado y por grupos), la terminal predeterminada y el sudo de Windows.
+> Lo del registro se aplica al momento y se lee de vuelta; lo demás son
+> preferencias del borrador de Ajustes. Las casillas que tocan el registro
+> llevan «integration» en su data-testid: la prueba de «todas las casillas»
+> no las toca.
 
-*Svelte 5 · 472 líneas*
+*Svelte 5 · 659 líneas*
 
 ## Ajustes que lee
 
@@ -36,10 +31,10 @@ Cada uno está explicado, con su valor de fábrica, en [todos los ajustes](../..
 
 ## Textos traducidos
 
-Usa 50 claves del catálogo (`src-tauri/locales/*.json`).
+Usa 59 claves del catálogo (`src-tauri/locales/*.json`).
 
 <details><summary>Ver las claves</summary>
 
-`integration.verbAdmin` · `integration.verbOpen` · `integration.verbRun` · `settings.adminMenuHint` · `settings.assocDefault` · `settings.assocLocked` · `settings.associationEditor` · `settings.defaultTerminal` · `settings.defaultTerminalAdmin` · `settings.defaultTerminalAdminHint` · `settings.defaultTerminalBanner` · `settings.defaultTerminalBannerHint` · `settings.defaultTerminalBannerShells` · `settings.defaultTerminalCurrent` · `settings.defaultTerminalCurrentHint` · `settings.defaultTerminalHandoff` · `settings.defaultTerminalHandoffHint` · `settings.defaultTerminalHint` · `settings.defaultTerminalMissing` · `settings.defaultTerminalNow` · `settings.defaultTerminalOpen` · `settings.defaultTerminalOtherCopy` · `settings.defaultTerminalUnsupportedOs` · `settings.defaultTerminalWindowsTerminal` · `settings.explorerExtras` · `settings.externalControl` · `settings.externalControlHint` · `settings.externalOpen` · `settings.externalOpenHint` · `settings.externalOpenTarget` · `settings.externalOpenTargetTab` · `settings.externalOpenTargetWindow` · `settings.scriptAssociations` · `settings.scriptAssociationsHint` · `settings.scriptRunCommands` · `settings.scriptRunCommandsInvalid` · `settings.searchIntegration` · `settings.searchIntegrationHint` · `settings.windowsIntegrationUpdated` · `settings.windowsSudo` · `settings.windowsSudoDisable` · `settings.windowsSudoDisabledDone` · `settings.windowsSudoDone` · `settings.windowsSudoEnable` · `settings.windowsSudoHint` · `settings.windowsSudoNoInput` · `settings.windowsSudoOff` · `settings.windowsSudoStateInline` · `settings.windowsSudoStateMissing` · `settings.windowsSudoStateNewWindow`
+`integration.verbAdmin` · `integration.verbOpen` · `integration.verbRun` · `settings.adminMenuHint` · `settings.anyFileHint` · `settings.assocDefault` · `settings.assocDefaultApps` · `settings.assocDefaultAppsHint` · `settings.assocGroupAll` · `settings.assocLocked` · `settings.assocMissing` · `settings.assocNone` · `settings.assocOnlyActive` · `settings.assocOpener` · `settings.assocSearch` · `settings.associationEditor` · `settings.defaultTerminal` · `settings.defaultTerminalAdmin` · `settings.defaultTerminalAdminHint` · `settings.defaultTerminalBanner` · `settings.defaultTerminalBannerHint` · `settings.defaultTerminalCurrent` · `settings.defaultTerminalCurrentHint` · `settings.defaultTerminalHandoff` · `settings.defaultTerminalHandoffHint` · `settings.defaultTerminalHint` · `settings.defaultTerminalMissing` · `settings.defaultTerminalNow` · `settings.defaultTerminalOpen` · `settings.defaultTerminalOtherCopy` · `settings.defaultTerminalUnsupportedOs` · `settings.defaultTerminalWindowsTerminal` · `settings.explorerExtras` · `settings.externalControl` · `settings.externalControlHint` · `settings.externalOpen` · `settings.externalOpenHint` · `settings.externalOpenTarget` · `settings.externalOpenTargetTab` · `settings.externalOpenTargetWindow` · `settings.scriptAssociations` · `settings.scriptAssociationsHint` · `settings.scriptRunCommands` · `settings.scriptRunCommandsInvalid` · `settings.searchIntegration` · `settings.searchIntegrationHint` · `settings.windowsContext` · `settings.windowsIntegrationUpdated` · `settings.windowsSudo` · `settings.windowsSudoDisable` · `settings.windowsSudoDisabledDone` · `settings.windowsSudoDone` · `settings.windowsSudoEnable` · `settings.windowsSudoHint` · `settings.windowsSudoNoInput` · `settings.windowsSudoOff` · `settings.windowsSudoStateInline` · `settings.windowsSudoStateMissing` · `settings.windowsSudoStateNewWindow`
 
 </details>

@@ -11,4 +11,4 @@
 
 ---
 
-[← Shells (4 herramientas, 12 acciones)](shells-4-herramientas-12-acciones.md) · [Sistema y herramientas (18 herramientas, 53 acciones) →](sistema-y-herramientas-18-herramientas-53-acciones.md)
+[← Shells (6 herramientas, 18 acciones)](shells-6-herramientas-18-acciones.md) · [Sistema y herramientas (18 herramientas, 53 acciones) →](sistema-y-herramientas-18-herramientas-53-acciones.md)

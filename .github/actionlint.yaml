@@ -1,0 +1,9 @@
+# actionlint 1.7.12 es anterior a esta imagen de GitHub.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+# Tampoco conoce la forma `$/…` de llamar a una acción del propio repositorio.
+paths:
+  .github/workflows/ci.yml:
+    ignore:
+      - 'specifying action "\$/\.github/actions/suite" in invalid format'

@@ -4,4 +4,4 @@
 
 **Qué es** (del [mapa del código](../../../arquitectura/mapa-del-codigo/README.md)): Configuración de fuzzing.
 
-*JavaScript (Node) · 60 líneas · lo ejecuta `npm run check:fuzzing`*
+*JavaScript (Node) · 61 líneas · lo ejecuta `npm run check:fuzzing`*

@@ -13,6 +13,7 @@ son esas variables, y se aplican antes de leer ninguna ruta ni ajuste:
 | `--wterminal-smoke-token <valor>` | `LTERMINAL_SMOKE_TOKEN` |
 | `--wterminal-log-file <ruta>` | `LTERMINAL_LOG_FILE` |
 | `--wterminal-e2e-app-data-dir <ruta>` | `LTERMINAL_E2E_APP_DATA_DIR` |
+| `--wterminal-e2e-pipe <nombre>` | `WTERMINAL_PIPE` |
 | `--wterminal-smoke-auto-exit` | `LTERMINAL_SMOKE_AUTO_EXIT=1` |
 | `--wterminal-e2e-testing` | `LTERMINAL_E2E_TESTING=1` |
 | `--wterminal-e2e-disable-admin` | `LTERMINAL_E2E_DISABLE_ADMIN=1` |

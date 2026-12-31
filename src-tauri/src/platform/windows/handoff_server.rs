@@ -7,8 +7,9 @@
 //! Ese servidor es `wterminal.exe handoff-server` (COM añade `-Embedding`):
 //! crea las dos tuberías VT, le pasa la consola a WTerminal con
 //! `wterminal adopt --start` (con `signal` y `reference` heredados) y se las
-//! devuelve a OpenConsole. No se queda en medio: en cuanto COM suelta el
-//! objeto, el proceso termina.
+//! devuelve a OpenConsole. Si el programa es una shell, escribe el banner en su
+//! consola antes de que empiece (`handoff_banner`). No se queda en medio: en
+//! cuanto COM suelta el objeto, el proceso termina.
 //!
 //! - Programas lanzados ocultos (`SW_HIDE`) no se traspasan.
 //! - Una consola elevada solo va a una WTerminal elevada: COM arranca el
@@ -30,7 +31,12 @@ use std::os::windows::io::IntoRawHandle;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+
+use crate::platform::handoff_banner;
 
 use windows::Win32::Foundation::{
     CloseHandle, DuplicateHandle, CLASS_E_NOAGGREGATION, DUPLICATE_SAME_ACCESS,
@@ -218,6 +224,39 @@ fn connect(handle: usize) -> Result<(), String> {
     }
 }
 
+/// Lo que se escribe en la consola en cuanto OpenConsole suelta el programa.
+/// `serve` lo espera antes de terminar.
+static GREETING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// El banner, si el programa es una shell: se prepara mientras WTerminal abre la
+/// pestaña.
+fn prepare_banner(process: Option<&str>) -> Option<JoinHandle<handoff_banner::Banner>> {
+    let label = handoff_banner::wanted(process)?;
+    crate::system_info::prewarm_hardware_info();
+    std::thread::Builder::new()
+        .name("handoff-banner-data".into())
+        .spawn(move || handoff_banner::Banner::prepare(label))
+        .ok()
+}
+
+/// Lo escribe en cuanto OpenConsole suelta la shell, que es al volver de
+/// `EstablishPtyHandoff`: el hilo ya está esperando a que se conecte.
+fn greet_soon(client_pid: u32, banner: handoff_banner::Banner) {
+    *GREETING.lock() = std::thread::Builder::new()
+        .name("handoff-banner".into())
+        .spawn(move || match banner.greet(client_pid) {
+            Ok(remade) => log_info!(
+                "Banner de una consola traspasada",
+                serde_json::json!({ "clientPid": client_pid, "written": remade.is_some(), "remade": remade })
+            ),
+            Err(error) => log_warn!(
+                "No se pudo escribir el banner en la consola traspasada",
+                serde_json::json!({ "clientPid": client_pid, "error": error })
+            ),
+        })
+        .ok();
+}
+
 /// Todo el traspaso. Devuelve las tuberías para OpenConsole (in, out).
 unsafe fn hand_off(
     signal: HANDLE,
@@ -231,6 +270,8 @@ unsafe fn hand_off(
         }
     }
     let client_pid = GetProcessId(client);
+    let process = process_name(client);
+    let banner = prepare_banner(process.as_deref());
     let client_elevated = process_elevated(client_pid)
         .ok_or_else(|| format!("no se pudo saber si el cliente {client_pid} está elevado"))?;
     let server_elevated = crate::platform::is_process_elevated();
@@ -243,7 +284,7 @@ unsafe fn hand_off(
     }
     let title = tab_title(
         startup.and_then(|info| read_wide(info.title)).as_deref(),
-        process_name(client).as_deref(),
+        process.as_deref(),
     );
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
 
@@ -342,6 +383,9 @@ unsafe fn hand_off(
             "ms": started.elapsed().as_millis()
         })
     );
+    if let Some(banner) = banner.and_then(|preparing| preparing.join().ok()) {
+        greet_soon(client_pid, banner);
+    }
     // Pasan a OpenConsole: COM los lleva al volver y el proceso termina
     // enseguida.
     Ok((
@@ -455,6 +499,9 @@ pub fn serve() -> i32 {
     };
     // Espera a que COM suelte el objeto (o a que nadie lo pida).
     let _ = receiver.recv_timeout(Duration::from_secs(120));
+    if let Some(greeting) = GREETING.lock().take() {
+        let _ = greeting.join();
+    }
     // SAFETY: cookie de arriba; COM sigue iniciado en este hilo.
     unsafe {
         let _ = CoRevokeClassObject(cookie);

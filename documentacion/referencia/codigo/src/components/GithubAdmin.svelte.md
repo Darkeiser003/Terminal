@@ -11,7 +11,7 @@
 > área es una lista con sus acciones; los formularios solo recogen datos,
 > y el backend los valida y los convierte en órdenes `gh` fijas.
 
-*Svelte 5 · 480 líneas*
+*Svelte 5 · 488 líneas*
 
 ## Relaciones
 

@@ -38,6 +38,25 @@ fn same_windows_dir(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
+/// 21-12 (Romen: ¿por qué está el Escritorio en el PATH?): una copia portable
+/// ejecutada desde el Escritorio se añadía sola, y DELANTE, al PATH del
+/// usuario. En una carpeta que usa todo el mundo (Escritorio, Descargas,
+/// Documentos, la carpeta personal, los temporales) cualquier `git.exe` o
+/// `python.exe` que caiga allí taparía al de verdad. Desde ahí no se añade
+/// sola; desde Ajustes se puede seguir activando a mano.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shared_user_folder(dir: &str, shared: &[String]) -> bool {
+    shared.iter().any(|folder| same_windows_dir(dir, folder))
+}
+
+/// Lo registrado es una carpeta distinta de la de esta copia en la que ya no
+/// hay ningún WTerminal (el portable se borró o se movió): la entrada del
+/// PATH sobra.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn stale_registration(registered: Option<&str>, own: &str, has_app: &dyn Fn(&str) -> bool) -> bool {
+    registered.is_some_and(|path| !same_windows_dir(path, own) && !has_app(path))
+}
+
 /// Lo registrado es de otra copia de WTerminal (un portable junto a la
 /// instalada, por ejemplo) si apunta a otro sitio que sigue existiendo: al
 /// desinstalar esta copia no se toca, o la otra perdería su integración. Si ya
@@ -50,11 +69,33 @@ pub fn owned_by_other_copy(
     registered.is_some_and(|path| !same_windows_dir(path, own) && exists(path))
 }
 
+/// El PATH sin esa carpeta; lo demás, tal cual (también un `;` final, que dejan
+/// algunos instaladores).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_without(path: &str, dir: &str) -> String {
+    path.split(';')
+        .filter(|entry| !same_windows_dir(entry, dir))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// El PATH con esa carpeta la primera y una sola vez.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_with_first(path: &str, dir: &str) -> String {
+    let rest = path_without(path, dir);
+    if rest.is_empty() {
+        dir.to_string()
+    } else {
+        format!("{dir};{rest}")
+    }
+}
+
 /// PATH de usuario con las carpetas `bin` de las herramientas centralizadas.
 /// Quita las que WTerminal añadió antes y ya no tocan, añade al final las que
 /// faltan (al final: no tapan nada que el usuario ya tuviera) y devuelve
 /// también cuáles son suyas: una carpeta que ya estaba en el PATH no se apunta
-/// como añadida, así que nunca se quita al desactivarlo.
+/// como añadida, así que nunca se quita al desactivarlo. Un `;` final se
+/// conserva.
 pub fn path_with_tool_bins(
     path: &str,
     previously_added: &[String],
@@ -62,7 +103,7 @@ pub fn path_with_tool_bins(
 ) -> (String, Vec<String>) {
     let mut entries: Vec<String> = path
         .split(';')
-        .filter(|entry| !entry.trim().is_empty())
+        .filter(|_| !path.is_empty())
         .filter(|entry| {
             let ours = previously_added
                 .iter()
@@ -79,7 +120,8 @@ pub fn path_with_tool_bins(
             .iter()
             .any(|previous| same_windows_dir(previous, dir));
         if !present {
-            entries.push(dir.clone());
+            let trailing = entries.last().is_some_and(|entry| entry.is_empty());
+            entries.insert(entries.len() - usize::from(trailing), dir.clone());
             added.push(dir.clone());
         } else if was_ours {
             added.push(dir.clone());
@@ -381,21 +423,11 @@ mod host {
                     && previous
                         .as_deref()
                         .is_some_and(|old| equal_path(old, &directory)));
-            let filtered = path
-                .split(';')
-                .filter(|entry| !entry.is_empty())
-                .filter(|entry| {
-                    !previous_was_added
-                        || previous
-                            .as_deref()
-                            .map_or(true, |old| !equal_path(entry, old))
-                })
-                .filter(|entry| !equal_path(entry, &directory))
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            let mut entries = vec![directory.clone()];
-            entries.extend(filtered);
-            write_path(&entries.join(";"), kind)?;
+            let others = match previous.as_deref().filter(|_| previous_was_added) {
+                Some(old) => super::path_without(&path, old),
+                None => path,
+            };
+            write_path(&super::path_with_first(&others, &directory), kind)?;
             save_registered_path(Some((&directory, added_entry)))?;
             let process_path = std::env::var("PATH").unwrap_or_default();
             if !process_path
@@ -425,20 +457,21 @@ mod host {
         if let Some(directory) = previous.as_deref().filter(|_| registered_entry_was_added()) {
             let process_path = std::env::var("PATH").unwrap_or_default();
             let (stored_path, kind) = read_path();
-            let filtered_stored = stored_path
-                .split(';')
-                .filter(|entry| !equal_path(entry, directory))
-                .collect::<Vec<_>>()
-                .join(";");
-            write_path(&filtered_stored, kind)?;
-            let filtered_process = process_path
-                .split(';')
-                .filter(|entry| !equal_path(entry, directory))
-                .collect::<Vec<_>>()
-                .join(";");
-            std::env::set_var("PATH", filtered_process);
+            write_path(&super::path_without(&stored_path, directory), kind)?;
+            std::env::set_var("PATH", super::path_without(&process_path, directory));
         }
         save_registered_path(None)
+    }
+
+    /// Quita del PATH la carpeta de esta copia, conste o no que la añadió
+    /// WTerminal, y nada más.
+    pub fn forget_own_directory() -> Result<(), String> {
+        let (stored, kind) = read_path();
+        let next = super::path_without(&stored, &exe_directory()?.to_string_lossy());
+        if next != stored {
+            write_path(&next, kind)?;
+        }
+        Ok(())
     }
 
     /// Desinstalación: fuera la carpeta de WTerminal del PATH; las `bin` y las
@@ -452,7 +485,10 @@ mod host {
         let keeps = |value: &str| {
             super::survives_uninstall(value, going_away, &|path| Path::new(path).exists())
         };
-        let (path, kind) = read_path();
+        let (stored, kind) = read_path();
+        // La carpeta de esta copia desaparece: su entrada sobra aunque no conste
+        // que la añadió WTerminal.
+        let path = super::path_without(&stored, &exe_directory()?.to_string_lossy());
         let previous_bins = added_tool_bins();
         let kept_bins: Vec<String> = previous_bins
             .iter()
@@ -478,7 +514,7 @@ mod host {
         let (changes, owned) =
             super::tool_variable_changes(&previous_variables, &kept_variables, &read_user_variable);
         apply_variable_changes(&changes)?;
-        if next != path {
+        if next != stored {
             write_path(&next, kind)?;
         } else if !changes.is_empty() {
             broadcast_environment_change();
@@ -495,8 +531,59 @@ mod host {
         Ok(())
     }
 
+    /// Carpetas del perfil que usa todo el mundo (ver `shared_user_folder`).
+    /// Esta copia se abrió desde una carpeta donde cae cualquier descarga.
+    pub fn in_shared_folder() -> bool {
+        exe_directory()
+            .is_ok_and(|own| super::shared_user_folder(&own.to_string_lossy(), &shared_folders()))
+    }
+
+    fn shared_folders() -> Vec<String> {
+        [
+            dirs::home_dir(),
+            dirs::desktop_dir(),
+            dirs::download_dir(),
+            dirs::document_dir(),
+            Some(std::env::temp_dir()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .collect()
+    }
+
+    /// La carpeta tiene un ejecutable de WTerminal (instalado o portable).
+    fn has_wterminal(dir: &str) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                name.starts_with("wterminal") && name.ends_with(".exe")
+            })
+        })
+    }
+
     pub fn ensure_default_enabled() -> Result<(), String> {
+        let own = exe_directory()?.to_string_lossy().into_owned();
+        let registered = registered_path();
+        // Una entrada que puso WTerminal y ya no lleva a ningún WTerminal se
+        // quita; así la copia que arranca puede ocupar su lugar.
+        if registered_entry_was_added()
+            && super::stale_registration(registered.as_deref(), &own, &has_wterminal)
+        {
+            remove_registered_entry()?;
+            log_info!(
+                "Quitada del PATH una carpeta de WTerminal que ya no tiene WTerminal",
+                serde_json::json!({ "path": registered })
+            );
+        }
         if !super::should_auto_enable(auto_add_preference(), status()?.enabled) {
+            return Ok(());
+        }
+        if in_shared_folder() {
+            log_info!(
+                "WTerminal no se añade solo al PATH desde una carpeta compartida (Escritorio, Descargas…); se puede activar en Ajustes",
+                serde_json::json!({ "path": own })
+            );
             return Ok(());
         }
         set_enabled(true).map(|_| ())
@@ -977,6 +1064,8 @@ mod host {
     }
 }
 
+#[cfg(windows)]
+pub use host::in_shared_folder;
 pub use host::{set_enabled, status};
 
 /// Registra WTerminal en el PATH la primera vez. La desactivación explícita en
@@ -997,10 +1086,13 @@ pub fn ensure_default_enabled() -> Result<(), String> {
 /// de WTerminal (29-11). No se usa `set_enabled(false)`, que además guarda «el
 /// usuario la desactivó» (`AutoAdd = 0`): esa preferencia sobrevivía a la
 /// desinstalación y una reinstalación ya no se añadía sola al PATH. Si la
-/// integración es de otra copia, se queda como está: desinstalar esta le
-/// quitaba el PATH y las herramientas al portable.
+/// integración es de otra copia, se queda como está (desinstalar esta le
+/// quitaba el PATH y las herramientas al portable), menos la carpeta de esta,
+/// que desaparece: con un portable abierto después, se quedaba (27-12).
 pub fn uninstall_cleanup(going_away: &[std::path::PathBuf]) -> Result<(), String> {
     if host::registered_by_other_copy()? {
+        #[cfg(windows)]
+        host::forget_own_directory()?;
         return Ok(());
     }
     #[cfg(windows)]
@@ -1027,7 +1119,52 @@ pub fn path_integration_set(enabled: bool) -> Result<PathIntegrationStatus, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{path_with_tool_bins, survives_uninstall, tool_variable_changes, VariableChange};
+    use super::{
+        path_with_first, path_with_tool_bins, path_without, shared_user_folder, stale_registration,
+        survives_uninstall, tool_variable_changes, VariableChange,
+    };
+
+    #[test]
+    fn no_se_anade_solo_desde_el_escritorio_ni_descargas() {
+        let shared = vec![
+            r"C:\Users\Ana\Desktop".to_string(),
+            r"C:\Users\Ana\Downloads".to_string(),
+        ];
+        assert!(shared_user_folder(r"c:\users\ana\desktop\", &shared));
+        assert!(shared_user_folder(r"C:\Users\Ana\Downloads", &shared));
+        assert!(!shared_user_folder(
+            r"C:\Users\Ana\AppData\Local\WTerminal",
+            &shared
+        ));
+        assert!(!shared_user_folder(
+            r"C:\Users\Ana\Desktop\WTerminal",
+            &shared
+        ));
+    }
+
+    #[test]
+    fn una_entrada_sin_wterminal_dentro_sobra() {
+        let own = r"C:\Program Files\WTerminal";
+        let vacia = |_: &str| false;
+        let con_app = |_: &str| true;
+        assert!(stale_registration(
+            Some(r"C:\Users\Ana\Desktop"),
+            own,
+            &vacia
+        ));
+        assert!(!stale_registration(
+            Some(r"C:\Users\Ana\Desktop"),
+            own,
+            &con_app
+        ));
+        // La propia nunca, aunque no se encuentre el ejecutable.
+        assert!(!stale_registration(
+            Some(r"c:\program files\wterminal\"),
+            own,
+            &vacia
+        ));
+        assert!(!stale_registration(None, own, &vacia));
+    }
 
     fn pair(name: &str, value: &str) -> (String, String) {
         (name.to_string(), value.to_string())
@@ -1081,6 +1218,35 @@ mod tests {
         let (next, added) = path_with_tool_bins(path, &previous, &kept);
         assert_eq!(next, r"C:\Windows;D:\s\toolchains\cargo-home\bin");
         assert_eq!(added, kept);
+    }
+
+    /// 25-12: WinGet dejó un `;` al final del PATH y desinstalar lo quitaba.
+    #[test]
+    fn poner_y_quitar_lo_propio_deja_el_path_identico() {
+        let own = r"C:\Program Files\WTerminal";
+        let bins = vec![r"D:\s\npm".to_string(), r"D:\s\go\bin".to_string()];
+        for path in [
+            r"C:\a;D:\b\;",
+            r"C:\a;D:\b",
+            r"C:\a;;%USERPROFILE%\b;",
+            r"C:\a",
+            "",
+        ] {
+            // Sin nada propio, ni se toca.
+            assert_eq!(path_without(path, own), path);
+            assert_eq!(path_with_tool_bins(path, &[], &[]).0, path);
+            assert_eq!(path_without(&path_with_first(path, own), own), path);
+            let (with_bins, added) = path_with_tool_bins(path, &[], &bins);
+            assert_eq!(added, bins);
+            assert!(!with_bins.starts_with(';'), "{with_bins}");
+            assert_eq!(path_with_tool_bins(&with_bins, &added, &bins).0, with_bins);
+            assert_eq!(path_with_tool_bins(&with_bins, &added, &[]).0, path);
+        }
+        // Repetida o con otra grafía, queda una sola vez y la primera.
+        assert_eq!(
+            path_with_first(r"C:\a;c:/program files/wterminal/;C:\b", own),
+            r"C:\Program Files\WTerminal;C:\a;C:\b"
+        );
     }
 
     #[test]
@@ -1213,9 +1379,9 @@ mod tests {
         assert!(ours.is_empty());
         let (kept, _) = super::path_with_tool_bins(&with_user, &ours, &[]);
         assert_eq!(kept, with_user);
-        // Las entradas vacías del PATH no sobreviven a la reescritura.
-        let (tidy, _) = super::path_with_tool_bins(r"C:\Windows;;", &[], &[]);
-        assert_eq!(tidy, r"C:\Windows");
+        // Las entradas vacías del PATH tampoco son suyas: se quedan.
+        let (same, _) = super::path_with_tool_bins(r"C:\Windows;;", &[], &[]);
+        assert_eq!(same, r"C:\Windows;;");
     }
 
     #[cfg(windows)]

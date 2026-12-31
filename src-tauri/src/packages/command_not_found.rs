@@ -163,13 +163,29 @@ fn distro_slug(distro: &str) -> String {
 }
 
 /// Resuelve el nombre de herramienta detectado a una sugerencia concreta para
-/// el SO actual, o `None` si no es una herramienta reconocida.
+/// el SO actual, o `None` si no es una herramienta reconocida. Lo que no está
+/// en [`KNOWN_TOOLS`] se busca en el catálogo de instalación.
 pub fn resolve_tool_suggestion(
     tool_name: &str,
     platform: &str,
     context: &SuggestionContext,
 ) -> Option<ToolSuggestion> {
-    let known = KNOWN_TOOLS.iter().find(|entry| entry.name == tool_name)?;
+    let Some(known) = KNOWN_TOOLS
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case(tool_name))
+    else {
+        // Dentro de una distro no sirve instalarlo en Windows.
+        if context.is_wsl {
+            return None;
+        }
+        let windows = matches!(platform, "windows" | "win32");
+        let (label, id) = super::actions::installer_of(tool_name, windows)?;
+        return Some(ToolSuggestion {
+            tool: tool_name.to_string(),
+            label: label.to_string(),
+            action_id: Some(id.to_string()),
+        });
+    };
 
     if platform == "windows" || platform == "win32" {
         if let (true, Some(distro)) = (context.is_wsl, context.distro.as_deref()) {
@@ -205,6 +221,24 @@ pub fn resolve_tool_suggestion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dos tablas dicen con qué se instala un programa. Lo que abre archivos en
+    /// el Explorador mira la del catálogo: no puede faltarle nada de esta.
+    #[test]
+    fn lo_que_ejecuta_archivos_se_instala_igual_en_las_dos_tablas() {
+        for runner in crate::scripts::runners::FILE_RUNNERS {
+            for program in runner.programs {
+                let known = KNOWN_TOOLS.iter().find(|tool| tool.name == *program);
+                if known.is_some_and(|tool| tool.windows.is_some()) {
+                    assert!(
+                        crate::packages::actions::installer_of(program, true).is_some(),
+                        ".{}: {program}",
+                        runner.ext
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn se_reconoce_el_error_de_cmd_en_los_dos_idiomas() {
@@ -304,6 +338,35 @@ mod tests {
         let suggestion = resolve_tool_suggestion("wsl", "linux", &context).unwrap();
         assert_eq!(suggestion.label, "WSL");
         assert_eq!(suggestion.action_id, None);
+    }
+
+    #[test]
+    fn lo_que_no_esta_en_la_lista_sale_del_catalogo() {
+        let here = SuggestionContext::default();
+        let id = |tool: &str, platform: &str| {
+            resolve_tool_suggestion(tool, platform, &here).and_then(|found| found.action_id)
+        };
+        for (tool, action) in [
+            ("julia", "winget-julia"),
+            ("java", "winget-java"),
+            ("escript", "winget-erlang"),
+            ("runghc", "windows-ghcup"),
+            ("dart", "choco-dart"),
+            // El nombre llega en minúsculas de la shell y como es de la tabla.
+            ("vboxmanage", "winget-virtualbox"),
+            ("xonsh", "winget-xonsh"),
+            ("sclang", "winget-supercollider"),
+            ("AutoHotkey64", "winget-autohotkey"),
+        ] {
+            assert_eq!(id(tool, "windows").as_deref(), Some(action));
+        }
+        assert_eq!(id("julia", "linux").as_deref(), Some("pkg-julia"));
+        assert_eq!(id("gforth", "windows"), None);
+        let wsl = SuggestionContext {
+            is_wsl: true,
+            distro: Some("Ubuntu".into()),
+        };
+        assert_eq!(resolve_tool_suggestion("julia", "windows", &wsl), None);
     }
 
     #[test]

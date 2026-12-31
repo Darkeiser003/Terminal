@@ -17,4 +17,8 @@
 > Es determinista (sin fechas ni rutas absolutas): la comprobación vuelve a
 > generar en memoria y compara.
 
-*JavaScript (Node) · 515 líneas · lo ejecuta `npm run docs:reference`, `npm run check:docs-reference`*
+*JavaScript (Node) · 519 líneas · lo ejecuta `npm run docs:reference`, `npm run check:docs-reference`*
+
+## Relaciones
+
+**Usa:** [`scripts/lib/check-count.mjs`](lib/check-count.mjs.md)

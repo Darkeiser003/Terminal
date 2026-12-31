@@ -2,6 +2,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { JOBS, NODE, RUST } from './github-suite.mjs';
+import { reportChecks } from './lib/check-count.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const read = (relative) => readFileSync(resolve(root, relative), 'utf8');
@@ -26,7 +28,10 @@ const workflowDirectory = resolve(root, '.github/workflows');
 const workflowFiles = readdirSync(workflowDirectory)
     .filter((name) => /\.ya?ml$/i.test(name))
     .sort();
-const workflows = workflowFiles.map((name) => ({ name, text: read(`.github/workflows/${name}`) }));
+const workflows = [
+    ...workflowFiles.map((name) => ({ name, text: read(`.github/workflows/${name}`) })),
+    { name: 'actions/suite', text: read('.github/actions/suite/action.yml') },
+];
 let staticChecksRun = 0;
 
 function check(name, passed) {
@@ -138,7 +143,7 @@ for (const workflow of workflows) {
         const uses = lines[index].match(/^\s*-\s+uses:\s*([^\s#]+)/);
         if (!uses) continue;
         const reference = uses[1];
-        if (reference.startsWith('./')) continue;
+        if (reference.startsWith('$/')) continue;
         actionReferences.push({ workflow: workflow.name, line: index + 1, reference, comment: lines[index] });
 
         const stepIndent = lines[index].match(/^\s*/)?.[0].length ?? 0;
@@ -169,6 +174,19 @@ check(
         && /npm ci/.test(linuxBuild)
         && !/\bnpm\s+install\b/.test(linuxBuild),
 );
+const ci = read('.github/workflows/ci.yml');
+check(
+    'CI ejecuta cada trabajo de la suite github, y ninguno se omite porque falle otro',
+    Object.keys(JOBS).every((id) => ci.includes(`\n  ${id}:\n    name: ${JOBS[id].name}`) && new RegExp(`^ {10}job: ${id}$`, 'm').test(ci))
+        && (ci.match(/^ {10}job: /gm) ?? []).length === Object.keys(JOBS).length
+        && !/^\s+(?:needs|continue-on-error):/m.test(ci),
+);
+check(
+    'Equipos, Node y Rust van con versión fija, la misma que usa la suite en local',
+    workflows.every(({ text }) => !/(?:runs-on|os):.*-latest/.test(text)
+        && [...text.matchAll(/node-version: (\S+)/g)].every((match) => match[1] === NODE)
+        && [...text.matchAll(/toolchain: (\S+)/g)].every((match) => match[1] === RUST)),
+);
 const releaseWorkflow = read('.github/workflows/release.yml');
 const releaseBuildJobs = releaseWorkflow.split(/\n  publish:\n/)[0] ?? '';
 const releasePublishJob = releaseWorkflow.split(/\n  publish:\n/)[1] ?? '';
@@ -186,17 +204,19 @@ check(
     /publish:[\s\S]*?needs:\s*\[linux,\s*windows\]/.test(releaseWorkflow)
         && (releaseWorkflow.match(/gh run download/g) ?? []).length === 2
         && releaseWorkflow.includes('scripts/create-release-manifest.mjs')
-        && releaseBuildJobs.includes('LTERMINAL_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}')
+        && releaseBuildJobs.includes('LTERMINAL_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_UPDATE_PUBLIC_KEY }}')
         && !releaseBuildJobs.includes('LTERMINAL_SIGNING_PRIVATE_KEY')
         && releasePublishJob.includes('LTERMINAL_SIGNING_PRIVATE_KEY: ${{ secrets.LTERMINAL_SIGNING_PRIVATE_KEY }}')
         && releasePublishJob.includes('LTERMINAL_SSH_SIGNING_PRIVATE_KEY: ${{ secrets.LTERMINAL_SSH_SIGNING_PRIVATE_KEY }}')
-        && releasePublishJob.includes('LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}')
+        && releasePublishJob.includes('LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_SSH_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}')
+        && releasePublishJob.includes('environment: release')
+        && /actions\/attest-build-provenance@[0-9a-f]{40}/.test(releasePublishJob)
         && (releaseWorkflow.match(/scripts\/sign-release-manifest\.mjs/g) ?? []).length === 2,
 );
 check(
     'La publicación de releases verifica además la firma OpenSSH del manifiesto',
     releasePublishJob.includes('scripts/sign-release-ssh.mjs')
-        && releaseBuildJobs.includes('LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}'),
+        && releaseBuildJobs.includes('LTERMINAL_SSH_UPDATE_PUBLIC_KEY: ${{ vars.LTERMINAL_SSH_UPDATE_PUBLIC_KEY || secrets.LTERMINAL_SSH_UPDATE_PUBLIC_KEY }}'),
 );
 check(
     'La publicación de releases usa el gh CLI integrado, solo a mano, en borrador y sin reemplazar adjuntos ya subidos',
@@ -206,7 +226,7 @@ check(
         && !/^\s{2}push:/m.test(releaseWorkflow)
         && releaseWorkflow.includes('--draft')
         && releaseWorkflow.includes("--jq '.assets | length'")
-        && releaseWorkflow.includes('release/*-Portable.exe'),
+        && !releaseWorkflow.includes('-Portable.exe'),
 );
 check(
     'CodeQL solo entrega security-events: write al job que analiza código',
@@ -297,3 +317,4 @@ if (failures.length) {
 }
 
 console.log(`Configuración de seguridad GitHub verificada (${staticChecksRun} reglas, ${actionReferences.length} acciones fijadas, ${checkoutSteps.length} checkouts, ${workflowFiles.length} workflows).`);
+reportChecks(staticChecksRun + actionReferences.length + checkoutSteps.length);

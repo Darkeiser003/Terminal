@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
+import { reportChecks } from './lib/check-count.mjs';
 
 const textExtensions = new Set([
     '.rs', '.json', '.toml', '.mjs', '.js', '.ts', '.svelte', '.css', '.html',
@@ -84,3 +85,4 @@ if (errors.length) {
     process.exit(1);
 }
 console.log(`Codificación verificada: ${files.length} textos UTF-8; PowerShell con BOM, el resto sin BOM.`);
+reportChecks(files.length);

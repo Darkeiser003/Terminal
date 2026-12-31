@@ -4,15 +4,17 @@
 
 ## 2. Restablecer
 
-«Restablecer», al pie de Ajustes, abre un diálogo; antes, un clic lo devolvía
-todo a fábrica sin preguntar. El 13-11 eso devolvió la carpeta propia a la de
+«Restablecer», al pie de Ajustes, abre un diálogo para elegir qué vuelve a
+su valor de fábrica.
+
+Antes, un clic lo devolvía todo sin preguntar. El 13-11 eso devolvió la carpeta propia a la de
 fábrica y dejó sin `PYTHONUSERBASE` a aider, llm e IPython.
 
-- **Qué se elige:** casillas por pestaña (Apariencia, Terminal, IA, General, Atajos y Sistema)
+- **Qué se elige:** casillas por pestaña
   y por apartado, 18 en total. Cada apartado dice qué hace y su riesgo:
   - «Solo el aspecto»;
   - «Cambia cómo funciona»;
-  - «Borra cosas tuyas»: los temas propios, los atajos, los alias y la
+  - «Borra cosas tuyas»: los estilos propios, los atajos, los alias y la
     carpeta propia.
 - **Nada viene marcado**, el foco va a «Cancelar», y si se marca algo de lo que
   borra cosas tuyas, el diálogo lo resume en rojo antes de confirmar.
