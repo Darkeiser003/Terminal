@@ -49,7 +49,7 @@ once_cell = "1"
 # mientras esperan. Ya venía como dependencia de Tauri; no añade crates.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 dirs = "6"
-jiff = "0.2"
+jiff = "1.1"
 sysinfo = { version = "0.36.1", default-features = false, features = ["system", "disk"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 base64 = "0.23.1"
