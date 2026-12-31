@@ -107,12 +107,12 @@
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
-    "@tauri-apps/cli": "^2.2.7",
-    "@tsconfig/svelte": "^5.0.4",
-    "@types/node": "^26.1.2",
-    "playwright": "1.62.1",
-    "svelte": "^5.19.0",
-    "svelte-check": "^4.7.6",
+    "@tauri-apps/cli": "^2.13.1",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^26.6.12",
+    "playwright": "1.66.1",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
     "typescript": "^5.7.3",
     "vite": "^6.0.11"
   },
